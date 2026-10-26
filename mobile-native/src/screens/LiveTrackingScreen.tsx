@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ActivityIndicator,
   FlatList,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,6 +9,7 @@ import {
   View
 } from "react-native";
 import MapView, { Marker, type Region } from "react-native-maps";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import TraccarTileMap from "../components/TraccarTileMap";
 import {
   DEFAULT_MAP_LAYER,
@@ -33,6 +33,9 @@ const STATUS_ORDER: AssetDotStatus[] = ["online", "warning", "stale", "offline"]
 export default function LiveTrackingScreen() {
   const { siteName, tenantId } = useAuth();
   const mapRef = useRef<MapView>(null);
+  const insets = useSafeAreaInsets();
+  // Overlays sit below the status bar / notch on both platforms instead of fixed offsets.
+  const top = insets.top + 12;
   const [markers, setMarkers] = useState<LiveMapMarker[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -180,7 +183,8 @@ export default function LiveTrackingScreen() {
           return (
             <Pressable
               key={layer.id}
-              style={[styles.layerChip, active && styles.layerChipActive]}
+              {...pressFeedback}
+              style={({ pressed }) => [styles.layerChip, active && styles.layerChipActive, pressedStyle(pressed)]}
               onPress={() => setMapLayer(layer.id)}
             >
               <Text style={[styles.layerChipText, active && styles.layerChipTextActive]}>{layer.label}</Text>
@@ -222,7 +226,11 @@ export default function LiveTrackingScreen() {
             keyExtractor={(item) => item.id}
             keyboardShouldPersistTaps="handled"
             renderItem={({ item }) => (
-              <Pressable style={styles.listRow} onPress={() => focusMarker(item)}>
+              <Pressable
+                {...pressFeedback}
+                style={({ pressed }) => [styles.listRow, pressedStyle(pressed)]}
+                onPress={() => focusMarker(item)}
+              >
                 <View style={[styles.statusDot, { backgroundColor: assetDotStatusColor(item.status) }]} />
                 <View style={styles.listTextWrap}>
                   <Text style={styles.listTitle}>{item.label}</Text>
@@ -360,6 +368,7 @@ const styles = StyleSheet.create({
   detailMeta: { color: "#64748b", marginTop: 4, fontSize: 12 },
   listToggle: {
     position: "absolute",
+    overflow: "hidden",
     right: 16,
     backgroundColor: "#111827",
     borderRadius: 999,

@@ -1,4 +1,4 @@
-# Vivitel Mobile (React Native + Hermes)
+# VIVI Mobile (React Native + Hermes)
 
 Native mobile client for Vivitel Telematics. Uses the same production API as the web app (`https://api.vivitelematics.ca`).
 

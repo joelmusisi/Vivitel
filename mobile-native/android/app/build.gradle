@@ -2,6 +2,20 @@ apply plugin: "com.android.application"
 apply plugin: "org.jetbrains.kotlin.android"
 apply plugin: "com.facebook.react"
 
+// Push notifications (FCM) need the Firebase project file from the Firebase console.
+// Apply the plugin only when it is present so builds keep working until it is added.
+if (file("google-services.json").exists()) {
+    apply plugin: "com.google.gms.google-services"
+}
+
+// Play upload key. Create android/keystore.properties (git-ignored) with:
+//   storeFile=app/vivi-upload.keystore  storePassword=...  keyAlias=vivi-upload  keyPassword=...
+def keystorePropertiesFile = rootProject.file("keystore.properties")
+def keystoreProperties = new Properties()
+if (keystorePropertiesFile.exists()) {
+    keystorePropertiesFile.withInputStream { keystoreProperties.load(it) }
+}
+
 /**
  * This is the configuration block to customize your React Native Android app.
  * By default you don't need to apply any configuration, just uncomment the lines you need.
@@ -79,7 +93,8 @@ android {
 
     namespace "com.vivitelmobile"
     defaultConfig {
-        applicationId "com.vivitelmobile"
+        // Store identity — permanent once the app is published on Google Play.
+        applicationId "com.vivitel.telematics"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 2

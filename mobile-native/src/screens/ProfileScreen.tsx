@@ -205,7 +205,11 @@ export default function ProfileScreen() {
             <Text style={styles.hint}>Native mobile app</Text>
           </View>
 
-          <Pressable style={styles.signOut} onPress={() => void signOut()}>
+          <Pressable
+            {...pressFeedback}
+            style={({ pressed }) => [styles.signOut, pressedStyle(pressed)]}
+            onPress={confirmSignOut}
+          >
             <Text style={styles.signOutText}>Sign out</Text>
           </Pressable>
         </>
@@ -272,7 +276,8 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     alignItems: "center",
     borderWidth: 1,
-    borderColor: "#334155"
+    borderColor: "#334155",
+    overflow: "hidden"
   },
   signOutText: { color: "#f87171", fontWeight: "700", fontSize: 16 }
 });

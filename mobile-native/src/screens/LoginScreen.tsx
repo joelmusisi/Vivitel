@@ -12,6 +12,7 @@ import {
 } from "react-native";
 import { APP_NAME, SERVERS } from "../config";
 import { useAuth } from "../context/AuthContext";
+import { pressedStyle, pressFeedback, tapFeedback } from "../theme/platform";
 
 export default function LoginScreen() {
   const { signIn, emailHint, serverHint } = useAuth();
@@ -69,6 +70,10 @@ export default function LoginScreen() {
           autoCapitalize="none"
           autoCorrect={false}
           keyboardType="email-address"
+          // Lets iCloud Keychain / Google Password Manager offer saved fleet logins.
+          textContentType="username"
+          autoComplete="email"
+          returnKeyType="next"
           placeholder="you@company.com"
           placeholderTextColor="#64748b"
           style={styles.input}
@@ -80,6 +85,9 @@ export default function LoginScreen() {
         <Text style={styles.label}>Password</Text>
         <TextInput
           secureTextEntry
+          textContentType="password"
+          autoComplete="password"
+          returnKeyType="go"
           placeholder="Password"
           placeholderTextColor="#64748b"
           style={styles.input}
@@ -185,6 +193,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     paddingVertical: 14,
     alignItems: "center",
+    overflow: "hidden",
     marginTop: 4
   },
   buttonDisabled: {
