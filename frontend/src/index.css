@@ -28143,6 +28143,8 @@ label.vivi-required-missing select,
 
 .org-column:last-child {
   border-right: none;
+  /* Fill the remaining modal width so the last column reaches the right edge. */
+  flex: 1 0 auto;
 }
 
 .org-column-title {

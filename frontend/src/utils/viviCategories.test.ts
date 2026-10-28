@@ -46,6 +46,17 @@ describe("viviCategories", () => {
     expect(cat.breadcrumb).toBe("Africa Org · Transfleet · EACOP Tanzania · CPP_TZ · Coating");
   });
 
+  it("never groups the legacy XN decommissioned site under an XN family", () => {
+    expect(parseViviSiteLabel("XN_Decommissioned")).toEqual({
+      siteFamily: "",
+      site: "Decommissioned",
+      siteFull: "XN_Decommissioned"
+    });
+    expect(groupSitesByFamily([{ id: "s4", name: "XN_Decommissioned" }])).toEqual([
+      { family: "", sites: [{ id: "s4", name: "XN_Decommissioned" }] }
+    ]);
+  });
+
   it("builds a category tree with site families", () => {
     const tree = buildViviCategoryTree([
       {

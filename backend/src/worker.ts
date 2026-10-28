@@ -32,6 +32,7 @@ import {
 } from "./shared/standardRoles";
 import { filterHierarchyForActorScope, validateAssignmentForRoleScope, validateAssignmentWithinActorAccess, tenantIdsWithinActorAccess, sitesWithinActorAccessForTenant, isActorAdminScope, resolveRoleScopeRules, canManageHierarchyLevel, type HierarchyAction, type HierarchySegment } from "./shared/roleScopeRules";
 import { handleHomeDashboardRequest } from "./shared/homeDashboardService";
+import { planMissingAssetIds } from "./shared/assets";
 import { refreshCms808AssetPositions } from "./shared/cmsv6/assetRefresh";
 import { handleCmsv6Request, resolveLiveStreamFromCmsv6 } from "./shared/cmsv6/handleRequest";
 import { buildTraccarComputedAttributePayload as buildTraccarComputedAttributePayloadShared } from "./shared/traccarNotificationLibrarySync";
@@ -6279,7 +6280,16 @@ async function upsertAssetMerged(env: Env, tenantId: string, patch: Record<strin
   }
   // If we found an existing asset for this IMEI, always prefer updating that record.
   const id = baseId || explicitId || (imei ? `asset-${imei}` : uuid());
-  const merged = { ...(base ?? {}), ...patch, id };
+  // Asset IDs are permanent: keep the stored one; a new asset never takes a client-sent ID
+  // (normalizeAssetIdsForTenant assigns the next number in its site).
+  const existing = base ?? ((await readEntityById(env, "assets", tenantId, id)) as Record<string, unknown> | null);
+  const storedAssetId = Math.floor(Number((existing as any)?.assetId ?? 0));
+  const merged = {
+    ...(base ?? {}),
+    ...patch,
+    id,
+    assetId: Number.isFinite(storedAssetId) && storedAssetId > 0 ? storedAssetId : 0
+  };
   return upsertEntity(env, "assets", tenantId, merged);
 }
 
@@ -6737,14 +6747,13 @@ const normalizeComparable = (value: unknown) => String(value ?? "").trim().toLow
 async function normalizeAssetIdsForTenant(env: Env, tenantId: string) {
   await ensureD1Tables(env);
   const rows = await env.VIVI_D1.prepare(
-    "SELECT id, data, updated_at FROM assets WHERE tenant_id = ? ORDER BY updated_at ASC, id ASC"
+    "SELECT id, data, updated_at FROM assets WHERE tenant_id = ?"
   )
     .bind(tenantId)
     .all();
 
-  // Number assets per site from 1 so site A and site B never share a sequence.
-  const bySite = new Map<string, Array<{ id: string; data: Record<string, unknown>; updatedAt: string }>>();
-
+  // Asset IDs are permanent: only assets without one get the next number in their site (same rules as VPS).
+  const numberable: Array<{ id: string; data: Record<string, unknown>; updatedAt: string }> = [];
   for (const row of rows.results ?? []) {
     const rowId = normalizeId((row as any).id);
     if (!rowId) continue;
@@ -6754,32 +6763,14 @@ async function normalizeAssetIdsForTenant(env: Env, tenantId: string) {
     } catch {
       parsed = {};
     }
-    const siteKey = String((parsed as any)?.site ?? "").trim().toLowerCase() || "__unset__";
-    const list = bySite.get(siteKey) ?? [];
-    list.push({
+    numberable.push({
       id: rowId,
       data: { ...parsed, id: rowId },
       updatedAt: String((row as any).updated_at ?? "") || new Date().toISOString()
     });
-    bySite.set(siteKey, list);
   }
 
-  const updates: Array<{ id: string; data: Record<string, unknown>; updatedAt: string }> = [];
-  for (const list of bySite.values()) {
-    let next = 1;
-    for (const item of list) {
-      const current = Number((item.data as any)?.assetId ?? 0);
-      const desired = next;
-      next += 1;
-      if (!Number.isFinite(current) || Math.floor(current) !== desired) {
-        updates.push({
-          id: item.id,
-          data: { ...item.data, assetId: desired },
-          updatedAt: item.updatedAt
-        });
-      }
-    }
-  }
+  const { updates } = planMissingAssetIds(numberable);
 
   for (const u of updates) {
     await env.VIVI_D1.prepare(

@@ -67,6 +67,7 @@ import {
 } from "../utils/cms808";
 import { isCms808Server } from "../utils/regionServers";
 import { buildAssetDriverFields, readAssetDefaultDriverFormState } from "../utils/assetDriver";
+import { assetConfigUploadAt, type ConfigGroupCompileAcceptance } from "../utils/configGroupCompileStatus";
 import { configGroupsCacheKey, filterForSiteScope, filterRecordsForActiveSelection, siteScopesMatch } from "../utils/scopeStorage";
 import {
   filterOutMockConfigurationGroups,
@@ -1099,6 +1100,8 @@ export default function Assets() {
       ...(typeof lat === "number" ? { lat } : {}),
       ...(typeof lng === "number" ? { lng } : {}),
       lastMoveAtMs,
+      // Faults: DTC codes / fault alarm from the latest fix (absent on older backends → keep current).
+      ...(typeof latest?.faults === "string" ? { faults: latest.faults } : {}),
       ...(nextPosition && Number.isFinite(toMsOrNaN(nextPosition))
         ? { telemetryAtMs: toMsOrNaN(nextPosition) }
         : canRefreshSeen && Number.isFinite(incomingMs)
@@ -1869,7 +1872,7 @@ export default function Assets() {
     [key: string]: unknown;
   };
 
-  type ConfigGroupOption = { value: string; label: string };
+  type ConfigGroupOption = { value: string; label: string; compileAcceptance?: ConfigGroupCompileAcceptance };
 
   const buildConfigGroupOptions = (source: unknown[]): ConfigGroupOption[] => {
     const options: ConfigGroupOption[] = [];
@@ -1896,7 +1899,8 @@ export default function Assets() {
       if (!value) continue;
       if (seen.has(value)) continue;
       seen.add(value);
-      options.push({ value, label });
+      const acceptance = (group as any).compileAcceptance as ConfigGroupCompileAcceptance | undefined;
+      options.push({ value, label, ...(acceptance && typeof acceptance === "object" ? { compileAcceptance: acceptance } : {}) });
     }
 
     return options;
@@ -1913,13 +1917,26 @@ export default function Assets() {
   const [configGroupOptions, setConfigGroupOptions] = useState<ConfigGroupOption[]>([]);
   const [siteOptions, setSiteOptions] = useState<string[]>([]);
 
+  const findConfigGroupOption = (raw: unknown) => {
+    const value = String(raw ?? "").trim();
+    if (!value || isDashPlaceholder(value)) return undefined;
+    return configGroupOptions.find(
+      (g) => g.value === value || g.label === value || g.value.toLowerCase() === value.toLowerCase()
+    );
+  };
+
   const resolveConfigGroupLabel = (raw: unknown) => {
     const value = String(raw ?? "").trim();
     if (!value || isDashPlaceholder(value)) return "";
-    const match = configGroupOptions.find(
-      (g) => g.value === value || g.label === value || g.value.toLowerCase() === value.toLowerCase()
-    );
-    return match?.label || value;
+    return findConfigGroupOption(value)?.label || value;
+  };
+
+  /** Config Upload Date: when the asset's device accepted its group's compiled configuration (site timezone). */
+  const resolveConfigUploadDate = (asset: Asset) => {
+    const option = findConfigGroupOption(asset.configGroup);
+    const compiledAt = assetConfigUploadAt(option?.compileAcceptance, asset);
+    const raw = compiledAt || String(asset.configUploadDate ?? "").trim();
+    return raw ? formatTimestampForSite(raw, asset.site, siteTimeZones) || "" : "";
   };
 
   const resolveMobileDeviceLabel = (asset: Asset) => {
@@ -2751,6 +2768,10 @@ export default function Assets() {
       if (key === "model") return resolveAssetDisplayModel(asset);
       if (key === "mobileDevice") return resolveMobileDeviceLabel(asset);
       if (key === "configGroup") return resolveConfigGroupLabel(asset.configGroup);
+      if (key === "configUploadDate") {
+        const option = findConfigGroupOption(asset.configGroup);
+        return assetConfigUploadAt(option?.compileAcceptance, asset) || asset.configUploadDate || "";
+      }
       return asset[key as keyof Asset] ?? "";
     },
     [siteTimeZones, configGroupOptions]
@@ -3193,6 +3214,7 @@ export default function Assets() {
     const rows = filteredAssets.map((a) =>
       activeCols.map((c) => {
         if (c.key === "infoIssued") return getInfoIssued(a) ? "Yes" : "No";
+        if (c.key === "configUploadDate") return resolveConfigUploadDate(a);
         return String((a as any)[c.key] ?? "");
       })
     );
@@ -4776,6 +4798,8 @@ export default function Assets() {
                         displayValue(resolveAssetDisplayModel(a))
                       ) : col.key === "mobileDevice" ? (
                         displayValue(resolveMobileDeviceLabel(a))
+                      ) : col.key === "configUploadDate" ? (
+                        resolveConfigUploadDate(a)
                       ) : col.key === "configGroup" ? (
                         (() => {
                           const raw = String(a.configGroup ?? "").trim();

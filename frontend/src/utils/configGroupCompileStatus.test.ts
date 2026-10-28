@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   assetConfigurationStatus,
+  assetConfigUploadAt,
   buildConfigGroupSourceFingerprint,
   buildConfigGroupSourceSnapshot,
   CONFIGURATION_CHANGE,
@@ -242,5 +243,23 @@ describe("configuration change fingerprint", () => {
         compileAcceptance: compiledFor(baseGroup, baseSources())
       })
     ).toBe(false);
+  });
+
+  it("returns the accepted compile time for the matching asset only", () => {
+    const acceptance = {
+      compiledAt: "2026-10-01T08:00:00.000Z",
+      acceptedCount: 1,
+      totalCount: 3,
+      assets: [
+        { assetKey: "imei:356307042441013", label: "A", imei: "356307042441013", registration: "", accepted: true, compiledAt: "2026-10-01T07:59:00.000Z" },
+        { assetKey: "reg:UBA 123X", label: "B", imei: "", registration: "UBA 123X", accepted: true },
+        { assetKey: "imei:111111111111111", label: "C", imei: "111111111111111", registration: "", accepted: false, error: "link failed" }
+      ]
+    };
+    expect(assetConfigUploadAt(acceptance, { imei: "356307042441013" })).toBe("2026-10-01T07:59:00.000Z");
+    expect(assetConfigUploadAt(acceptance, { registration: "uba 123x" })).toBe("2026-10-01T08:00:00.000Z");
+    expect(assetConfigUploadAt(acceptance, { imei: "111111111111111" })).toBe("");
+    expect(assetConfigUploadAt(acceptance, { imei: "999999999999999" })).toBe("");
+    expect(assetConfigUploadAt(undefined, { imei: "356307042441013" })).toBe("");
   });
 });

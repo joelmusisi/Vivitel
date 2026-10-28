@@ -2915,7 +2915,7 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
                         const displayName =
                           parsed.siteFamily && parsed.site && parsed.site !== parsed.siteFamily
                             ? parsed.site
-                            : site.name;
+                            : parsed.site || site.name;
                         return (
                     <div key={site.id} className={`org-row ${site.id === activeSiteId ? "active" : ""}`}>
                       <button
