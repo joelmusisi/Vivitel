@@ -87,7 +87,7 @@ describe("syncNotificationLibraryItemToTraccar fuel compute", () => {
       | undefined;
     expect(payload?.attribute).toBe("fuelLevel");
     expect(String(payload?.expression)).toContain("io6");
-    expect(String(payload?.expression)).toBe("((420 * io6) / 3000)");
+    expect(String(payload?.expression)).toBe("((420 * (io6 ?? adc2 * 1000)) / 3000)");
     expect(result.traccarComputedAttributeId).toBe(91);
   });
 

@@ -110,7 +110,6 @@ import {
   nearestRoutePointAt,
   parseFuelNumber,
   readDeviceFuelConfig,
-  readDeviceFuelConfigFromBinding,
   type DeviceFuelConfig
 } from "../utils/traccarFuel";
 import { hasUsableFuelCalibration } from "../utils/fuelCalibration";
@@ -123,10 +122,7 @@ import {
   type FuelAnalysisRow,
   type FuelAnalysisSampleInput
 } from "../utils/fuelSensorAnalysis";
-import {
-  resolveBindingByRef,
-  sitesEquivalent
-} from "../utils/bindingResolve";
+import { assetFuelBindingKey, resolveAssetFuelConfig } from "../utils/assetFuelBinding";
 import type {
   ConfigGroupRecord,
   DeviceBindingRecord
@@ -4768,51 +4764,22 @@ export default function LiveTracking() {
     return null;
   };
 
-  const bindingFuelKey = (asset: { site?: string; configGroup?: string; configurationGroup?: string }) => {
-    const site = String(asset.site ?? readActiveSiteName() ?? "").trim().toLowerCase();
-    const group = getAssetConfigGroup(asset).toLowerCase();
-    return `${site}::${group}`;
-  };
+  const bindingFuelKey = (asset: AssetRow | Record<string, unknown>) =>
+    assetFuelBindingKey(asset as AssetRow, readActiveSiteName() ?? "");
 
+  // Each asset uses only the device binding compiled to it (group binding or per-asset override);
+  // never another binding at the same site, which would apply another vehicle's tank formula.
   const configFromBindingLists = (
     asset: AssetRow,
     groups: ConfigGroupRecord[],
     deviceBindings: DeviceBindingRecord[]
-  ): DeviceFuelConfig | null => {
-    const site = String(asset.site ?? readActiveSiteName() ?? "").trim();
-    if (!site) return null;
-    const groupName = getAssetConfigGroup(asset);
-    const group = groupName
-      ? groups.find(
-          (row) =>
-            String(row?.name ?? "").trim().toLowerCase() === groupName.toLowerCase()
-            && sitesEquivalent(String(row?.site ?? ""), site)
-        )
-      : undefined;
-    const fromGroup = group
-      ? readDeviceFuelConfigFromBinding(
-          resolveBindingByRef(deviceBindings, String(group.deviceBinding ?? ""), site)
-        )
-      : null;
-    if (fromGroup && hasUsableFuelCalibration(fromGroup.calibrationPoints)) return fromGroup;
-
-    const siteBindings = deviceBindings.filter((row) => sitesEquivalent(String(row.site ?? ""), site));
-    for (const binding of siteBindings) {
-      const config = readDeviceFuelConfigFromBinding(binding);
-      if (config && hasUsableFuelCalibration(config.calibrationPoints)) return config;
-    }
-    // Linear (capacity × mV) / maxVoltage configs still drive the fuel graph.
-    if (fromGroup) return fromGroup;
-    for (const binding of siteBindings) {
-      const config = readDeviceFuelConfigFromBinding(binding);
-      if (config) return config;
-    }
-    return null;
-  };
+  ): DeviceFuelConfig | null =>
+    resolveAssetFuelConfig(asset, groups, deviceBindings, readActiveSiteName() ?? "");
 
   const ensureBindingFuelCache = async (assets: AssetRow[]) => {
     const cache = bindingFuelCacheRef.current;
-    if (cache.loadedAt && Date.now() - cache.loadedAt < 60_000 && cache.byKey.size) return cache.byKey;
+    const fresh = cache.loadedAt > 0 && Date.now() - cache.loadedAt < 60_000;
+    if (fresh && assets.every((asset) => cache.byKey.has(bindingFuelKey(asset)))) return cache.byKey;
     try {
       const [groups, bindings] = await Promise.all([
         getConfigurationGroups<ConfigGroupRecord>(),
@@ -4820,13 +4787,16 @@ export default function LiveTracking() {
       ]);
       const deviceBindings = Array.isArray(bindings) ? bindings : [];
       const groupRows = Array.isArray(groups) ? groups : [];
-      const byKey = new Map<string, DeviceFuelConfig | null>();
+      // Keep other assets' entries when refreshing for a subset (e.g. one asset's fuel popup).
+      const byKey = fresh ? new Map(cache.byKey) : new Map<string, DeviceFuelConfig | null>();
+      const refreshed = new Set<string>();
       for (const asset of assets) {
         const key = bindingFuelKey(asset);
-        if (byKey.has(key)) continue;
+        if (refreshed.has(key)) continue;
+        refreshed.add(key);
         byKey.set(key, configFromBindingLists(asset, groupRows, deviceBindings));
       }
-      cache.loadedAt = Date.now();
+      if (!fresh) cache.loadedAt = Date.now();
       cache.byKey = byKey;
       return byKey;
     } catch {
@@ -5182,37 +5152,14 @@ export default function LiveTracking() {
         getConfigurationGroups<ConfigGroupRecord>(),
         getBindings<DeviceBindingRecord>("devices")
       ]);
-      const deviceBindings = Array.isArray(bindings) ? bindings : [];
-      const groupName = getAssetConfigGroup(asset);
-      const group = groupName
-        ? (Array.isArray(groups) ? groups : []).find(
-            (row) =>
-              String(row?.name ?? "").trim().toLowerCase() === groupName.toLowerCase()
-              && sitesEquivalent(String(row?.site ?? ""), site)
-          )
-        : undefined;
-      const fromGroup = group
-        ? readDeviceFuelConfigFromBinding(
-            resolveBindingByRef(deviceBindings, String(group.deviceBinding ?? ""), site)
-          )
-        : null;
+      const fromGroup = configFromBindingLists(
+        asset,
+        Array.isArray(groups) ? groups : [],
+        Array.isArray(bindings) ? bindings : []
+      );
       if (fromGroup && hasUsableFuelCalibration(fromGroup.calibrationPoints)) return fromGroup;
       if (stamped && hasUsableFuelCalibration(stamped.calibrationPoints)) return stamped;
-      if (fromGroup) return fromGroup;
-      if (stamped) return stamped;
-
-      const siteBindings = deviceBindings.filter((row) =>
-        sitesEquivalent(String(row.site ?? ""), site)
-      );
-      for (const binding of siteBindings) {
-        const config = readDeviceFuelConfigFromBinding(binding);
-        if (config && hasUsableFuelCalibration(config.calibrationPoints)) return config;
-      }
-      for (const binding of siteBindings) {
-        const config = readDeviceFuelConfigFromBinding(binding);
-        if (config) return config;
-      }
-      return null;
+      return fromGroup ?? stamped;
     } catch {
       return stamped;
     }

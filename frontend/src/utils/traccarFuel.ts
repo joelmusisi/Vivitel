@@ -7,7 +7,7 @@ import {
   type FuelChangePoint,
   type FuelTrendPoint
 } from "./fuelTrendStabilizer";
-import { mapTeltonikaAnalogInputFieldToJexl } from "../data/teltonikaAnalogInputs";
+import { mapTeltonikaAnalogInputFieldToJexl, TELTONIKA_ADC_VOLTS_TO_MV } from "../data/teltonikaAnalogInputs";
 import { TraccarPositionAttr } from "./traccarPositionKeys";
 import {
   TELTONIKA_AVL_IO,
@@ -134,6 +134,11 @@ const readAnalogMillivolts = (
   if (!ioKey) return undefined;
   const channel = ioKey.replace(/^io/i, "");
   const channelNum = Number(channel);
+  // Traccar adcN is volts (FMB decoding); sender ranges and charts are millivolts.
+  const adcMillivolts = (value: unknown): number | undefined => {
+    const volts = parseFuelNumber(value);
+    return typeof volts === "number" ? volts * TELTONIKA_ADC_VOLTS_TO_MV : undefined;
+  };
   const candidates: unknown[] = [
     attributes[ioKey],
     attributes[`io_${channel}`],
@@ -141,9 +146,9 @@ const readAnalogMillivolts = (
     attributes[`IO_${channel}`],
     attributes[`io ${channel}`],
     // Promoted from Teltonika AVL decode (AIN1→adc1, AIN2→adc2).
-    channelNum === TELTONIKA_AVL_IO.ANALOG_INPUT_1 || channel === "1" ? attributes.adc1 : undefined,
+    channelNum === TELTONIKA_AVL_IO.ANALOG_INPUT_1 || channel === "1" ? adcMillivolts(attributes.adc1) : undefined,
     channelNum === TELTONIKA_AVL_IO.ANALOG_INPUT_2 || channel === "2" || channel === "6"
-      ? attributes.adc2
+      ? adcMillivolts(attributes.adc2)
       : undefined
   ];
   // Prefer explicit AVL analogue IDs when the binding says IO6 / IO9.
@@ -320,10 +325,9 @@ export const extractFuelLitersFromAttributes = (
   const tankCapacity = config?.tankCapacity;
   const fromAnalog = computeFuelLitersFromAnalog(attrs, config);
 
-  // Calibration chart is the source of truth whenever the sender mV is present.
-  if (hasUsableFuelCalibration(config?.calibrationPoints)) {
-    if (typeof fromAnalog === "number" && fromAnalog >= 0) return fromAnalog;
-  }
+  // The asset binding formula (chart, else linear mV range) is the source of truth whenever the
+  // sender mV is present: Traccar fuel/fuelLevel may come from another formula linked to the device.
+  if (typeof fromAnalog === "number" && fromAnalog >= 0) return fromAnalog;
 
   for (const candidate of collectFuelCandidates(attrs, extras)) {
     const liters = interpretFuelLitersCandidate(candidate.value, {
@@ -332,17 +336,9 @@ export const extractFuelLitersFromAttributes = (
       sourceKey: candidate.key
     });
     if (typeof liters !== "number" || liters < 0) continue;
+    // More than the binding's tank holds is not a level (e.g. a cumulative fuel-used counter).
+    if (typeof tankCapacity === "number" && tankCapacity > 0 && liters > tankCapacity * 1.1) continue;
 
-    // Traccar computed fuel/fuelLevel often stores 0 when the analogue sender
-    // dropped out or the expression failed. Prefer a live mV→litres reading.
-    if (
-      liters === 0
-      && isComputedFuelAttributeKey(candidate.key)
-      && typeof fromAnalog === "number"
-      && fromAnalog > 0
-    ) {
-      return fromAnalog;
-    }
     // Skip the zero sentinel so we do not plot a flat empty tank when IO is missing.
     if (liters === 0 && isComputedFuelAttributeKey(candidate.key) && config?.analogInput) {
       continue;
@@ -389,12 +385,12 @@ export const extractFuelLitersFromPayload = (payload: any): number | undefined =
     ?? readDeviceFuelConfig(payload?.attributes);
   const tankCapacity = fuelConfig?.tankCapacity;
 
-  if (hasUsableFuelCalibration(fuelConfig?.calibrationPoints)) {
-    const fromChart =
+  if (fuelConfig) {
+    const fromBinding =
       computeFuelLitersFromAnalog(positionAttributes, fuelConfig)
       ?? computeFuelLitersFromAnalog(nestedAttributes, fuelConfig)
       ?? computeFuelLitersFromAnalog(telemetryAttributes, fuelConfig);
-    if (typeof fromChart === "number" && fromChart >= 0) return fromChart;
+    if (typeof fromBinding === "number" && fromBinding >= 0) return fromBinding;
   }
 
   const structured: Array<{ value: unknown; key: string; preferPercent?: boolean }> = [
@@ -520,12 +516,12 @@ export const extractFuelLitersFromRoutePoint = (
   );
 };
 
-/** Litres for the current fix, using the device-binding calibration chart. */
+/** Litres for the current fix, using the asset device-binding formula (chart or linear mV range). */
 export const formatFuelReadingFromBinding = (
   attributes: Record<string, unknown> | null | undefined,
   fuelConfig: DeviceFuelConfig | null | undefined
 ): string => {
-  if (!attributes || !fuelConfig || !hasUsableFuelCalibration(fuelConfig.calibrationPoints)) return "";
+  if (!attributes || !fuelConfig) return "";
   return formatFuelLiters(extractFuelLitersFromAttributes(attributes, {}, fuelConfig));
 };
 

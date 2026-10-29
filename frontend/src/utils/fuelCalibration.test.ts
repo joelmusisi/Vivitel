@@ -72,9 +72,9 @@ describe("fuel calibration chart", () => {
       inputMvMax: "28000",
       calibrationPoints: normalizeFuelCalibration(chart)
     });
-    expect(expr).not.toBe("((400 * io6) / 28000)");
+    expect(expr).not.toBe("((400 * (io6 ?? adc2 * 1000)) / 28000)");
     expect(hasUsableFuelCalibration(chart)).toBe(true);
-    expect(expr).toContain("io6 <= 200");
+    expect(expr).toContain("(io6 ?? adc2 * 1000) <= 200");
   });
 
   it("computes analogue litres from a stored chart on the device", () => {

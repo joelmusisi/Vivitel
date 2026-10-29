@@ -17,6 +17,7 @@ import {
   createTraccarNotification,
   createTraccarPermission,
   deleteTraccarComputedAttribute,
+  deleteTraccarPermission,
   deleteTraccarNotification,
   endTraccarListCacheBatch,
   getAssetsFromApi,
@@ -56,6 +57,11 @@ import { saveScopedToApi, loadScopedFromApi } from "./scopeStorage";
 import { isDatabaseTenant, readActiveTenantId } from "./tenantContext";
 import { loadLocationGeofences, saveLocationGeofence } from "./locationGeofences";
 import { isGpsIotServer } from "./regionServers";
+import {
+  excludeForeignFuelAttributeIds,
+  selectStaleFuelAttributeIds,
+  syncFuelCapacityComputedAttributeFromDeviceBinding
+} from "./syncFuelCapacityComputedAttribute";
 import {
   parseViviScopedLibraryId,
   readViviLibraryIdFromComputedItem
@@ -532,7 +538,7 @@ function buildCompileAssetLabel(asset: Record<string, unknown>) {
 async function linkConfigGroupResourcesToDevices(
   groupAssets: any[],
   traccarGroupId: number,
-  resourceIds: { attributeIds: number[]; notificationIds: number[] }
+  resourceIds: { attributeIds: number[]; notificationIds: number[]; fuelAttributeId?: number | null }
 ): Promise<ConfigGroupAssetCompileOutcome[]> {
   const groupId = Math.trunc(Number(traccarGroupId ?? 0));
   const compiledAt = new Date().toISOString();
@@ -663,6 +669,16 @@ async function linkConfigGroupResourcesToDevices(
       });
       for (const message of permissionResults) {
         if (message) linkErrors.push(message);
+      }
+
+      // One tank-fuel formula per device: unlink stale ones (old trials, other bindings) so they
+      // cannot override the binding's calibration. Unlink only — the formula itself is kept.
+      const staleFuelIds = selectStaleFuelAttributeIds(linkedAttributes, resourceIds.fuelAttributeId);
+      for (const attributeId of staleFuelIds) {
+        const unlink = await deleteTraccarPermission({ deviceId: Math.trunc(deviceId), attributeId });
+        if (!unlink.ok && unlink.status !== 404) {
+          linkErrors.push(`Fuel formula ${attributeId}: ${unlink.error || "unable to unlink"}`);
+        }
       }
 
       outcomes.push({
@@ -2141,7 +2157,35 @@ export async function syncConfigurationGroupToTraccar(
     errors.push(...attachResult.errors);
   }
 
-  let assetOutcomes = await linkConfigGroupResourcesToDevices(groupAssets, traccarGroupId, resourceIds);
+  // The binding's fuel formula (updated in place, never duplicated) is linked to every device in the group.
+  let fuelAttributeId: number | null = null;
+  if (deviceBinding) {
+    const fuelSync = await syncFuelCapacityComputedAttributeFromDeviceBinding(deviceBinding);
+    if (!fuelSync.ok && fuelSync.error) errors.push(`Fuel formula: ${fuelSync.error}`);
+    fuelAttributeId = fuelSync.ok ? fuelSync.id ?? null : null;
+  }
+  // A device runs every linked fuel formula, so link only this binding's one: never the site
+  // library "Fuel level" row (rewritten by whichever group compiled last) or another binding's.
+  // The library row's formula is shared by every group at the site, so it is never per-asset correct.
+  const libraryFuelIds = new Set(
+    monitoredLibraryItems
+      .filter((row) => isFuelComputeNotification(row))
+      .map((row) => Math.trunc(Number(row.traccarComputedAttributeId ?? 0)))
+      .filter((id) => id > 0)
+  );
+  resourceIds.attributeIds = excludeForeignFuelAttributeIds(
+    resourceIds.attributeIds.filter((id) => !libraryFuelIds.has(Math.trunc(id))),
+    await getTraccarComputedAttributes(),
+    fuelAttributeId
+  );
+  if (fuelAttributeId && !resourceIds.attributeIds.includes(fuelAttributeId)) {
+    resourceIds.attributeIds.push(fuelAttributeId);
+  }
+
+  let assetOutcomes = await linkConfigGroupResourcesToDevices(groupAssets, traccarGroupId, {
+    ...resourceIds,
+    fuelAttributeId
+  });
   devicesLinked = assetOutcomes.filter((row) => row.accepted).length;
 
   const deviceSyncFailures = new Map<string, string>();

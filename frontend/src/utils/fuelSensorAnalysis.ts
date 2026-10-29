@@ -15,7 +15,7 @@ import {
   readRoutePointIgnition,
   thinRoutePointsForFuel
 } from "./traccarFuel";
-import { mapTeltonikaAnalogInputFieldToJexl } from "../data/teltonikaAnalogInputs";
+import { mapTeltonikaAnalogInputFieldToJexl, TELTONIKA_ADC_VOLTS_TO_MV } from "../data/teltonikaAnalogInputs";
 import {
   TELTONIKA_AVL_IO,
   readTeltonikaIgnition,
@@ -358,8 +358,9 @@ const stdDev = (values: number[]): number | null => {
 const readAnalogMv = (attributes: Record<string, unknown>, ioId: number, adcKey: string): number | undefined => {
   const direct = readTeltonikaIoNumber(attributes, ioId);
   if (typeof direct === "number") return direct;
+  // Traccar adcN is volts (FMB decoding); the sender ranges are millivolts.
   const adc = parseFuelNumber(attributes[adcKey]);
-  return typeof adc === "number" ? adc : undefined;
+  return typeof adc === "number" ? adc * TELTONIKA_ADC_VOLTS_TO_MV : undefined;
 };
 
 /** Channel of the configured fuel input, e.g. "IO9" -> 9. */

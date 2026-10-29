@@ -9,6 +9,7 @@ import {
 import {
   mapTeltonikaAnalogInputFieldToJexl,
   mapTeltonikaAnalogInputFieldToJexlWithFallback,
+  teltonikaAnalogMillivoltsJexl,
   TELTONIKA_ANALOG_INPUT_MAX
 } from "../data/teltonikaAnalogInputs";
 import {
@@ -776,7 +777,7 @@ export function buildFuelLevelJexlExpression(
   const inputField = String(input.inputField ?? "").trim();
   if (!inputField) return "null";
 
-  const teltonikaIo = mapTeltonikaAnalogInputFieldToJexl(inputField);
+  const teltonikaIo = teltonikaAnalogMillivoltsJexl(inputField);
   const voltageExpr = teltonikaIo || mapInputVoltageFieldToJexl(inputField, catalog);
   if (!voltageExpr) return "null";
 
