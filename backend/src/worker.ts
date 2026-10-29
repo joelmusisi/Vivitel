@@ -213,6 +213,7 @@ import {
   parseGpsIotForwardedLivePayload
 } from "./shared/gpsiot/forwarding";
 import { gpsIotLiveToTraccarLiveRow, type GpsIotLiveDevice } from "./shared/gpsiot/fleet";
+import { READ_SERVER_IP_ACTION_PATH, buildServerConfigCommand } from "./shared/deviceServerConfig";
 import {
   TraccarPositionAttr
 } from "./shared/traccarPositionKeys";
@@ -7909,6 +7910,49 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         return json(result.body, { status: result.status, headers: { "cache-control": "no-store" } });
       }
 
+      // Device Health Status → "Read server IP": asks the tracker for its configured server
+      // IP/port. Only roles with the explicit "Read server IP" button right (or admins).
+      if (url.pathname === "/api/device-health/server-config") {
+        if (request.method !== "POST") return badRequest("Use POST.", 405);
+        const auth = await requireApiKey(request, env);
+        if (auth) return auth;
+        const tenantId = await resolveTenantId(request, url, env);
+        const access = await requireRbacPermission(request, env, tenantId || "", READ_SERVER_IP_ACTION_PATH, "view");
+        if (access) return access;
+        let body: Record<string, unknown> = {};
+        try {
+          body = ((await request.json()) as Record<string, unknown>) ?? {};
+        } catch {
+          body = {};
+        }
+        const imei = String(body.imei ?? "").replace(/\D+/g, "");
+        if (!imei) return badRequest("imei is required.");
+        const devicesResp = await traccarFetch(env, `/api/devices?uniqueId=${encodeURIComponent(imei)}`);
+        const device = Array.isArray(devicesResp.body)
+          ? (devicesResp.body as any[]).find((row) => String(row?.uniqueId ?? "").replace(/\D+/g, "") === imei)
+          : null;
+        if (!device?.id) return json({ ok: false, error: "Device is not registered on the VIVI server." }, { status: 404 });
+        let protocol = String(body.protocol ?? "").trim();
+        if (!protocol && device.positionId) {
+          const positionResp = await traccarFetch(env, `/api/positions?id=${encodeURIComponent(String(device.positionId))}`);
+          protocol = String((Array.isArray(positionResp.body) ? (positionResp.body as any[])[0]?.protocol : "") ?? "");
+        }
+        const command = buildServerConfigCommand(protocol);
+        if (!command) {
+          return json({ ok: false, error: `Server IP readback is not available for protocol "${protocol || "unknown"}".` }, { status: 400 });
+        }
+        const sendResp = await traccarFetch(env, "/api/commands/send", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ deviceId: Number(device.id), type: "custom", attributes: { data: command } })
+        });
+        if (!sendResp.ok) {
+          return json({ ok: false, error: "The VIVI server did not accept the command.", upstreamStatus: sendResp.status }, { status: 502 });
+        }
+        // 202 = device offline; the server queues the command until it reconnects.
+        return json({ ok: true, queued: sendResp.status === 202, command, protocol, deviceId: device.id }, { headers: { "cache-control": "no-store" } });
+      }
+
       if (url.pathname.startsWith("/api/home/dashboard/")) {
         const auth = await requireApiKey(request, env);
         if (auth) return auth;
@@ -10819,6 +10863,12 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           if (!proxyPath.startsWith("/")) proxyPath = `/${proxyPath}`;
 
           const traccarPath = proxyPath.startsWith("/api/") ? proxyPath : `/api${proxyPath}`;
+          // Device commands go through role-checked endpoints (e.g. /api/device-health/server-config),
+          // never through this generic proxy, unless the caller is a platform admin.
+          if (method !== "GET" && /^\/api\/commands(?:\/|\?|$)/i.test(traccarPath)) {
+            const principal = await getPrincipal(request, env);
+            if (principal.kind !== "admin") return forbidden();
+          }
           // Permissions, notifications, and computed attributes are non-blocking for library/compile UX.
           // Must match /notifications/{id} and /permissions (not only collection roots).
           const isSoftWritePath =

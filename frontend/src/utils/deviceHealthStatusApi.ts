@@ -1,0 +1,167 @@
+import {
+  buildUrl,
+  canForAction,
+  fetchJson,
+  getApiKey,
+  getAssetsFromApi,
+  getTenantId,
+  getTraccarDevices,
+  getTraccarDevicesDetailed,
+  getTraccarEvents,
+  type TraccarDevice
+} from "./api";
+import { normalizeImei, type RawEvent, type RawPosition } from "./deviceHealthStatus";
+
+/**
+ * Data for Device Health Status (Admin / Own Support only). The IMEI list does not depend on
+ * the selected site or on the tracking server: it is every IMEI on any of the tenant's assets
+ * (all sites) plus every device registered on the tracking server, so support can check a
+ * device whether or not it is assigned, and whether or not the server is reachable.
+ */
+
+const MIN_IMEI_DIGITS = 8;
+
+const proxyGet = async <T>(path: string): Promise<T | null> =>
+  fetchJson<T>(`/api/traccar/proxy?path=${encodeURIComponent(path)}`, { method: "GET" });
+
+const asArray = <T>(body: unknown, ...keys: string[]): T[] => {
+  if (Array.isArray(body)) return body as T[];
+  for (const key of keys) {
+    const value = (body as Record<string, unknown> | null)?.[key];
+    if (Array.isArray(value)) return value as T[];
+  }
+  return [];
+};
+
+/** Unique IMEIs on all of the tenant's assets, every site (registration / asset ids are not returned). */
+export async function loadAssetImeis(options?: { force?: boolean }): Promise<string[]> {
+  const assets = await getAssetsFromApi<Record<string, unknown>>({ force: options?.force }).catch(() => []);
+  const imeis = new Set<string>();
+  for (const asset of Array.isArray(assets) ? assets : []) {
+    const imei = normalizeImei(asset.imei);
+    if (imei.length >= MIN_IMEI_DIGITS) imeis.add(imei);
+  }
+  return [...imeis].sort();
+}
+
+export type FleetDeviceRow = {
+  imei: string;
+  /** IMEI is on a VIVI asset (false = registered on the tracking server only). */
+  onAsset: boolean;
+  device: TraccarDevice | null;
+  position: RawPosition | null;
+};
+
+/**
+ * Union of asset IMEIs and tracking-server devices, each with its device record and latest
+ * position. Asset IMEIs are always returned, even when the tracking server does not know them
+ * or cannot be reached (`serverReachable: false`).
+ */
+export async function loadFleetDevices(assetImeis: string[]): Promise<{ rows: FleetDeviceRow[]; serverReachable: boolean }> {
+  const detailed = await getTraccarDevicesDetailed().catch(() => ({ devices: [] as TraccarDevice[], unreachable: true }));
+  const byImei = new Map<string, TraccarDevice>();
+  for (const device of Array.isArray(detailed.devices) ? detailed.devices : []) {
+    const imei = normalizeImei(device.uniqueId);
+    if (imei.length >= MIN_IMEI_DIGITS) byImei.set(imei, device);
+  }
+
+  // Without parameters Traccar returns the latest position of every device in one call.
+  const positionsById = new Map<number, RawPosition>();
+  if (byImei.size) {
+    const body = await proxyGet<unknown>("/positions").catch(() => null);
+    for (const position of asArray<RawPosition>(body, "positions", "data")) {
+      if (position?.id != null) positionsById.set(Number(position.id), position);
+    }
+  }
+
+  const onAsset = new Set(assetImeis);
+  const imeis = [...new Set([...assetImeis, ...byImei.keys()])].sort();
+  const rows = imeis.map((imei) => {
+    const device = byImei.get(imei) ?? null;
+    const position = device ? positionsById.get(Number(device.positionId)) ?? null : null;
+    return { imei, onAsset: onAsset.has(imei), device, position };
+  });
+  return { rows, serverReachable: !detailed.unreachable };
+}
+
+/** Every stored position for one device in the window, unthinned and with all attributes. */
+export async function loadDevicePositions(deviceId: number | string, from: string, to: string): Promise<RawPosition[]> {
+  const query = new URLSearchParams({ deviceId: String(deviceId), from, to });
+  const body = await proxyGet<unknown>(`/positions?${query.toString()}`).catch(() => null);
+  return asArray<RawPosition>(body, "positions", "data");
+}
+
+/** All Traccar events (online/offline/unknown, alarms, ignition, geofence, …) — no type filter. */
+export async function loadDeviceEvents(deviceIds: Array<number | string>, from: string, to: string): Promise<RawEvent[]> {
+  if (!deviceIds.length) return [];
+  const events = await getTraccarEvents({ deviceIds, from, to }).catch(() => []);
+  return (Array.isArray(events) ? events : []) as unknown as RawEvent[];
+}
+
+export type DeviceFeedStatus = {
+  socket?: boolean;
+  lastSocketAt?: string | null;
+  lastForwardAt?: string | null;
+  error?: string;
+};
+
+/** VIVI push-feed status (Traccar socket / forwarding) for one device; null when not available. */
+export async function loadDeviceFeedStatus(deviceId: number | string): Promise<{ feed: DeviceFeedStatus | null; history: RawPosition[] }> {
+  const body = await fetchJson<{ ok?: boolean; feed?: DeviceFeedStatus; history?: RawPosition[] }>(
+    `/api/device-health?deviceId=${encodeURIComponent(String(deviceId))}`
+  ).catch(() => null);
+  if (!body || body.ok === false) return { feed: null, history: [] };
+  return { feed: body.feed ?? null, history: Array.isArray(body.history) ? body.history : [] };
+}
+
+/** Fresh Traccar device record (status, lastUpdate, attributes) by IMEI. */
+export async function loadDeviceRecord(imei: string): Promise<TraccarDevice | null> {
+  const devices = await getTraccarDevices({ uniqueId: imei }).catch(() => [] as TraccarDevice[]);
+  return (Array.isArray(devices) ? devices : []).find((device) => normalizeImei(device.uniqueId) === imei) ?? null;
+}
+
+/** Runs async jobs with a small concurrency limit (keeps Traccar proxy slots free for other pages). */
+export async function runLimited<T>(items: T[], limit: number, job: (item: T) => Promise<void>, isCancelled?: () => boolean) {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      if (isCancelled?.()) return;
+      const item = items[next];
+      next += 1;
+      await job(item).catch(() => undefined);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+}
+
+export const DEVICE_HEALTH_PAGE_PATH = "/Control/config/Vivi-d-Track-configuration";
+
+/** "Read server IP" is an explicit role right: hidden and refused unless ticked on a role (admins always). */
+export const canReadServerIp = () => canForAction(DEVICE_HEALTH_PAGE_PATH, "read server ip");
+
+export type ServerConfigRequestResult = { ok: boolean; queued?: boolean; command?: string; error?: string };
+
+/** Sends the protocol's server IP/port readback command. The reply arrives later as a packet `result`. */
+export async function requestServerConfigReadback(imei: string, protocol?: string): Promise<ServerConfigRequestResult> {
+  if (!canReadServerIp()) return { ok: false, error: "Your role does not include Read server IP." };
+  try {
+    const apiKey = getApiKey();
+    const tenantId = getTenantId();
+    const response = await fetch(buildUrl("/api/device-health/server-config"), {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(apiKey ? { "x-api-key": apiKey } : {}),
+        ...(tenantId ? { "x-tenant-id": tenantId } : {})
+      },
+      body: JSON.stringify({ imei, ...(protocol ? { protocol } : {}) })
+    });
+    const body = (await response.json().catch(() => null)) as ServerConfigRequestResult | null;
+    if (response.status === 401 || response.status === 403) return { ok: false, error: "Your role does not include Read server IP." };
+    if (response.status === 404 && !body?.error) return { ok: false, error: "Server IP readback is not deployed on this server yet." };
+    if (!response.ok || !body?.ok) return { ok: false, error: body?.error || `Request failed (${response.status})` };
+    return body;
+  } catch (err) {
+    return { ok: false, error: String((err as Error)?.message ?? err) };
+  }
+}

@@ -8,6 +8,7 @@ const Libraries = lazy(() => import("../../pages/manage/Libraries"));
 const Bindings = lazy(() => import("../../pages/manage/Bindings"));
 const MobileDeviceAdmin = lazy(() => import("../../pages/manage/MobileDeviceAdmin"));
 const ConfigAdmin = lazy(() => import("../../pages/manage/ConfigAdmin"));
+const DeviceHealthStatus = lazy(() => import("../../pages/manage/DeviceHealthStatus"));
 const OperationsAdmin = lazy(() => import("../../pages/manage/OperationsAdmin"));
 const ContactsAdmin = lazy(() => import("../../pages/manage/ContactsAdmin"));
 const UserAdmin = lazy(() => import("../../pages/manage/UserAdmin"));
@@ -21,7 +22,8 @@ export const controlRouteComponents: ModuleRouteMap = {
   "/Control/config/templates": Bindings,
   "/Control/mobile-device-admin": MobileDeviceAdmin,
   "/Control/config/configuration-groups": ConfigAdmin,
-  "/Control/config/Vivi-d-Track-configuration": ConfigAdmin,
+  // Device Health Status. Path kept from the old D-Track page so saved role permissions still apply.
+  "/Control/config/Vivi-d-Track-configuration": DeviceHealthStatus,
   "/Control/config/task-Controlment-configuration": ConfigAdmin,
   "/Control/config/asset-commissioning": ConfigAdmin,
   "/Control/operations/database-administration": OperationsAdmin,

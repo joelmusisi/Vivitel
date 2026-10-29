@@ -19,7 +19,7 @@ export const ControlNav: NavItem[] = [
       { label: "Libraries", path: "/Control/config/libraries" },
       { label: "Bindings", path: "/Control/config/templates" },
       { label: "Configuration Groups", path: "/Control/config/configuration-groups" },
-      { label: "Vivi D-Track Configuration", path: "/Control/config/Vivi-d-Track-configuration" }
+      { label: "Device Health Status", path: "/Control/config/Vivi-d-Track-configuration" }
     ]
   },
   {
