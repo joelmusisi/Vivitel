@@ -2630,7 +2630,7 @@ export default function Bindings() {
     <div className="page bindings-page">
       {!isDatabaseTenant(String(getTenantId() ?? "").trim()) ? (
         <div className="bindings-empty" style={{ marginBottom: 16 }}>
-          Select a database in the organisation ribbon before managing bindings. Each database keeps its own bindings.
+          Select a database in the organisation ribbon before managing bindings.
         </div>
       ) : null}
       <section className="bindings-card">
