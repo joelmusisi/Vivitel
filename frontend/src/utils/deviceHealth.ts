@@ -116,7 +116,7 @@ export const DEVICE_HEALTH_COLUMNS: DeviceHealthColumn[] = [
   {
     key: "odometer",
     label: "Odometer (km)",
-    help: "Device odometer, else Traccar total distance",
+    help: "Device odometer, else VIVI total distance",
     numeric: true,
     format: (r) => {
       const meters = num(attr(r, "odometer", "totalDistance"));
@@ -211,7 +211,7 @@ export function summarizeDeviceHealth(
   const feedLabel = meta?.via === "traccar"
     ? "Read from the tracking server every 30 s (push feed not available on this server yet)"
     : feed?.lastForwardAt
-    ? `Traccar forwarding (last ${new Date(feed.lastForwardAt).toLocaleTimeString("en-GB")})`
+    ? `VIVI forwarding (last ${new Date(feed.lastForwardAt).toLocaleTimeString("en-GB")})`
     : feed?.socket
       ? "Live socket"
       : "Not connected — showing stored reports";

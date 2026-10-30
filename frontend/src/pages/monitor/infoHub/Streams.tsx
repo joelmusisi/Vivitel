@@ -36,11 +36,13 @@ import {
   pollViviServerUserAlerts,
   readStreamAssetsFromCache,
   registerBoundNotificationAliases,
+  playStreamOpenBell,
   resumeStreamAudio,
   setStreamsPageActive,
   STREAM_LIVE_INITIAL_LOOKBACK_MS,
   STREAM_LIVE_POLL_MS,
   STREAM_LIVE_POLL_OVERLAP_MS,
+  STREAM_LIVE_WS_CATCHUP_MS,
   type StreamLiveNotification
 } from "../../../utils/streamLive";
 import { listenToStreamsBackground, markStreamsBackgroundEnabled } from "../../../utils/streamBackground";
@@ -168,10 +170,13 @@ const STREAM_NOTIFICATION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const STREAM_NOTIFICATIONS_PER_COLUMN = 50;
 
 /** Info Hub settings are site-scoped — never share streams/prefs across sites. */
-const infoHubSiteStorageBase = (base: string) => {
-  const token = siteScopeToken(readActiveSiteName()) || "_none";
+const infoHubSiteStorageBase = (base: string, site: string = readActiveSiteName()) => {
+  const token = siteScopeToken(site) || "_none";
   return `${base}:site:${token}`;
 };
+
+const isActiveSite = (site: string) =>
+  (siteScopeToken(site) || "_none") === (siteScopeToken(readActiveSiteName()) || "_none");
 
 type StoredNotification = Record<string, unknown>;
 
@@ -231,9 +236,9 @@ const mapNotification = (item: StoredNotification, index: number): StreamNotific
   };
 };
 
-const readStoredNotifications = (): StreamNotification[] => {
+const readStoredNotifications = (site?: string): StreamNotification[] => {
   if (typeof window === "undefined") return [];
-  const key = infoHubSiteStorageBase(NOTIFICATIONS_KEY);
+  const key = infoHubSiteStorageBase(NOTIFICATIONS_KEY, site);
   const stored =
     readUserScopedJson<StoredNotification[]>(key)
     ?? readTenantScopedJson<StoredNotification[]>(key);
@@ -242,9 +247,10 @@ const readStoredNotifications = (): StreamNotification[] => {
 };
 
 let notificationPushTimer = 0;
-const writeStoredNotifications = (items: StoredNotification[]) => {
-  writeUserScopedJson(infoHubSiteStorageBase(NOTIFICATIONS_KEY), items);
-  const site = readActiveSiteName();
+/** Saves a site's notification history; dropped if the user has since switched to another site. */
+const writeStoredNotifications = (items: StoredNotification[], site: string = readActiveSiteName()) => {
+  if (!isActiveSite(site)) return;
+  writeUserScopedJson(infoHubSiteStorageBase(NOTIFICATIONS_KEY, site), items);
   if (!site || typeof window === "undefined") return;
   window.clearTimeout(notificationPushTimer);
   notificationPushTimer = window.setTimeout(() => {
@@ -279,8 +285,8 @@ const readStreamPreferences = (): Record<string, StreamPreferences> => {
   return stored ?? {};
 };
 
-const saveStreamPreferences = (prefs: Record<string, StreamPreferences>) => {
-  writeUserScopedJson(infoHubSiteStorageBase(STREAM_PREFS_KEY), prefs);
+const saveStreamPreferences = (prefs: Record<string, StreamPreferences>, site?: string) => {
+  writeUserScopedJson(infoHubSiteStorageBase(STREAM_PREFS_KEY, site), prefs);
 };
 
 const readCustomStreams = (): CustomStream[] => {
@@ -292,8 +298,8 @@ const readCustomStreams = (): CustomStream[] => {
   return Array.isArray(stored) ? stored : [];
 };
 
-const saveCustomStreams = (streams: CustomStream[]) => {
-  writeUserScopedJson(infoHubSiteStorageBase(CUSTOM_STREAMS_KEY), streams);
+const saveCustomStreams = (streams: CustomStream[], site?: string) => {
+  writeUserScopedJson(infoHubSiteStorageBase(CUSTOM_STREAMS_KEY, site), streams);
 };
 
 const buildSelectedEventTypes = (
@@ -336,6 +342,7 @@ export default function Streams() {
   const seenEventIdsRef = useRef<Set<string>>(new Set());
   const isInitialLivePollRef = useRef(true);
   const lastPollToRef = useRef<string>(new Date().toISOString());
+  const lastHttpPollAtRef = useRef(0);
   const [columnOrder, setColumnOrder] = useState<string[]>([]);
   const [openActions, setOpenActions] = useState<string | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
@@ -413,13 +420,17 @@ export default function Streams() {
     boundTypeRef.current = boundTypeByDescription;
   }, [boundTypeByDescription]);
 
+  /** Site whose streams/preferences are currently held in state. */
+  const loadedSiteRef = useRef(readActiveSiteName());
   const syncStreamMonitorToServer = useCallback(
     async (
       streams: CustomStream[],
       prefs: Record<string, StreamPreferences>
     ) => {
-      const site = readActiveSiteName();
-      if (!site) return false;
+      // Only the site whose streams are loaded may be written: never push one site's
+      // streams under another site selected in the meantime.
+      const site = loadedSiteRef.current;
+      if (!site || !isActiveSite(site)) return false;
       const monitoredTypes = collectMonitoredTypesFromPreferences(prefs, boundTypeByDescription);
       const monitoredLabels = collectMonitoredLabelsFromPreferences(prefs);
       const stored = await saveInfoHubStreamMonitorToApi(site, {
@@ -463,6 +474,7 @@ export default function Streams() {
 
   useEffect(() => {
     setStreamsPageActive(true);
+    const cancelOpenBell = playStreamOpenBell();
     const unlock = () => resumeStreamAudio();
     const gestures: Array<keyof WindowEventMap> = ["click", "keydown", "touchstart"];
     gestures.forEach((name) => window.addEventListener(name, unlock, { passive: true }));
@@ -474,6 +486,7 @@ export default function Streams() {
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       setStreamsPageActive(false);
+      cancelOpenBell();
       gestures.forEach((name) => window.removeEventListener(name, unlock));
       document.removeEventListener("visibilitychange", onVisibility);
     };
@@ -483,7 +496,11 @@ export default function Streams() {
     let hydrateRetryTimer = 0;
     const reloadTenantState = (hydrateAttempt = 0) => {
       window.clearTimeout(hydrateRetryTimer);
-      setActiveSiteLabel(readActiveSiteName());
+      const site = readActiveSiteName();
+      loadedSiteRef.current = site;
+      serverMonitorMissingRef.current = false;
+      window.clearTimeout(persistTimerRef.current);
+      setActiveSiteLabel(site);
       setAvailableAssets(readStreamAssets());
       setCustomStreams(readCustomStreams());
       setStreamPreferences(readStreamPreferences());
@@ -498,10 +515,10 @@ export default function Streams() {
         .then((settings) => setSiteTimeZones(settings))
         .catch(() => setSiteTimeZones(null));
       // Hydrate from server so selections survive other devices / cleared localStorage.
-      const historySite = readActiveSiteName();
+      const historySite = site;
       if (historySite) {
         void getInfoHubNotificationsFromApi(historySite).then((remote) => {
-          if (!remote) return;
+          if (!remote || !isActiveSite(historySite)) return;
           const localItems = readStoredNotifications() as unknown as StoredNotification[];
           const byId = new Map<string, StoredNotification>();
           for (const item of [...remote, ...localItems]) {
@@ -510,14 +527,16 @@ export default function Streams() {
           }
           const merged = Array.from(byId.values());
           if (merged.length === 0) return;
-          writeUserScopedJson(infoHubSiteStorageBase(NOTIFICATIONS_KEY), merged);
+          writeUserScopedJson(infoHubSiteStorageBase(NOTIFICATIONS_KEY, historySite), merged);
           setStoredNotifications(readStoredNotifications());
           // Upload history that only this browser had so other machines get it too.
           if (localItems.length > 0) void saveInfoHubNotificationsToApi(historySite, localItems.slice(0, 300));
         });
       }
-      void getInfoHubStreamMonitorFromApi(readActiveSiteName())
+      void getInfoHubStreamMonitorFromApi(site)
         .then((payload) => {
+          // A reply for a site the user has since left belongs to that site only.
+          if (!isActiveSite(site)) return;
           if (!payload) {
             // Request failed (e.g. session not ready yet on a fresh machine): retry, don't treat as empty.
             if (hydrateAttempt < 5) {
@@ -543,7 +562,7 @@ export default function Streams() {
               source: String(stream.source ?? "Custom")
             }));
             setCustomStreams(streams);
-            saveCustomStreams(streams);
+            saveCustomStreams(streams, site);
           }
           if (
             siteMonitor.preferences
@@ -551,7 +570,7 @@ export default function Streams() {
             && Object.keys(siteMonitor.preferences).length > 0
           ) {
             setStreamPreferences(siteMonitor.preferences);
-            saveStreamPreferences(siteMonitor.preferences);
+            saveStreamPreferences(siteMonitor.preferences, site);
           }
         })
         .catch(() => undefined);
@@ -597,10 +616,12 @@ export default function Streams() {
   const persistTimerRef = useRef<number | undefined>(undefined);
   const schedulePersistNotifications = useCallback(() => {
     window.clearTimeout(persistTimerRef.current);
+    const site = loadedSiteRef.current;
     persistTimerRef.current = window.setTimeout(() => {
+      if (!isActiveSite(site)) return;
       // Persist on top of the saved history so reopening the page never overwrites older events.
       const persisted = mergeLiveNotifications(
-        readStoredNotifications() as unknown as StreamLiveNotification[],
+        readStoredNotifications(site) as unknown as StreamLiveNotification[],
         latestNotificationsRef.current
       );
       writeStoredNotifications(
@@ -621,7 +642,8 @@ export default function Streams() {
           lat: note.lat,
           lng: note.lng,
           heading: note.heading
-        }))
+        })),
+        site
       );
     }, 1500);
   }, []);
@@ -701,18 +723,23 @@ export default function Streams() {
     [commitLiveNotifications]
   );
 
-  const runLivePollOnce = useCallback(async () => {
-    // When the realtime WS is open, rely on streams.events for live updates and
-    // only HTTP-poll infrequently for label repair / catch-up (Traccar has no API rate limit).
+  const runLivePollOnce = useCallback(async (force = false) => {
+    // When the realtime WS is open, streams.events delivers deltas, but still HTTP-poll
+    // at a slower cadence: the socket's event window can be empty and cards would freeze.
     if (typeof document !== "undefined" && document.visibilityState === "hidden") {
       setLiveFeedStatus("paused");
       return;
     }
-    if (wsStreamsOpenRef.current && !isInitialLivePollRef.current) {
-      // Skip heavy HTTP while websocket is healthy; status stays "websocket".
+    if (
+      wsStreamsOpenRef.current
+      && !isInitialLivePollRef.current
+      && !force
+      && Date.now() - lastHttpPollAtRef.current < STREAM_LIVE_WS_CATCHUP_MS
+    ) {
       setLiveFeedStatus("websocket");
       return;
     }
+    lastHttpPollAtRef.current = Date.now();
     const to = new Date().toISOString();
     const from = isInitialLivePollRef.current
       ? new Date(Date.now() - STREAM_LIVE_INITIAL_LOOKBACK_MS).toISOString()
@@ -764,11 +791,11 @@ export default function Streams() {
   // One poll at a time: a slow Traccar scan used to overlap the next 12s tick,
   // stacking requests and pushing every later event further behind.
   const pollInFlightRef = useRef(false);
-  const runLivePoll = useCallback(async () => {
+  const runLivePoll = useCallback(async (force = false) => {
     if (pollInFlightRef.current) return;
     pollInFlightRef.current = true;
     try {
-      await runLivePollOnce();
+      await runLivePollOnce(force);
     } finally {
       pollInFlightRef.current = false;
     }
@@ -945,7 +972,7 @@ export default function Streams() {
   const handleRefresh = () => {
     setLoading(true);
     setStoredNotifications(readStoredNotifications());
-    void runLivePoll().finally(() => setLoading(false));
+    void runLivePoll(true).finally(() => setLoading(false));
   };
 
   const applyActionedNote = useCallback((noteId: string, patch: Partial<StreamNotification>) => {
@@ -953,7 +980,7 @@ export default function Streams() {
     setLiveNotifications((current) => current.map(mergeOne));
     setStoredNotifications((current) => {
       const next = current.map(mergeOne);
-      writeStoredNotifications(next as unknown as StoredNotification[]);
+      writeStoredNotifications(next as unknown as StoredNotification[], loadedSiteRef.current);
       return next;
     });
     setDetailNote((current) => (current && current.id === noteId ? { ...current, ...patch } : current));
@@ -1243,7 +1270,7 @@ export default function Streams() {
         setLiveNotifications((current) => current.map(patchLocation));
         setStoredNotifications((current) => {
           const next = current.map(patchLocation);
-          writeStoredNotifications(next as unknown as StoredNotification[]);
+          writeStoredNotifications(next as unknown as StoredNotification[], loadedSiteRef.current);
           return next;
         });
       } catch {
@@ -1359,7 +1386,7 @@ export default function Streams() {
   const handleRemoveStream = (stream: StreamRow) => {
     const next = { ...streamPreferences, [stream.id]: { ...(streamPreferences[stream.id] ?? {}), removed: true } };
     setStreamPreferences(next);
-    saveStreamPreferences(next);
+    saveStreamPreferences(next, loadedSiteRef.current);
     void syncStreamMonitorToServer(customStreams, next);
   };
 
@@ -1367,7 +1394,7 @@ export default function Streams() {
     const current = streamPreferences[stream.id]?.undocked ?? false;
     const next = { ...streamPreferences, [stream.id]: { ...(streamPreferences[stream.id] ?? {}), undocked: !current } };
     setStreamPreferences(next);
-    saveStreamPreferences(next);
+    saveStreamPreferences(next, loadedSiteRef.current);
     void syncStreamMonitorToServer(customStreams, next);
   };
 
@@ -1388,7 +1415,7 @@ export default function Streams() {
     };
     const next = { ...streamPreferences, [settingsStream.id]: updated };
     setStreamPreferences(next);
-    saveStreamPreferences(next);
+    saveStreamPreferences(next, loadedSiteRef.current);
     void syncStreamMonitorToServer(customStreams, next);
     setSettingsStream(null);
   };
@@ -1871,7 +1898,7 @@ export default function Streams() {
                     const id = `custom-${Date.now()}`;
                     const next = [...customStreams, { id, name: addName.trim(), source: "Custom" }];
                     setCustomStreams(next);
-                    saveCustomStreams(next);
+                    saveCustomStreams(next, loadedSiteRef.current);
                     const prefs: StreamPreferences = {
                       activeEventsEnabled: addActiveEventsEnabled,
                       selectedEvents: Array.from(addSelectedEvents),
@@ -1884,7 +1911,7 @@ export default function Streams() {
                     };
                     const prefNext = { ...streamPreferences, [id]: prefs };
                     setStreamPreferences(prefNext);
-                    saveStreamPreferences(prefNext);
+                    saveStreamPreferences(prefNext, loadedSiteRef.current);
                     void syncStreamMonitorToServer(next, prefNext);
                     setShowAddStream(false);
                   }}

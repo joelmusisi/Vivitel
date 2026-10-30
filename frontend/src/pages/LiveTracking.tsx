@@ -36,6 +36,7 @@ import {
   getSiteTimeZoneSettings,
   SITE_TIME_ZONE_SETTINGS_UPDATED_EVENT,
   formatTimestampForSite,
+  canForAction,
   isOwnSupportPrincipal,
   kickAvlSocket,
   saveToApi,
@@ -63,7 +64,7 @@ import { applyCanBusToAssetRow, loadCanAttachedAssetIds } from "../utils/gpsiotC
 import { TRAIL_POINT_INTERVAL_MS } from "../utils/trailSampling";
 import { tripStartFlagIcon } from "../utils/tripStartFlagIcon";
 import { toBrandDisplay } from "../utils/brandLabels";
-import { resolveAssetDotStatus, resolveLastMoveAtMs, assetDotStatusLabel } from "../utils/assetStatus";
+import { resolveAssetDotStatus, resolveLastMoveAtMs, assetDotStatusLabel, shouldShowAssetStatusDot } from "../utils/assetStatus";
 import { resolveAssetDriverName } from "../utils/assetDriver";
 import { formatAssetDescription, preferHumanAssetLabel } from "../utils/hierarchyDisplay";
 import { AssetStatusIndicator } from "../components/AssetStatusIndicator";
@@ -100,7 +101,6 @@ import {
 import { locationLibraryRows } from "../data/locationLibrary";
 import {
   buildRouteDistanceKm,
-  computeIgnitionCycleUsedFuelLitres,
   computePeriodConsumedFuelLitres,
   extractFuelReading,
   formatFuelChartTime,
@@ -116,19 +116,24 @@ import { hasUsableFuelCalibration } from "../utils/fuelCalibration";
 import {
   getFuelAnalysisColumns,
   buildFuelAnalysisRows,
+  applyFuelFilterToAnalysisRows,
+  diagnoseFuelAnalysisRows,
+  FUEL_ROW_STATUS_LEGEND,
   buildLiveFuelPopupFromRoute,
   analyzeFuelSample,
   fuelSampleFingerprint,
   type FuelAnalysisRow,
   type FuelAnalysisSampleInput
 } from "../utils/fuelSensorAnalysis";
+import { diagnoseFuelData, filterFuelSeries, type FuelDataIssue } from "../utils/fuelSignalFilter";
+import { publishAdaInsights } from "../utils/adaInsights";
+import { BRAND_LOGO, REPORT_LOGO_VARIANT } from "../utils/brandLogo";
 import { assetFuelBindingKey, resolveAssetFuelConfig } from "../utils/assetFuelBinding";
 import type {
   ConfigGroupRecord,
   DeviceBindingRecord
 } from "../utils/traccarBindingSync";
 import {
-  buildFuelChartLinePreservingGaps,
   buildLinearSvgPath,
   fuelReportAxisBounds,
   fuelReportYTicks,
@@ -172,8 +177,16 @@ import {
   isActiveTrailNotificationMarker,
   mapTraccarEventsToTrailNotifications,
   matchNotificationToTrailPoint,
-  notificationEventAtMs
+  notificationEventAtMs,
+  TRAIL_NOTIFICATION_ACTIVE_MS
 } from "../utils/trailNotificationMarker";
+import { computeAttentionAssets, type SelectedAttentionNotification } from "../utils/liveNotificationAttention";
+import {
+  mapTraccarEventToLiveNotification,
+  pollTraccarLiveEvents,
+  pollViviServerUserAlerts,
+  type StreamLiveNotification
+} from "../utils/streamLive";
 import { loadLocationGeofences, parseTraccarAreaToShape, saveLocationGeofence, type LocationShape } from "../utils/locationGeofences";
 import { isLikelyNativeShell, isTabletDevice, shouldUsePhoneMode } from "../utils/phoneMode";
 import "../index.css";
@@ -569,6 +582,16 @@ const formatFuelActionClock = (atMs: number): string => {
 
 const formatFuelEventLitres = (liters: number): string =>
   Number.isFinite(liters) ? `${liters.toFixed(2)} L` : "—";
+
+/** Excel fill per filter status; matches the table row colours. */
+const FUEL_ROW_STATUS_FILL: Record<string, string> = {
+  ok: "",
+  refill: "FFDCFCE7",
+  drain: "FFFEE2E2",
+  noise: "FFFEF3C7",
+  "moving-shift": "FFDBEAFE",
+  "no-data": "FFF1F5F9"
+};
 
 const FuelEventLedger = ({
   kind,
@@ -1195,9 +1218,9 @@ const getAssetConfigGroup = (asset: any): string => {
   return raw;
 };
 
-const isCommissionedAsset = (asset: any): boolean => {
-  return Boolean(deriveImeiFromAsset(asset) && getAssetConfigGroup(asset));
-};
+/** Same "info issued" rule as the Assets page: a device that has never reported is not commissioned. */
+const isCommissionedAsset = (asset: any): boolean =>
+  shouldShowAssetStatusDot(asset) || hasKnownLatLng(asset);
 
 const isValidTelemetryTimestamp = (value: unknown): boolean => {
   const raw = String(value ?? "").trim();
@@ -2267,7 +2290,7 @@ const fuelAnalysisLocalInput = (ms: number) => {
 };
 
 export default function LiveTracking() {
-  const canUseFuelAnalysis = isOwnSupportPrincipal();
+  const canUseFuelAnalysis = isOwnSupportPrincipal() || canForAction("/Track/tracking/live", "fuel tacho");
   const navigate = useNavigate();
   const location = useLocation();
   const fleetFilter = useFleetFilterOptional();
@@ -2329,6 +2352,8 @@ export default function LiveTracking() {
   const [assetsFilter, setAssetsFilter] = useState("");
   const [selectedAssets, setSelectedAssets] = useState<Set<string>>(new Set());
   const [showSelectedOnly, setShowSelectedOnly] = useState(false);
+  /** True once the user ticks or unticks assets; until then every loaded asset starts selected. */
+  const selectionTouchedRef = useRef(false);
   const [locations, setLocations] = useState<LocationRow[]>(STATIC_LOCATIONS);
   const [events, setEvents] = useState<EventRow[]>([]);
   const [activeDrawTool, setActiveDrawTool] = useState<GeoShape["type"] | null>(null);
@@ -2379,6 +2404,8 @@ export default function LiveTracking() {
   const [fuelModalError, setFuelModalError] = useState<string>("");
   const [fuelRouteDistanceKm, setFuelRouteDistanceKm] = useState(0);
   const [fuelIgnitionUsedL, setFuelIgnitionUsedL] = useState<number | null>(null);
+  const [fuelDataIssues, setFuelDataIssues] = useState<FuelDataIssue[]>([]);
+  const [fuelPdfBusy, setFuelPdfBusy] = useState(false);
   const [fuelRange, setFuelRange] = useState<{ fromMs: number; toMs: number }>(() => {
     const { fromMs, toMs } = resolveFuelTachoRange("12h");
     return { fromMs, toMs };
@@ -2423,6 +2450,19 @@ export default function LiveTracking() {
         : fuelEventDetailKind === "last-refill" && fuelLastRefill
           ? [fuelLastRefill]
           : [];
+  useEffect(() => {
+    if (!showFuelModal || !fuelModalAsset) return;
+    const label = String(fuelModalAsset.registration || fuelModalAsset.assetDescription || "this asset").trim();
+    publishAdaInsights(`fuel:${fuelModalAsset.id}`, fuelDataIssues.map((issue) => ({
+      id: `fuel:${fuelModalAsset.id}:${issue.id}`,
+      topic: "fuel",
+      subject: label,
+      severity: issue.severity,
+      title: `${label}: ${issue.title}`,
+      reason: issue.reason,
+      fix: issue.fix
+    })));
+  }, [showFuelModal, fuelModalAsset, fuelDataIssues]);
   const fuelTimeRangeLabel = useMemo(
     () => FUEL_TACHO_TIME_RANGE_OPTIONS.find((option) => option.id === fuelTimeRange)?.label ?? "12 Hours",
     [fuelTimeRange]
@@ -2471,7 +2511,7 @@ export default function LiveTracking() {
   const [trailLoadingAssetId, setTrailLoadingAssetId] = useState<string | null>(null);
   // Device Health: live raw telemetry for one device. Platform Admin and Own Support only
   // (the server enforces the same rule on /api/device-health).
-  const canViewDeviceHealth = isOwnSupportPrincipal();
+  const canViewDeviceHealth = isOwnSupportPrincipal() || canForAction("/Track/tracking/live", "device health");
   const [deviceHealthAsset, setDeviceHealthAsset] = useState<AssetRow | null>(null);
   const [showDiagnosticsModal, setShowDiagnosticsModal] = useState(false);
   const [diagnosticsAsset, setDiagnosticsAsset] = useState<AssetRow | null>(null);
@@ -3350,6 +3390,7 @@ export default function LiveTracking() {
     };
 
     const matchesLayerFilter = (asset: AssetRow) => {
+      if (!isCommissionedAsset(asset)) return false;
       if (isCms808LiveAsset(asset)) {
         return cms808HierarchyActive([activeSiteFilter, readActiveSiteFilter()]);
       }
@@ -3682,6 +3723,106 @@ export default function LiveTracking() {
     return () => window.clearInterval(timer);
   }, [selectedEvents.size, trailNotificationEventsByAsset]);
 
+  /** When each selected notification was ticked: only events fired after that flip the dot. */
+  const [selectedEventsAt, setSelectedEventsAt] = useState<Record<string, number>>(() => {
+    try {
+      const parsed = readUserScopedJson<Record<string, number>>("vivi.liveTracking.selectedEventsAt");
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  });
+  useEffect(() => {
+    setSelectedEventsAt((current) => {
+      const nowMs = Date.now();
+      const next: Record<string, number> = {};
+      for (const id of selectedEvents) {
+        const at = Number(current[id]);
+        next[id] = Number.isFinite(at) && at > 0 ? at : nowMs;
+      }
+      const same =
+        Object.keys(next).length === Object.keys(current).length
+        && Object.entries(next).every(([id, at]) => current[id] === at);
+      if (same) return current;
+      try {
+        writeUserScopedJson("vivi.liveTracking.selectedEventsAt", next);
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, [selectedEvents]);
+
+  const selectedAttentionNotifications = useMemo<SelectedAttentionNotification[]>(() => {
+    const byId = new Map(events.map((evt) => [evt.id, evt] as const));
+    const out: SelectedAttentionNotification[] = [];
+    for (const id of selectedEvents) {
+      const evt = byId.get(id);
+      const selectedAtMs = Number(selectedEventsAt[id]);
+      if (!evt || !Number.isFinite(selectedAtMs)) continue;
+      out.push({ name: evt.name, eventType: evt.eventType, selectedAtMs });
+    }
+    return out;
+  }, [events, selectedEvents, selectedEventsAt]);
+
+  // Same live feed as Info Hub (server alerts + Traccar events), polled while notifications are
+  // selected, so the list triangle does not depend on the "events on trail" map layer.
+  const [liveAttentionNotes, setLiveAttentionNotes] = useState<StreamLiveNotification[]>([]);
+  useEffect(() => {
+    if (selectedAttentionNotifications.length === 0) {
+      setLiveAttentionNotes([]);
+      return;
+    }
+    let cancelled = false;
+    let inFlight = false;
+    let lastToMs = 0;
+    const earliestSelectedMs = Math.min(...selectedAttentionNotifications.map((sel) => sel.selectedAtMs));
+    const poll = async () => {
+      if (cancelled || inFlight) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      inFlight = true;
+      const nowMs = Date.now();
+      const windowStartMs = nowMs - TRAIL_NOTIFICATION_ACTIVE_MS;
+      const fromMs = lastToMs
+        ? Math.max(windowStartMs, lastToMs - 5_000)
+        : Math.max(windowStartMs, earliestSelectedMs - 60_000);
+      const from = new Date(fromMs).toISOString();
+      try {
+        const [serverNotes, traccar] = await Promise.all([
+          pollViviServerUserAlerts(from).catch(() => [] as StreamLiveNotification[]),
+          pollTraccarLiveEvents({ from, to: new Date(nowMs).toISOString() }).catch(() => null)
+        ]);
+        if (cancelled) return;
+        const fresh = [
+          ...serverNotes,
+          ...(traccar ? traccar.events.map((evt) => mapTraccarEventToLiveNotification(evt, traccar.deviceLabels)) : [])
+        ];
+        lastToMs = nowMs;
+        setLiveAttentionNotes((current) => {
+          const byId = new Map<string, StreamLiveNotification>();
+          for (const note of [...current, ...fresh]) {
+            if ((note.timestamp ?? 0) < windowStartMs) continue;
+            byId.set(note.id, note);
+          }
+          return Array.from(byId.values());
+        });
+      } finally {
+        inFlight = false;
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 20_000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void poll();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [selectedAttentionNotifications]);
+
   const assetsWithActiveNotification = useMemo(() => {
     if (selectedEvents.size === 0) return new Set<string>();
     const nowMs = Date.now();
@@ -3689,8 +3830,28 @@ export default function LiveTracking() {
     for (const [assetId, events] of Object.entries(trailNotificationEventsByAsset)) {
       if (hasActiveSelectedNotificationForAsset(events, nowMs)) active.add(assetId);
     }
+    const liveMatches = computeAttentionAssets(
+      liveAttentionNotes,
+      selectedAttentionNotifications,
+      assetRows.map((row) => ({
+        id: row.id,
+        registration: row.registration,
+        assetDescription: row.assetDescription,
+        name: row.name,
+        imei: row.imei
+      })),
+      nowMs
+    );
+    for (const assetId of liveMatches.keys()) active.add(assetId);
     return active;
-  }, [trailNotificationEventsByAsset, selectedEvents.size, trailNotificationTick]);
+  }, [
+    trailNotificationEventsByAsset,
+    selectedEvents.size,
+    trailNotificationTick,
+    liveAttentionNotes,
+    selectedAttentionNotifications,
+    assetRows
+  ]);
 
   const clearPopupCloseTimer = () => {
     if (popupCloseTimerRef.current) {
@@ -3873,6 +4034,7 @@ export default function LiveTracking() {
             if (isNewScope) {
               noteRowWriter("scope-clear");
               setAssetRows([]);
+              selectionTouchedRef.current = false;
               setSelectedAssets(new Set());
               if (mounted && scopeRetryRef.current < 3) {
                 scopeRetryRef.current += 1;
@@ -4537,6 +4699,7 @@ export default function LiveTracking() {
   };
 
   const toggleAsset = (id: string) => {
+    selectionTouchedRef.current = true;
     setSelectedAssets((current) => {
       const next = new Set(current);
       if (next.has(id)) next.delete(id);
@@ -5028,15 +5191,17 @@ export default function LiveTracking() {
   const visibleFuelAnalysisRows = useMemo(() => {
     const fromMs = Date.parse(fuelAnalysisFrom);
     const toMs = Date.parse(fuelAnalysisTo);
-    return fuelAnalysisRows.filter((row) => {
+    return applyFuelFilterToAnalysisRows(fuelAnalysisRows.filter((row) => {
       if (activeSiteFilter && normalizeSiteText(row.site) !== normalizeSiteText(activeSiteFilter)) return false;
       if (!activeSiteFilter && fuelAnalysisSite !== "all" && normalizeSiteText(row.site) !== normalizeSiteText(fuelAnalysisSite)) return false;
       if (fuelAnalysisAssetId !== "all" && row.assetId !== fuelAnalysisAssetId) return false;
       if (Number.isFinite(fromMs) && row.sortMs > 0 && row.sortMs < fromMs) return false;
       if (Number.isFinite(toMs) && row.sortMs > 0 && row.sortMs > toMs + 59_999) return false;
       return true;
-    });
+    }));
   }, [fuelAnalysisRows, fuelAnalysisSite, fuelAnalysisAssetId, fuelAnalysisFrom, fuelAnalysisTo, activeSiteFilter]);
+
+  const fuelAnalysisIssues = useMemo(() => diagnoseFuelAnalysisRows(visibleFuelAnalysisRows), [visibleFuelAnalysisRows]);
 
   const formatFuelAnalysisRange = (value: string) => {
     const date = new Date(value);
@@ -5093,13 +5258,7 @@ export default function LiveTracking() {
     });
     for (const row of visibleFuelAnalysisRows) {
       const excelRow = sheet.addRow(fuelAnalysisColumns.map((column) => row.cells[column.key] ?? ""));
-      const fill = row.event === "RAISE"
-        ? "FFDCFCE7"
-        : row.event === "SIPHONING"
-          ? "FFFEE2E2"
-          : row.event === "NOISE" || row.quality === "SUSPECT"
-            ? "FFFEF3C7"
-            : "";
+      const fill = FUEL_ROW_STATUS_FILL[row.status ?? "ok"];
       excelRow.eachCell({ includeEmpty: true }, (cell) => {
         if (hasData(cell.value)) cell.border = { top: thin, left: thin, bottom: thin, right: thin };
         if (fill) cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: fill } };
@@ -5360,6 +5519,7 @@ export default function LiveTracking() {
     setFuelCleanTrendPoints([]);
     setFuelSmoothedChangePoints([]);
     setFuelIgnitionUsedL(null);
+    setFuelDataIssues([]);
     setFuelGeneratedAtMs(Date.now());
     setFuelModalStatus("loading");
     setShowFuelTimeRangeMenu(false);
@@ -5428,9 +5588,27 @@ export default function LiveTracking() {
           );
         }
 
+        const gpsIotCapacity =
+          typeof fuelConfig?.tankCapacity === "number" && fuelConfig.tankCapacity > 0 ? fuelConfig.tankCapacity : null;
+        const gpsIotSamples = model.trend.map((point) => ({
+          atMs: point.atMs,
+          liters: point.liters,
+          speedKph: point.moving ? 30 : 0,
+          ignition: point.ignition ?? null,
+          ...(point.gapBefore ? { gapBefore: true } : {})
+        }));
+        const gpsIotFilter = filterFuelSeries(gpsIotSamples, { capacityL: gpsIotCapacity });
         setFuelRawTrendPoints(model.trend);
-        setFuelCleanTrendPoints(model.trend);
+        setFuelCleanTrendPoints(model.trend.map((point, index) => ({ ...point, liters: gpsIotFilter.filtered[index], gapBefore: false })));
         setFuelSmoothedChangePoints(model.changePoints);
+        setFuelDataIssues(diagnoseFuelData({
+          registration: String(asset.registration || asset.assetDescription || "").trim(),
+          samples: gpsIotSamples,
+          result: gpsIotFilter,
+          capacityL: gpsIotCapacity,
+          analogInput: fuelConfig?.analogInput || undefined,
+          distanceKm: info.totalDistance > 0 ? info.totalDistance : undefined
+        }));
         setFuelTankCapacityL(
           typeof fuelConfig?.tankCapacity === "number" && fuelConfig.tankCapacity > 0
             ? fuelConfig.tankCapacity
@@ -5477,26 +5655,35 @@ export default function LiveTracking() {
       if (isStale()) return;
 
       const popup = buildLiveFuelPopupFromRoute(route, fuelConfig);
-      const events = [...popup.drains, ...popup.refills];
-      // Prefer ignition-cycle used fuel when the route reports ignition; otherwise
-      // keep the accepted falling-run total from the same popup model.
-      const ignitionUsedL = computeIgnitionCycleUsedFuelLitres({
-        routePoints: route,
-        fuelConfig,
-        refillEvents: popup.refills
-      });
+      const events = [...popup.drains, ...popup.refills].sort((a, b) => a.atMs - b.atMs);
+      const routeDistanceKm = buildRouteDistanceKm(route);
 
       setFuelRawTrendPoints(popup.raw);
-      setFuelCleanTrendPoints(buildFuelChartLinePreservingGaps(popup.line));
+      // The popup line is already filtered: smooth consumption slope, sharp held refills/drains.
+      setFuelCleanTrendPoints(popup.line);
       setFuelSmoothedChangePoints(events);
+      if (popup.filter) {
+        setFuelDataIssues(diagnoseFuelData({
+          registration: String(asset.registration || asset.assetDescription || "").trim(),
+          samples: popup.samples,
+          result: popup.filter,
+          capacityL: fuelConfig?.tankCapacity,
+          analogInput: fuelConfig?.analogInput || undefined,
+          hasCalibration: fuelConfig?.analogInput
+            ? hasUsableFuelCalibration(fuelConfig.calibrationPoints)
+            : undefined,
+          distanceKm: routeDistanceKm
+        }));
+      }
       setFuelTankCapacityL(
         typeof fuelConfig?.tankCapacity === "number" && fuelConfig.tankCapacity > 0
           ? fuelConfig.tankCapacity
           : null
       );
       setFuelGeneratedAtMs(Date.now());
-      setFuelRouteDistanceKm(buildRouteDistanceKm(route));
-      setFuelIgnitionUsedL(ignitionUsedL != null ? ignitionUsedL : popup.fuelUsedL);
+      setFuelRouteDistanceKm(routeDistanceKm);
+      // Used fuel comes from the filtered line, so sensor noise is not counted as consumption.
+      setFuelIgnitionUsedL(popup.fuelUsedL);
       setFuelModalStatus("ready");
 
       void enrichFuelChangePointsWithLocations(events, route).then((enriched) => {
@@ -5522,6 +5709,40 @@ export default function LiveTracking() {
     setFuelShowRawReadings(false);
     setFuelTimeRange("12h");
     void loadFuelTachographData(asset, "12h");
+  };
+
+  const downloadFuelReport = async () => {
+    if (!fuelModalAsset || fuelPdfBusy) return;
+    setFuelPdfBusy(true);
+    setFuelHoverIndex(null);
+    try {
+      const { downloadFuelReportPdf } = await import("../utils/fuelReportPdf");
+      const stats = fuelTachoStats;
+      await downloadFuelReportPdf({
+        assetLabel: buildAssetPopupLabel(fuelModalAsset),
+        fromLabel: formatFuelReportDateTime(fuelRange.fromMs),
+        toLabel: formatFuelReportDateTime(fuelRange.toMs),
+        generatedLabel: formatFuelReportDateTime(fuelGeneratedAtMs),
+        kpis: stats
+          ? [
+              ["Distance", `${stats.totalDistanceKm.toFixed(2)} km`],
+              ["Current fuel", `${stats.currentFuelL.toFixed(2)} L`],
+              ["Fuel used", `${stats.fuelUsedL.toFixed(2)} L`],
+              ["Consumption", `${stats.consumptionKmPerL.toFixed(2)} KM/L`],
+              ["Drains", `${fuelDrainEvents.length} (${stats.drainL.toFixed(2)} L)`],
+              ["Refills", `${fuelRefillEvents.length} (${stats.refillL.toFixed(2)} L)`]
+            ]
+          : [],
+        chartSvg: fuelChartSvgRef.current,
+        drains: fuelDrainEvents,
+        refills: fuelRefillEvents,
+        formatWhen: (ms) => formatFuelReportDateTime(ms)
+      });
+    } catch (error: any) {
+      setFuelModalError(String(error?.message ?? error ?? "Unable to create the PDF."));
+    } finally {
+      setFuelPdfBusy(false);
+    }
   };
 
   const showLastRefill = async () => {
@@ -5638,8 +5859,10 @@ export default function LiveTracking() {
     const innerHeight = height - top - bottom;
     const fromMs = fuelRange.fromMs;
     const toMs = fuelRange.toMs;
+    // In Raw mode the filtered line is drawn on top, so the axis covers both.
+    const overlayPoints = fuelShowRawReadings ? fuelCleanTrendPoints : [];
     const bounds = fuelReportAxisBounds(
-      fuelTrendPoints.map((point) => point.liters),
+      [...fuelTrendPoints, ...overlayPoints].map((point) => point.liters),
       fuelTankCapacityL
     );
     const minFuel = bounds.min;
@@ -5665,6 +5888,18 @@ export default function LiveTracking() {
     }));
 
     const linePath = buildLinearSvgPath(pointDots);
+    const overlayPath = buildLinearSvgPath(
+      overlayPoints.map((point) => ({ x: xForMs(point.atMs), y: yForFuel(point.liters), gapBefore: point.gapBefore === true }))
+    );
+    const eventMarks = fuelChangePoints
+      .filter((event) => event.atMs >= fromMs && event.atMs <= toMs)
+      .map((event) => ({
+        key: `${event.rising ? "r" : "d"}-${event.atMs}`,
+        x: xForMs(event.atMs),
+        y: yForFuel(event.toLevel),
+        rising: event.rising,
+        label: `${event.rising ? "Refill" : "Drain"} ${event.deltaLiters > 0 ? "+" : ""}${event.deltaLiters.toFixed(1)} L`
+      }));
     const bottomY = top + innerHeight;
     const areaParts: string[] = [];
     let areaSegment: typeof pointDots = [];
@@ -5728,10 +5963,12 @@ export default function LiveTracking() {
       xTicks,
       linePath,
       areaPath,
+      overlayPath,
+      eventMarks,
       pointDots,
       lastRefillDot
     };
-  }, [fuelTrendPoints, fuelRange.fromMs, fuelRange.toMs, fuelTankCapacityL, fuelLastRefill]);
+  }, [fuelTrendPoints, fuelCleanTrendPoints, fuelShowRawReadings, fuelChangePoints, fuelRange.fromMs, fuelRange.toMs, fuelTankCapacityL, fuelLastRefill]);
 
   const updateFuelHoverFromClientX = (clientX: number) => {
     const svg = fuelChartSvgRef.current;
@@ -5785,7 +6022,7 @@ export default function LiveTracking() {
   }, [showFuelTimeRangeMenu]);
 
   useEffect(() => {
-    if (!assetRows.length) return;
+    if (!assetRows.length || selectionTouchedRef.current) return;
     setSelectedAssets((current) => {
       if (current.size > 0) return current;
       return new Set(assetRows.map((row) => row.id));
@@ -7589,8 +7826,35 @@ export default function LiveTracking() {
               </div>
             ) : null}
             <div className="live-table-head" ref={tableHeadRef}>
-              <div />
-              <div />
+              <div>
+                <input
+                  type="checkbox"
+                  aria-label="Select all assets"
+                  title="Select all / none"
+                  checked={filteredAssets.length > 0 && filteredAssets.every((row) => selectedAssets.has(row.id))}
+                  ref={(element) => {
+                    if (!element) return;
+                    const picked = filteredAssets.filter((row) => selectedAssets.has(row.id)).length;
+                    element.indeterminate = picked > 0 && picked < filteredAssets.length;
+                  }}
+                  onChange={(event) => {
+                    selectionTouchedRef.current = true;
+                    const ids = filteredAssets.map((row) => row.id);
+                    const selectAll = event.target.checked;
+                    setSelectedAssets((current) => {
+                      const next = new Set(current);
+                      for (const id of ids) {
+                        if (selectAll) next.add(id);
+                        else next.delete(id);
+                      }
+                      return next;
+                    });
+                  }}
+                />
+              </div>
+              <div className="live-head-status">
+                <span className="status-dot status-warning" role="img" aria-label="Status" title="Status" />
+              </div>
               {activeCols.map((col) => (
                 <div
                   key={col.key}
@@ -8100,12 +8364,12 @@ export default function LiveTracking() {
                     <Polyline
                       key={`trail-base-${assetId}`}
                       positions={positions}
-                      pathOptions={{ color: "#7c2d12", weight: 7, opacity: 0.22, lineCap: "round", lineJoin: "round" }}
+                      pathOptions={{ color: "#1e3a8a", weight: 7, opacity: 0.22, lineCap: "round", lineJoin: "round" }}
                     />
                     <Polyline
                       key={`trail-${assetId}`}
                       positions={positions}
-                      pathOptions={{ color: "#ff5722", weight: 4, opacity: 0.9, lineCap: "round", lineJoin: "round" }}
+                      pathOptions={{ color: "#2563eb", weight: 4, opacity: 0.9, lineCap: "round", lineJoin: "round" }}
                     />
                   </Fragment>
                 );
@@ -9127,6 +9391,26 @@ export default function LiveTracking() {
                       Download
                     </button>
                   </div>
+                  {fuelAnalysisIssues.length > 0 && (
+                    <ul className="fuel-analysis-issues" aria-label="Data problems">
+                      {fuelAnalysisIssues.flatMap((entry) =>
+                        entry.issues.map((issue) => (
+                          <li key={`${entry.assetId}-${issue.id}`} className={`is-${issue.severity}`} title={`${issue.reason} ${issue.fix}`}>
+                            <strong>{entry.registration}:</strong> {issue.short}
+                          </li>
+                        ))
+                      )}
+                    </ul>
+                  )}
+                  <div className="fuel-analysis-legend" aria-label="Row colours">
+                    {FUEL_ROW_STATUS_LEGEND.map((entry) => (
+                      <span key={entry.status} className="fuel-analysis-legend-item" title={entry.meaning}>
+                        <span className={`fuel-analysis-legend-swatch is-status-${entry.status}`} aria-hidden="true" />
+                        <strong>{entry.label}</strong>
+                        <span className="fuel-analysis-legend-meaning">{entry.meaning}</span>
+                      </span>
+                    ))}
+                  </div>
                   <div className="video-assets-panel">
                     <div className="fuel-analysis-scroll">
                       <table className="fuel-analysis-table">
@@ -9148,20 +9432,22 @@ export default function LiveTracking() {
                             visibleFuelAnalysisRows.map((row) => (
                               <tr
                                 key={row.id}
-                                className={
-                                  row.event === "RAISE"
-                                    ? "is-raise"
-                                    : row.event === "SIPHONING"
-                                      ? "is-siphon"
-                                      : row.event === "NOISE" || row.quality === "SUSPECT"
-                                        ? "is-suspect"
-                                        : row.quality === "MISSING" || row.quality === "STALE" || row.quality === "INVALID" || row.event === "DATA_GAP"
-                                          ? "is-gap"
-                                          : ""
-                                }
+                                className={`is-status-${row.status ?? "ok"}`}
                               >
                                 {fuelAnalysisColumns.map((column) => (
-                                  <td key={column.key} title={row.cells[column.key]}>{row.cells[column.key]}</td>
+                                  <td
+                                    key={column.key}
+                                    title={column.key === "recordId" ? row.id : row.cells[column.key]}
+                                    className={
+                                      column.key === "currentL" && row.status === "noise"
+                                        ? "is-fuel-value is-raw-rejected"
+                                        : column.key === "filteredFuelL" || column.key === "currentL"
+                                          ? "is-fuel-value"
+                                          : undefined
+                                    }
+                                  >
+                                    {row.cells[column.key]}
+                                  </td>
                                 ))}
                               </tr>
                             ))
@@ -9396,7 +9682,7 @@ export default function LiveTracking() {
             <div className="assets-add-modal" role="dialog" aria-modal="true" aria-label="Sensor / Fuel / Temperature">
               <div className="assets-add-card fuel-tachograph-card">
                 <div className="assets-add-header">
-                  <div className="assets-add-title">Sensor / Fuel / Temperature</div>
+                  <div className="assets-add-title">Fuel report</div>
                   <div className="assets-add-actions fuel-tachograph-actions">
                     <div className="history-preset-dropdown" ref={fuelTimeRangeMenuRef}>
                       <button
@@ -9454,6 +9740,16 @@ export default function LiveTracking() {
                     <button
                       type="button"
                       className="btn ghost"
+                      disabled={fuelModalStatus !== "ready" || fuelPdfBusy}
+                      onClick={() => {
+                        void downloadFuelReport();
+                      }}
+                    >
+                      {fuelPdfBusy ? "Preparing PDF..." : "Download PDF"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn ghost"
                       onClick={() => {
                         navigate("/Analyze/insights/reports?category=Fuel%20Reports&report=Measured%20Fuel%20Report");
                         closeFuelModal();
@@ -9467,23 +9763,20 @@ export default function LiveTracking() {
                   </div>
                 </div>
                 <div className="assets-add-body fuel-tachograph-body">
-                  <div className="fuel-tachograph-report-head">
-                    <div className="fuel-tachograph-report-row">
-                      <span className="fuel-tachograph-report-label">Asset</span>
-                      <span>{buildAssetPopupLabel(fuelModalAsset)}</span>
-                    </div>
-                    <div className="fuel-tachograph-report-row">
-                      <span className="fuel-tachograph-report-label">From</span>
-                      <span>{formatFuelReportDateTime(fuelRange.fromMs)}</span>
-                    </div>
-                    <div className="fuel-tachograph-report-row">
-                      <span className="fuel-tachograph-report-label">To</span>
-                      <span>{formatFuelReportDateTime(fuelRange.toMs)}</span>
-                    </div>
-                    <div className="fuel-tachograph-report-row">
-                      <span className="fuel-tachograph-report-label">Generated on</span>
-                      <span>{formatFuelReportDateTime(fuelGeneratedAtMs)}</span>
-                    </div>
+                  <div className="fuel-report-top">
+                    <h2 className="fuel-report-title">Sensor / Fuel / Temperature</h2>
+                    <img className="fuel-report-logo" src={BRAND_LOGO[REPORT_LOGO_VARIANT]} alt="VIVI Telematics" />
+                  </div>
+                  <div className="fuel-report-meta">
+                    <span className="fuel-report-meta-label">Assets</span>
+                    <span className="fuel-report-meta-value fuel-report-asset">{buildAssetPopupLabel(fuelModalAsset)}</span>
+                    <span className="fuel-report-meta-label">From</span>
+                    <span className="fuel-report-meta-value">{formatFuelReportDateTime(fuelRange.fromMs)}</span>
+                    <span className="fuel-report-meta-label">To</span>
+                    <span className="fuel-report-meta-value">{formatFuelReportDateTime(fuelRange.toMs)}</span>
+                    <span className="fuel-report-meta-label fuel-report-generated">
+                      Generated on <em>{formatFuelReportDateTime(fuelGeneratedAtMs)}</em>
+                    </span>
                   </div>
                   {fuelTachoStats && (
                     <div className="fuel-tachograph-kpis" aria-label="Fuel summary">
@@ -9567,7 +9860,7 @@ export default function LiveTracking() {
                         y={fuelChartGeometry.top}
                         width={fuelChartGeometry.innerWidth}
                         height={fuelChartGeometry.innerHeight}
-                        fill="#eef6fc"
+                        fill="#ffffff"
                       />
 
                       {fuelChartGeometry.yTicks.map((tick) => (
@@ -9577,8 +9870,9 @@ export default function LiveTracking() {
                             y1={tick.y}
                             x2={fuelChartGeometry.left + fuelChartGeometry.innerWidth}
                             y2={tick.y}
-                            stroke="#d5e4f0"
+                            stroke="#d9dee5"
                             strokeWidth="1"
+                            strokeDasharray="3 3"
                           />
                           <text
                             x={fuelChartGeometry.left - 10}
@@ -9631,22 +9925,45 @@ export default function LiveTracking() {
                         fill="#64748b"
                         fontSize="12"
                       >
-                        Fuel graph (litres)
+                        Fuel Graph ( litres )
                       </text>
 
                       {fuelChartGeometry.areaPath && (
-                        <path d={fuelChartGeometry.areaPath} fill="#b7d8f2" stroke="none" />
+                        <path d={fuelChartGeometry.areaPath} fill={fuelShowRawReadings ? "#e2e8f0" : "#b7d8f2"} stroke="none" />
                       )}
                       {fuelChartGeometry.linePath && (
                         <path
                           d={fuelChartGeometry.linePath}
                           fill="none"
-                          stroke="#5aa3d4"
-                          strokeWidth="1.8"
+                          stroke={fuelShowRawReadings ? "#94a3b8" : "#5aa3d4"}
+                          strokeWidth={fuelShowRawReadings ? "1.2" : "1.8"}
                           strokeLinecap="round"
                           strokeLinejoin="round"
                         />
                       )}
+                      {fuelChartGeometry.overlayPath && (
+                        <path
+                          d={fuelChartGeometry.overlayPath}
+                          fill="none"
+                          stroke="#1d4ed8"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      )}
+                      {fuelChartGeometry.eventMarks.map((mark) => (
+                        <g key={mark.key}>
+                          <title>{mark.label}</title>
+                          <path
+                            d={mark.rising
+                              ? `M${mark.x - 6} ${mark.y - 6} L${mark.x + 6} ${mark.y - 6} L${mark.x} ${mark.y - 16} Z`
+                              : `M${mark.x - 6} ${mark.y - 16} L${mark.x + 6} ${mark.y - 16} L${mark.x} ${mark.y - 6} Z`}
+                            fill={mark.rising ? "#16a34a" : "#dc2626"}
+                            stroke="#ffffff"
+                            strokeWidth="1"
+                          />
+                        </g>
+                      ))}
 
                       {fuelEventDetailKind === "last-refill" && fuelChartGeometry.lastRefillDot && (
                         <>
@@ -9738,6 +10055,9 @@ export default function LiveTracking() {
                         <span className="fuel-tachograph-series-swatch is-raw" />
                         Raw
                       </button>
+                      {fuelShowRawReadings && (
+                        <span className="fuel-tachograph-series-note">Grey: raw readings · Blue: filtered fuel</span>
+                      )}
                     </div>
 
                     {fuelModalStatus === "loading" && <div className="fuel-tachograph-hint">Loading fuel data...</div>}

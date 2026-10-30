@@ -13,9 +13,6 @@ export default function AllocationChoices({ label, options, values, onSelect, di
   return (
     <div className="admin-modal-field">
       <span>{label}</span>
-      <div className="admin-modal-sub">
-        Selected: {options.filter((option) => values.includes(option.id)).map((option) => option.name).join(", ") || "None"}
-      </div>
       <div className={`admin-choice-list${disabled ? " admin-choice-list--disabled" : ""}`} role="group" aria-label={label}>
         {options.length ? (
           options.map((option) => {

@@ -188,6 +188,7 @@ async function ensureLocationAlertLibraryItem(
     parameters: {
       record: {
         event: true,
+        recordingType: "alert",
         userAlerts: {
           email: Boolean(alert.delivery?.email),
           inApp: Boolean(alert.delivery?.inApp),

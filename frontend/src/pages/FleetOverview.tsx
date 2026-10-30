@@ -202,7 +202,7 @@ export default function FleetOverview() {
   };
 
   return (
-    <main className="page">
+    <main className="page overview-page">
       <div className="overview-header">
         <div>
           <div className="overview-eyebrow">Command Center</div>

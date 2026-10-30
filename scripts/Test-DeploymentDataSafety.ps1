@@ -125,7 +125,11 @@ if ($pagesDeploy -notmatch '(?i)user settings in D1/VPS SQLite are unchanged') {
 $requiredVpsSafeguards = @(
   '--exclude="\$backendName/\.env\.vps"',
   '--exclude="\$backendName/data"',
-  'cp -a "\$CURRENT/data/\." "\$STAGE/data/"',
+  # data/ moves with the service after it stops (a copy taken while running loses writes).
+  'LIVE_DIRS="data[ "]',
+  'systemctl stop "\$SERVICE"\s+for dir in \$LIVE_DIRS; do',
+  'mv "\$CURRENT/\$dir" "\$STAGE/\$dir"',
+  'mv "\$CURRENT/\$dir" "\$BACKUP/\$dir"',
   'cp -a "\$CURRENT/\.env\.vps" "\$STAGE/"',
   'mv "\$CURRENT" "\$BACKUP"'
 )
@@ -133,6 +137,9 @@ foreach ($pattern in $requiredVpsSafeguards) {
   if ($vpsDeploy -notmatch $pattern) {
     Fail-SafetyCheck "VPS deploy is missing required persistence safeguard: $pattern"
   }
+}
+if ($vpsDeploy -match 'cp -a "\$CURRENT/data/') {
+  Fail-SafetyCheck "VPS deploy must not copy the live database while the service is still writing."
 }
 if ($vpsDeploy -match '(?i)\brm\s+-rf\s+"?\$CURRENT/data') {
   Fail-SafetyCheck "VPS deploy must never delete CURRENT/data."

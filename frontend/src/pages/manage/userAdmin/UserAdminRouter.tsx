@@ -1,4 +1,4 @@
-import { useLocation } from "react-router-dom";
+import { Navigate, useLocation } from "react-router-dom";
 import { parseUserAdminRoute, ROLES_PATH, SECURITY_GROUPS_PATH, USERS_PATH } from "./paths";
 import RolesListPage from "./RolesListPage";
 import RoleEditorPage from "./RoleEditorPage";
@@ -6,7 +6,6 @@ import SecurityGroupsListPage from "./SecurityGroupsListPage";
 import SecurityGroupEditorPage from "./SecurityGroupEditorPage";
 import UsersListPage from "./UsersListPage";
 import UserEditorPage from "./UserEditorPage";
-import UserAccessPage from "./UserAccessPage";
 
 export default function UserAdminRouter() {
   const location = useLocation();
@@ -15,7 +14,8 @@ export default function UserAdminRouter() {
   if (route.base === USERS_PATH) {
     if (route.mode === "create") return <UserEditorPage mode="create" />;
     if (route.mode === "edit") return <UserEditorPage mode="edit" entityId={route.entityId} />;
-    if (route.mode === "access") return <UserAccessPage />;
+    // Access settings now live in the user editor; old /access links open it.
+    if (route.mode === "access") return <Navigate to={`${USERS_PATH}/edit/${encodeURIComponent(route.entityId)}`} replace />;
     return <UsersListPage />;
   }
 

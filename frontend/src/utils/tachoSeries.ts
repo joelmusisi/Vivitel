@@ -9,7 +9,8 @@ export type TachoSample = {
 export type TachoSeriesPoint = {
   atMs: number;
   speedKph: number;
-  rpmRevPerSec: number;
+  /** Only what the device reported; null when it sends no engine speed (never estimated). */
+  rpmRevPerSec: number | null;
 };
 
 const haversineKm = (aLat: number, aLng: number, bLat: number, bLng: number): number => {
@@ -79,7 +80,7 @@ export const buildTachoPoints = (samples: TachoSample[]): TachoSeriesPoint[] => 
     return {
       atMs: sample.atMs,
       speedKph,
-      rpmRevPerSec: rpm != null ? rpm : Math.max(0, speedKph * 0.42)
+      rpmRevPerSec: rpm
     };
   });
 };
@@ -94,7 +95,7 @@ export const tachoAxisMax = (peak: number, fallback: number): number => {
  * Keep the first/last point and local peaks so a dense track draws as a thin line
  * instead of a solid band, while the analyzer can still use every sample.
  */
-export const thinTachoPathPoints = <T extends { atMs: number; speedKph: number; rpmRevPerSec: number }>(
+export const thinTachoPathPoints = <T extends { atMs: number; speedKph: number; rpmRevPerSec: number | null }>(
   points: T[],
   maxPoints = 720
 ): T[] => {
@@ -107,19 +108,22 @@ export const thinTachoPathPoints = <T extends { atMs: number; speedKph: number; 
     const end = Math.min(points.length, start + bucketSize);
     let minSpeedIdx = start;
     let maxSpeedIdx = start;
-    let minRpmIdx = start;
-    let maxRpmIdx = start;
+    let minRpmIdx = -1;
+    let maxRpmIdx = -1;
     for (let index = start; index < end; index += 1) {
       const point = points[index];
       if (point.speedKph < points[minSpeedIdx].speedKph) minSpeedIdx = index;
       if (point.speedKph > points[maxSpeedIdx].speedKph) maxSpeedIdx = index;
-      if (point.rpmRevPerSec < points[minRpmIdx].rpmRevPerSec) minRpmIdx = index;
-      if (point.rpmRevPerSec > points[maxRpmIdx].rpmRevPerSec) maxRpmIdx = index;
+      const rpm = point.rpmRevPerSec;
+      if (rpm !== null) {
+        if (minRpmIdx < 0 || rpm < (points[minRpmIdx].rpmRevPerSec ?? rpm)) minRpmIdx = index;
+        if (maxRpmIdx < 0 || rpm > (points[maxRpmIdx].rpmRevPerSec ?? rpm)) maxRpmIdx = index;
+      }
     }
     kept.set(minSpeedIdx, points[minSpeedIdx]);
     kept.set(maxSpeedIdx, points[maxSpeedIdx]);
-    kept.set(minRpmIdx, points[minRpmIdx]);
-    kept.set(maxRpmIdx, points[maxRpmIdx]);
+    if (minRpmIdx >= 0) kept.set(minRpmIdx, points[minRpmIdx]);
+    if (maxRpmIdx >= 0) kept.set(maxRpmIdx, points[maxRpmIdx]);
   }
   return [...kept.entries()]
     .sort((a, b) => a[0] - b[0])

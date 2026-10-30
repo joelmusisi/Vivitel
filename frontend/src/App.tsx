@@ -24,6 +24,7 @@ import { DemoGuide } from "./components/demo/DemoGuide";
 import { TrialBanner } from "./components/demo/TrialBanner";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { DesktopScaleRoot } from "./components/DesktopScaleRoot";
+import { ActionPermissionGate } from "./components/ActionPermissionGate";
 import { installIconTooltips } from "./utils/iconTooltips";
 import { FleetFilterProvider } from "./contexts/FleetFilterContext";
 import { DbProfileProvider } from "./contexts/DbProfileContext";
@@ -78,6 +79,8 @@ function routeElements() {
 }
 
 type RouteComponent = ComponentType | LazyExoticComponent<ComponentType>;
+
+const RBAC_REFRESH_MS = 60 * 1000;
 
 function renderLazyRoute(
   Component: RouteComponent | undefined,
@@ -334,9 +337,14 @@ export function App() {
       void doRefresh(false);
     };
     window.addEventListener("focus", onFocus);
+    // Role, security group and user changes reach open sessions without a reload.
+    const rightsPoll = window.setInterval(() => {
+      if (document.visibilityState === "visible") void doRefresh(false);
+    }, RBAC_REFRESH_MS);
     return () => {
       cancelled = true;
       window.removeEventListener("focus", onFocus);
+      window.clearInterval(rightsPoll);
     };
   }, [authed]);
 
@@ -509,6 +517,8 @@ export function App() {
       {!hideTopNav && <TopNav />}
       <TrialBanner />
       {!phoneMode && <OrgRibbon hideRibbon={isHistoricalTracking} />}
+      <ActionPermissionGate authStamp={authStamp} />
+      <div className="app-route-scope" data-rbac-scope>
       <Routes>
         <Route
           path="/"
@@ -569,6 +579,7 @@ export function App() {
         <Route path="/Track/videos/808-gps" element={<Navigate to="/Track/videos/dashboard" replace />} />
         <Route path="*" element={<PageShell title="Not Found" description="The requested page does not exist." />} />
       </Routes>
+      </div>
       {modal && (
         <div
           className="admin-modal-backdrop"

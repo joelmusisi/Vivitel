@@ -17,6 +17,13 @@ import {
 } from "./traccarFuel";
 import { mapTeltonikaAnalogInputFieldToJexl, TELTONIKA_ADC_VOLTS_TO_MV } from "../data/teltonikaAnalogInputs";
 import {
+  diagnoseFuelData,
+  filterFuelSeries,
+  type FuelDataIssue,
+  type FuelFilterResult,
+  type FuelFilterSample
+} from "./fuelSignalFilter";
+import {
   TELTONIKA_AVL_IO,
   readTeltonikaIgnition,
   readTeltonikaIoNumber
@@ -38,13 +45,12 @@ const LLS_CHANNELS = [
 export const FUEL_ANALYSIS_COLUMNS = [
   { key: "recordId", label: "Record_ID" },
   { key: "registration", label: "Asset_Registration" },
+  { key: "rowStatus", label: "Filter_Status" },
   { key: "imei", label: "Device_IMEI" },
   { key: "sensorModel", label: "Sensor_Model" },
   { key: "sensorFamily", label: "Sensor_Family" },
   { key: "sensorInterface", label: "Sensor_Interface / Protocol" },
   { key: "trackerModel", label: "Tracker_Model" },
-  { key: "date", label: "Date" },
-  { key: "time", label: "Time" },
   { key: "deviceUtc", label: "Device time" },
   { key: "receivedUtc", label: "Received time" },
   { key: "sequenceNo", label: "Sequence_No" },
@@ -76,11 +82,13 @@ export const FUEL_ANALYSIS_COLUMNS = [
   { key: "capacity", label: "Tank_Capacity (L)" },
   { key: "percent", label: "Fuel Percentage (%)" },
   { key: "previousL", label: "Fuel Previous Value (L)" },
-  { key: "currentL", label: "Fuel Current Value (L)" },
+  { key: "currentL", label: "Fuel Raw Value (L)" },
+  { key: "filteredFuelL", label: "Fuel Filtered Value (L)" },
+  { key: "statusReason", label: "Filter_Status_Reason" },
   { key: "deltaSeconds", label: "Delta Time (s)" },
   { key: "deltaL", label: "Fuel Delta (L)" },
   { key: "rate", label: "Rate_L_per_min" },
-  { key: "filteredL", label: "Used/Filtered_Fuel_L" },
+  { key: "filteredL", label: "Used_Fuel_L (sample delta)" },
   { key: "suppressedL", label: "Suppressed Fuel (L)" },
   { key: "medianL", label: "Median_Filtered_Fuel_L" },
   { key: "signalQuality", label: "Signal_Quality" },
@@ -134,8 +142,21 @@ export type FuelAnalysisSampleInput = {
   sampleTick?: number;
 };
 
+/** Verdict of the fuel filter for one table row; drives the row colour. */
+export type FuelRowStatus = "ok" | "refill" | "drain" | "noise" | "moving-shift" | "no-data";
+
+export const FUEL_ROW_STATUS_LEGEND: ReadonlyArray<{ status: FuelRowStatus; label: string; meaning: string }> = [
+  { status: "refill", label: "Refill", meaning: "Confirmed refill: large rise while parked that held" },
+  { status: "drain", label: "Drain", meaning: "Confirmed drain: large drop while parked that held" },
+  { status: "noise", label: "Noise", meaning: "Raw reading rejected as a spike or up-and-back swing; filtered value used" },
+  { status: "moving-shift", label: "Jump while driving", meaning: "Level jumped while driving; fuel cannot be added or drained on the move, so not counted" },
+  { status: "no-data", label: "No reading", meaning: "No fuel value, stale sample, or tank tilted" },
+  { status: "ok", label: "Normal", meaning: "Reading agrees with the filtered level" }
+];
+
 export type FuelAnalysisRow = {
   id: string;
+  status?: FuelRowStatus;
   assetId: string;
   site: string;
   sortMs: number;
@@ -566,7 +587,8 @@ export const analyzeFuelSample = (
   const registrationLabel = String(input.registration ?? "").trim().toUpperCase();
   const id = registrationLabel ? `${registrationLabel}-${uniqueId}` : uniqueId;
   const cells: Record<string, string> = {
-    recordId: id,
+    // Short, readable ID. The full unique key stays on row.id.
+    recordId: `${registrationLabel || input.assetId}-${input.packetId || (deviceMs != null ? Math.floor(deviceMs / 1000) : "live")}`,
     registration: input.registration || blank,
     imei: input.imei || blank,
     sensorModel: sensor.model,
@@ -637,8 +659,6 @@ export const analyzeFuelSample = (
 
 /** A chart hole this long is left open. Shorter tracker intervals still connect. */
 const POPUP_GAP_MS = 15 * 60 * 1000;
-/** A parked drop inside this window is a drain. A longer fall is fuel used. */
-const POPUP_DRAIN_MAX_MS = 20 * 60 * 1000;
 
 export type LiveFuelPopupModel = {
   raw: FuelTrendPoint[];
@@ -647,6 +667,9 @@ export type LiveFuelPopupModel = {
   drains: FuelChangePoint[];
   currentFuelL: number;
   fuelUsedL: number;
+  /** Filter input and output, for the data-quality notice. */
+  samples: FuelFilterSample[];
+  filter: FuelFilterResult | null;
 };
 
 const roundFuel = (value: number): number => Math.round(value * 100) / 100;
@@ -658,28 +681,12 @@ const supplyIsLow = (attributes: Record<string, unknown>): boolean => {
   return volts < 10;
 };
 
-const pushFuelStep = (
-  list: FuelChangePoint[],
-  fromLevel: number,
-  toLevel: number,
-  atMs: number,
-  rising: boolean
-) => {
-  list.push({
-    atMs,
-    liters: toLevel,
-    deltaLiters: toLevel - fromLevel,
-    rising,
-    fromLevel,
-    toLevel
-  });
-};
-
 /**
  * Litres, used fuel, refills, and drains for the live-tracking fuel popup.
- * Uses the same sample rules as the fuel analysis table: calibrated litres,
- * 5 L raise / 5 L siphon, moving spikes held, and 3-axis tilt held.
- * A dead analogue sender while ignition is off stays on the last good level.
+ * Tilted-tank samples and a dead analogue sender with ignition off are left out.
+ * The rest goes through filterFuelSeries: outliers and up-and-back swings are
+ * rejected, consumption is a smooth falling slope, and only large parked
+ * changes that hold count as refills or drains.
  * Keep real route gaps visible, but connect across known ignition-off periods.
  */
 export const buildLiveFuelPopupFromRoute = (
@@ -692,22 +699,18 @@ export const buildLiveFuelPopupFromRoute = (
     refills: [],
     drains: [],
     currentFuelL: 0,
-    fuelUsedL: 0
+    fuelUsedL: 0,
+    samples: [],
+    filter: null
   };
   const ordered = thinRoutePointsForFuel(points)
     .map((point) => ({ point, atMs: parseRoutePointTimestampMs(point) }))
     .filter((row) => Number.isFinite(row.atMs))
     .sort((left, right) => left.atMs - right.atMs);
 
-  type AcceptedSample = {
-    atMs: number;
-    rawL: number;
-    acceptedL: number;
-    ignition: boolean | null;
-    gapBefore: boolean;
-  };
-  const samples: AcceptedSample[] = [];
-  let previousAccepted: number | null = null;
+  const samples: FuelFilterSample[] = [];
+  const ignitions: Array<boolean | null> = [];
+  let previousGood: number | null = null;
   let previousAt: number | null = null;
   let lastKnownIgnition: boolean | null = null;
 
@@ -720,128 +723,55 @@ export const buildLiveFuelPopupFromRoute = (
     const speedKph = Number.isFinite(speedKnots) ? speedKnots * 1.852 : 0;
     const longGap = previousAt != null && row.atMs - previousAt > POPUP_GAP_MS;
     const gapBefore = longGap && lastKnownIgnition !== false && ignition !== false;
-    let accepted = liters;
-    if (previousAccepted != null) {
-      const tilted = readThreeAxisTilt(attributes)?.tilted === true;
-      const movingSpike = speedKph > 5 && Math.abs(liters - previousAccepted) >= NOISE_MIN_L;
-      const nearEmpty = liters <= Math.max(3, previousAccepted * 0.15);
+    let excludeReason = "";
+    if (readThreeAxisTilt(attributes)?.tilted === true) excludeReason = "Tank tilted (3-axis G-sensor)";
+    else if (previousGood != null) {
+      const nearEmpty = liters <= Math.max(3, previousGood * 0.15);
       const analogueCollapse =
         (ignition === false || supplyIsLow(attributes))
         && nearEmpty
-        && previousAccepted - liters >= 15;
-      if (tilted || movingSpike || analogueCollapse) accepted = previousAccepted;
+        && previousGood - liters >= 15;
+      if (analogueCollapse) excludeReason = "Sender dropped to empty with ignition off / low supply";
     }
     samples.push({
       atMs: row.atMs,
-      rawL: liters,
-      acceptedL: accepted,
+      liters,
+      speedKph,
       ignition,
-      gapBefore
+      ...(excludeReason ? { exclude: true, excludeReason } : {}),
+      ...(gapBefore ? { gapBefore: true } : {})
     });
-    previousAccepted = accepted;
+    ignitions.push(ignition);
+    if (!excludeReason) previousGood = liters;
     previousAt = row.atMs;
     if (ignition !== null) lastKnownIgnition = ignition;
   }
 
   if (!samples.length) return empty;
 
-  const toPoint = (sample: AcceptedSample, liters: number): FuelTrendPoint => ({
-    atMs: sample.atMs,
+  const filter = filterFuelSeries(samples, { capacityL: fuelConfig?.tankCapacity });
+  const toPoint = (index: number, liters: number): FuelTrendPoint => ({
+    atMs: samples[index].atMs,
     liters,
-    ...(sample.ignition === null ? {} : { ignition: sample.ignition }),
-    ...(sample.gapBefore ? { gapBefore: true } : {})
+    ...(ignitions[index] === null ? {} : { ignition: ignitions[index] }),
+    ...(samples[index].gapBefore ? { gapBefore: true } : {})
   });
-  const raw = samples.map((sample) => toPoint(sample, sample.rawL));
-
-  // Rolling median inside each continuous segment: removes sensor jitter and
-  // sloshing without blurring real refill or drain steps.
-  const MEDIAN_HALF_WINDOW = 3;
-  const smoothed: number[] = new Array(samples.length);
-  let segmentStart = 0;
-  for (let index = 0; index <= samples.length; index += 1) {
-    if (index < samples.length && !(index > 0 && samples[index].gapBefore)) continue;
-    for (let at = segmentStart; at < index; at += 1) {
-      const radius = Math.min(MEDIAN_HALF_WINDOW, at - segmentStart, index - 1 - at);
-      if (radius < MEDIAN_HALF_WINDOW) {
-        smoothed[at] = samples[at].acceptedL;
-        continue;
-      }
-      const from = at - radius;
-      const to = at + radius;
-      const window: number[] = [];
-      for (let cursor = from; cursor <= to; cursor += 1) window.push(samples[cursor].acceptedL);
-      window.sort((a, b) => a - b);
-      smoothed[at] = window[Math.floor(window.length / 2)];
-    }
-    segmentStart = index;
-  }
-  for (let index = 0; index < samples.length; index += 1) samples[index].acceptedL = smoothed[index];
-  const line = samples.map((sample) => toPoint(sample, sample.acceptedL));
-
-  const refills: FuelChangePoint[] = [];
-  const drains: FuelChangePoint[] = [];
-  let used = 0;
-  /** Reversals smaller than this are jitter, not a change of direction. */
-  const DEADBAND_L = 0.6;
-
-  const closeRun = (startIndex: number, endIndex: number) => {
-    if (endIndex <= startIndex) return;
-    const start = samples[startIndex];
-    const end = samples[endIndex];
-    const delta = end.acceptedL - start.acceptedL;
-    const durationMs = end.atMs - start.atMs;
-    if (delta >= RAISE_MIN_L) pushFuelStep(refills, start.acceptedL, end.acceptedL, end.atMs, true);
-    else if (delta <= -SIPHON_MIN_L && durationMs <= POPUP_DRAIN_MAX_MS) {
-      pushFuelStep(drains, start.acceptedL, end.acceptedL, end.atMs, false);
-    } else if (delta < 0) used += -delta;
-  };
-
-  let runStart = 0;
-  let extreme = 0;
-  let runDir = 0;
-  for (let index = 1; index < samples.length; index += 1) {
-    if (samples[index].gapBefore) {
-      closeRun(runStart, extreme);
-      const from = samples[index - 1].acceptedL;
-      const to = samples[index].acceptedL;
-      const jumped = to - from;
-      const gapMs = samples[index].atMs - samples[index - 1].atMs;
-      if (jumped >= RAISE_MIN_L) pushFuelStep(refills, from, to, samples[index].atMs, true);
-      else if (jumped <= -SIPHON_MIN_L && gapMs <= POPUP_DRAIN_MAX_MS) {
-        pushFuelStep(drains, from, to, samples[index].atMs, false);
-      } else if (jumped < 0) used += -jumped;
-      runStart = index;
-      extreme = index;
-      runDir = 0;
-      continue;
-    }
-    const level = samples[index].acceptedL;
-    if (runDir === 0) {
-      const move = level - samples[runStart].acceptedL;
-      if (Math.abs(move) >= DEADBAND_L) {
-        runDir = move > 0 ? 1 : -1;
-        extreme = index;
-      }
-      continue;
-    }
-    if ((level - samples[extreme].acceptedL) * runDir > 0) {
-      extreme = index;
-    } else if ((samples[extreme].acceptedL - level) * runDir >= DEADBAND_L) {
-      closeRun(runStart, extreme);
-      runStart = extreme;
-      runDir = -runDir;
-      extreme = index;
-    }
-  }
-  closeRun(runStart, extreme);
+  const raw = samples.map((sample, index) => toPoint(index, sample.liters));
+  // The filtered line is continuous: no breaks at tracker gaps or ignition off.
+  const line = samples.map((_, index) => {
+    const { gapBefore: _gap, ...point } = toPoint(index, filter.filtered[index]);
+    return point;
+  });
 
   return {
     raw,
     line,
-    refills,
-    drains,
-    currentFuelL: roundFuel(samples[samples.length - 1].acceptedL),
-    fuelUsedL: roundFuel(used)
+    refills: filter.refills,
+    drains: filter.drains,
+    currentFuelL: roundFuel(filter.filtered[filter.filtered.length - 1]),
+    fuelUsedL: roundFuel(filter.usedL),
+    samples,
+    filter
   };
 };
 
@@ -855,4 +785,108 @@ export const buildFuelAnalysisRows = (samples: FuelAnalysisSampleInput[]): FuelA
     rows.push(row);
   }
   return rows;
+};
+
+const STATUS_LABEL: Record<FuelRowStatus, string> = {
+  ok: "NORMAL",
+  refill: "REFILL",
+  drain: "DRAIN",
+  noise: "NOISE",
+  "moving-shift": "JUMP_WHILE_DRIVING",
+  "no-data": "NO_READING"
+};
+
+/**
+ * Run each asset's rows through the same filter as the live fuel chart.
+ * Adds the filtered litres, a status and a reason per row.
+ */
+const analysisSamples = (list: FuelAnalysisRow[]) => {
+  const withFuel = [...list]
+    .sort((a, b) => a.sortMs - b.sortMs)
+    .filter((row) => row.currentLiters != null && Number.isFinite(row.currentLiters) && row.sortMs > 0);
+  const capacityText = withFuel.find((row) => row.cells.capacity && row.cells.capacity !== blank)?.cells.capacity;
+  const capacityNumber = capacityText ? Number(capacityText) : Number.NaN;
+  const samples: FuelFilterSample[] = withFuel.map((row) => {
+    const speed = Number(row.cells.speed);
+    return {
+      atMs: row.sortMs,
+      liters: row.currentLiters as number,
+      speedKph: Number.isFinite(speed) ? speed : 0,
+      ...(row.cells.tiltStatus === "YES" ? { exclude: true, excludeReason: "Tank tilted (3-axis G-sensor)" } : {})
+    };
+  });
+  return { withFuel, samples, capacity: Number.isFinite(capacityNumber) ? capacityNumber : null };
+};
+
+/** Data-quality problems per asset in the analysis table, one short line each. */
+export const diagnoseFuelAnalysisRows = (
+  rows: FuelAnalysisRow[]
+): Array<{ assetId: string; registration: string; issues: FuelDataIssue[] }> => {
+  const byAsset = new Map<string, FuelAnalysisRow[]>();
+  for (const row of rows) {
+    const list = byAsset.get(row.assetId) ?? [];
+    list.push(row);
+    byAsset.set(row.assetId, list);
+  }
+  const out: Array<{ assetId: string; registration: string; issues: FuelDataIssue[] }> = [];
+  for (const [assetId, list] of byAsset) {
+    const { samples, capacity } = analysisSamples(list);
+    if (samples.length < 3) continue;
+    const result = filterFuelSeries(samples, { capacityL: capacity });
+    const registration = list.find((row) => row.cells.registration && row.cells.registration !== blank)?.cells.registration ?? assetId;
+    const channel = list.find((row) => row.cells.analogInputId && row.cells.analogInputId !== blank)?.cells.analogInputId;
+    const issues = diagnoseFuelData({ registration, samples, result, capacityL: capacity, analogInput: channel })
+      // A missing tank size already shows as a blank Tank_Capacity column.
+      .filter((issue) => issue.id !== "no-capacity");
+    if (issues.length) out.push({ assetId, registration, issues });
+  }
+  return out;
+};
+
+export const applyFuelFilterToAnalysisRows = (rows: FuelAnalysisRow[]): FuelAnalysisRow[] => {
+  const byAsset = new Map<string, FuelAnalysisRow[]>();
+  for (const row of rows) {
+    const list = byAsset.get(row.assetId) ?? [];
+    list.push(row);
+    byAsset.set(row.assetId, list);
+  }
+  const verdict = new Map<string, { status: FuelRowStatus; filteredL: number | null; reason: string }>();
+  for (const list of byAsset.values()) {
+    const ordered = [...list].sort((a, b) => a.sortMs - b.sortMs);
+    const { withFuel, samples, capacity } = analysisSamples(list);
+    const result = filterFuelSeries(samples, { capacityL: capacity });
+    withFuel.forEach((row, index) => {
+      const cls = result.classes[index];
+      const status: FuelRowStatus =
+        cls === "refill" ? "refill"
+          : cls === "drain" ? "drain"
+            : cls === "outlier" || cls === "swing" ? "noise"
+              : cls === "shift" ? "moving-shift"
+                : cls === "excluded" ? "no-data"
+                  : row.quality === "STALE" ? "no-data"
+                    : "ok";
+      verdict.set(row.id, {
+        status,
+        filteredL: result.filtered[index],
+        reason: result.reasons[index] || (row.quality === "STALE" ? "Sample older than 2 minutes" : "")
+      });
+    });
+    for (const row of ordered) {
+      if (!verdict.has(row.id)) verdict.set(row.id, { status: "no-data", filteredL: null, reason: "No fuel value in this packet" });
+    }
+  }
+  return rows.map((row) => {
+    const v = verdict.get(row.id);
+    if (!v) return row;
+    return {
+      ...row,
+      status: v.status,
+      cells: {
+        ...row.cells,
+        rowStatus: STATUS_LABEL[v.status],
+        filteredFuelL: num(v.filteredL, 1),
+        statusReason: v.reason || blank
+      }
+    };
+  });
 };

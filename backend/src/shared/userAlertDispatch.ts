@@ -167,6 +167,53 @@ async function traccarFetch(env: UserAlertDispatchEnv, pathnameWithQuery: string
   return { ok: response.ok, status: response.status, body };
 }
 
+/** deviceId params per Traccar /reports/events request (keeps the URL short). */
+const EVENTS_DEVICES_PER_REQUEST = 40;
+
+type TraccarDeviceIndex = { byUniqueId: Map<string, number>; byName: Map<string, number> };
+
+const deviceKey = (value: unknown) => String(value ?? "").trim().toLowerCase();
+
+async function loadTraccarDeviceIndex(env: UserAlertDispatchEnv): Promise<TraccarDeviceIndex | null> {
+  let resp = await traccarFetch(env, "/api/devices?all=true");
+  if (!resp.ok || !Array.isArray(resp.body)) resp = await traccarFetch(env, "/api/devices");
+  if (!resp.ok || !Array.isArray(resp.body)) return null;
+  const index: TraccarDeviceIndex = { byUniqueId: new Map(), byName: new Map() };
+  for (const device of resp.body as Record<string, unknown>[]) {
+    const id = Number(device?.id);
+    if (!Number.isFinite(id) || id <= 0) continue;
+    const uniqueId = deviceKey(device.uniqueId);
+    const name = deviceKey(device.name);
+    if (uniqueId) index.byUniqueId.set(uniqueId, id);
+    if (name) index.byName.set(name, id);
+  }
+  return index;
+}
+
+/** Traccar device ids for a tenant's own assets, so its event poll never sees another tenant's devices. */
+async function listTenantTraccarDeviceIds(
+  env: UserAlertDispatchEnv,
+  tenantId: string,
+  index: TraccarDeviceIndex
+): Promise<number[]> {
+  const result = await env.VIVI_D1.prepare(`SELECT data FROM assets WHERE tenant_id = ?`).bind(tenantId).all();
+  const ids = new Set<number>();
+  for (const row of result.results ?? []) {
+    let asset: Record<string, unknown>;
+    try {
+      asset = JSON.parse(String((row as any).data)) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const direct = Number(asset.traccarDeviceId ?? asset.deviceId);
+    const byImei = index.byUniqueId.get(deviceKey(asset.imei ?? asset.uniqueId));
+    const byName = index.byName.get(deviceKey(asset.registration ?? asset.assetDescription ?? asset.name));
+    const id = Number.isFinite(direct) && direct > 0 ? direct : byImei ?? byName;
+    if (id) ids.add(id);
+  }
+  return Array.from(ids);
+}
+
 async function listDistinctTenantIds(env: UserAlertDispatchEnv): Promise<string[]> {
   const rows = await env.VIVI_D1.prepare(`SELECT DISTINCT tenant_id AS tenantId FROM assets`).all<{ tenantId?: string }>();
   const unique = new Set<string>();
@@ -1200,11 +1247,17 @@ export async function pollTraccarUserAlertsForAllTenants(env: UserAlertDispatchE
   const to = new Date().toISOString();
   const defaultFrom = new Date(Date.now() - 3 * 60 * 1000).toISOString();
   const maxLookbackMs = 24 * 60 * 60 * 1000;
+  // Traccar's events report needs deviceId (or groupId) params; without them it returns nothing.
+  const deviceIndex = await loadTraccarDeviceIndex(env);
+  if (!deviceIndex) {
+    console.warn("Traccar alert poll skipped: device list unavailable");
+    return;
+  }
 
   for (const tenantId of tenantIds) {
     try {
       const scope = await scopeForTenant(tenantId);
-      await pollTenantEvents(scope.env, tenantId, scope.rules, to, defaultFrom, maxLookbackMs);
+      await pollTenantEvents(scope.env, tenantId, scope.rules, to, defaultFrom, maxLookbackMs, deviceIndex);
     } catch (error) {
       // One tenant failing must never stop alerts for the others; its window is retried next run.
       console.warn("Traccar alert poll failed for tenant:", tenantId, error);
@@ -1218,7 +1271,8 @@ async function pollTenantEvents(
   rules: ViviNotificationRule[],
   to: string,
   defaultFrom: string,
-  maxLookbackMs: number
+  maxLookbackMs: number,
+  deviceIndex: TraccarDeviceIndex
 ) {
   {
     const stateRaw = await env.ViviTEL.get(pollStateKey(tenantId));
@@ -1234,13 +1288,16 @@ async function pollTenantEvents(
     const earliest = Date.now() - maxLookbackMs;
     if (!(Date.parse(from) > earliest)) from = new Date(earliest).toISOString();
 
-    const resp = await traccarFetch(
-      env,
-      `/api/reports/events?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
-    );
-    // Keep the window open when Traccar is unreachable so no events are lost.
-    if (!resp.ok) return;
-    const events = Array.isArray(resp.body) ? (resp.body as Record<string, unknown>[]) : [];
+    const deviceIds = await listTenantTraccarDeviceIds(env, tenantId, deviceIndex);
+    const events: Record<string, unknown>[] = [];
+    for (let i = 0; i < deviceIds.length; i += EVENTS_DEVICES_PER_REQUEST) {
+      const query = new URLSearchParams({ from, to });
+      for (const id of deviceIds.slice(i, i + EVENTS_DEVICES_PER_REQUEST)) query.append("deviceId", String(id));
+      const resp = await traccarFetch(env, `/api/reports/events?${query.toString()}`);
+      // Keep the window open when Traccar is unreachable so no events are lost.
+      if (!resp.ok) return;
+      if (Array.isArray(resp.body)) events.push(...(resp.body as Record<string, unknown>[]));
+    }
     let failed = false;
 
     for (const event of events) {

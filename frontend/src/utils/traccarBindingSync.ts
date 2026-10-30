@@ -37,6 +37,7 @@ import {
   loadFromApi,
   pushDeviceSettings,
   updateTraccarDevice,
+  updateTraccarNotification,
   upsertAssetDetailed
 } from "./api";
 import { formatBindingsHintForSite, resolveBindingByRef, bindingRowMatchesRef, sitesEquivalent } from "./bindingResolve";
@@ -56,6 +57,12 @@ import { bindingMatchesSite } from "./scopeIsolation";
 import { saveScopedToApi, loadScopedFromApi } from "./scopeStorage";
 import { isDatabaseTenant, readActiveTenantId } from "./tenantContext";
 import { loadLocationGeofences, saveLocationGeofence } from "./locationGeofences";
+import {
+  locationBindingOverspeedMarker,
+  planLocationBindingOverspeedNotification,
+  resolveLocationOverspeed,
+  selectStaleLocationOverspeedLinks
+} from "./locationOverspeed";
 import { isGpsIotServer } from "./regionServers";
 import {
   excludeForeignFuelAttributeIds,
@@ -416,7 +423,7 @@ async function grantTraccarPermission(
   if (/failed to fetch|http2|protocol|connection|timeout|network|unreachable|upstream unavailable/i.test(message)) {
     return { ok: false, error: "VIVI temporarily unreachable while linking — retry compile." };
   }
-  return { ok: false, error: result.error || "Unable to create Traccar permission." };
+  return { ok: false, error: result.error || "Unable to link to the VIVI device." };
 }
 
 async function collectConfigGroupTraccarResourceIds(
@@ -941,55 +948,60 @@ function resolveGeofenceIdFromLocationEntry(
   return Number.isFinite(candidate) && candidate > 0 ? Math.trunc(candidate) : null;
 }
 
-function readLocationSpeedKph(settings: Record<string, unknown>): number {
-  const overSpeedKph = Number(settings.overSpeedKph ?? 0);
-  const bufferKph = Number(settings.bufferKph ?? 0);
-  if (!Number.isFinite(overSpeedKph) || overSpeedKph <= 0) return 0;
-  const buffer = Number.isFinite(bufferKph) && bufferKph > 0 ? bufferKph : 0;
-  return overSpeedKph + buffer;
-}
-
 async function ensureLocationOverspeedNotification(
   binding: LocationBindingRecord,
-  geofenceId: number,
-  geofenceName: string,
   speedKph: number,
-  buzzerEnabled: boolean
+  buzzerEnabled: boolean,
+  geofences: Array<{ geofenceId: number; name: string; speedKph: number }>
 ): Promise<number | null> {
-  if (!Number.isFinite(speedKph) || speedKph <= 0) return null;
-  const markerId = `vivi:loc-binding:${binding.id}:geo:${geofenceId}:overspeed`;
-  const notifications = await getTraccarNotifications();
-  for (const row of notifications) {
-    const attrs = row.attributes && typeof row.attributes === "object" ? row.attributes : {};
-    if (String((attrs as any).viviLocationOverspeedMarker ?? "").trim() !== markerId) continue;
-    const notificationId = Math.trunc(Number(row.id ?? 0));
-    if (notificationId > 0) {
-      const result = await deleteTraccarNotification(notificationId);
-      if (!result.ok && result.status !== 404) {
-        throw new Error(result.error || `Unable to refresh overspeed notification for "${geofenceName}".`);
-      }
+  // One deviceOverspeed notification per location binding, updated in place. Traccar picks the
+  // geofence speedLimit itself, so a notification per geofence only duplicated every alert.
+  const tenantId = readActiveTenantId();
+  const plan = planLocationBindingOverspeedNotification(await getTraccarNotifications(), binding.id, tenantId);
+  for (const notificationId of plan.deleteIds) {
+    const result = await deleteTraccarNotification(notificationId);
+    if (!result.ok && result.status !== 404) {
+      throw new Error(result.error || `Unable to remove duplicate overspeed notification for "${binding.name}".`);
     }
   }
+  if (!Number.isFinite(speedKph) || speedKph <= 0) {
+    if (plan.keepId) {
+      const result = await deleteTraccarNotification(plan.keepId);
+      if (!result.ok && result.status !== 404) {
+        throw new Error(result.error || `Unable to remove overspeed notification for "${binding.name}".`);
+      }
+    }
+    return null;
+  }
 
-  const result = await createTraccarNotification({
+  const payload = {
     type: "deviceOverspeed",
-    description: `${binding.name} - ${geofenceName} overspeed`,
+    description: `${binding.name} - location overspeed`,
     always: false,
     commandId: 0,
     calendarId: 0,
     notificators: buzzerEnabled ? "web,command" : "web",
     attributes: {
-      viviLocationOverspeedMarker: markerId,
+      viviLocationOverspeedMarker: locationBindingOverspeedMarker(binding.id),
       viviLocationBindingId: binding.id,
       viviLocationBindingName: binding.name,
-      viviTenantId: readActiveTenantId(),
-      viviGeofenceId: geofenceId,
+      viviTenantId: tenantId,
+      viviSite: String(binding.site ?? "").trim(),
       viviBuzzerEnabled: buzzerEnabled,
-      viviSpeedKph: speedKph
+      viviSpeedKph: speedKph,
+      viviLocationSpeeds: JSON.stringify(geofences)
     }
-  });
+  };
+  if (plan.keepId) {
+    const updated = await updateTraccarNotification(plan.keepId, { ...payload, id: plan.keepId } as any);
+    if (updated.ok) return plan.keepId;
+    if (updated.status !== 404) {
+      throw new Error(updated.error || `Unable to update overspeed notification for "${binding.name}".`);
+    }
+  }
+  const result = await createTraccarNotification(payload);
   if (!result.ok) {
-    throw new Error(result.error || `Unable to create overspeed notification for "${geofenceName}".`);
+    throw new Error(result.error || `Unable to create overspeed notification for "${binding.name}".`);
   }
   const notificationId = Math.trunc(Number(result.body?.id ?? 0));
   return notificationId > 0 ? notificationId : null;
@@ -1046,25 +1058,25 @@ async function syncLocationBindingForConfigGroup(
         entry.settings && typeof entry.settings === "object"
           ? (entry.settings as Record<string, unknown>)
           : {};
-      const speedKph = readLocationSpeedKph(settings);
+      const { baseKph, limitKph } = resolveLocationOverspeed(settings, managed.speed);
       linked += 1;
-      if (speedKph > 0) {
+      if (limitKph > 0) {
         try {
           await saveLocationGeofence(
             {
               ...managed,
               site: activeSite || managed.site,
-              speed: String(speedKph),
+              speed: String(baseKph),
               attributes: {
                 ...(managed.attributes ?? {}),
-                viviSpeed: String(speedKph),
+                viviSpeed: String(baseKph),
                 viviBufferKph: String(settings.bufferKph ?? 0),
                 viviLocationBindingId: binding.id,
                 viviLocationBindingName: binding.name,
                 viviSite: activeSite || managed.site
               }
             },
-            { libraryOnly: true }
+            { libraryOnly: true, speedLimitKph: limitKph }
           );
         } catch (err: any) {
           errors.push(`${label}: ${String(err?.message ?? err)}`);
@@ -1084,7 +1096,7 @@ async function syncLocationBindingForConfigGroup(
   );
   const buzzerEnabled = Boolean(deviceBinding?.advancedSettings?.buzzerEnabled ?? true);
   const geofenceIds = new Set<number>();
-  const overspeedNotificationIds = new Set<number>();
+  const overspeedGeofences: Array<{ geofenceId: number; name: string; speedKph: number }> = [];
   const compiledLocationSettings: Array<{
     geofenceId: number;
     name: string;
@@ -1104,7 +1116,6 @@ async function syncLocationBindingForConfigGroup(
       entry.settings && typeof entry.settings === "object"
         ? (entry.settings as Record<string, unknown>)
         : {};
-    const speedKph = readLocationSpeedKph(settings);
     const label = String(entry.name ?? entry.id ?? geofenceId).trim() || "location";
     const managed = managedGeofences.find(
       (row) =>
@@ -1112,28 +1123,26 @@ async function syncLocationBindingForConfigGroup(
         || normalize(String(row.name ?? "")) === normalize(label)
         || (row.gpsIotGeoId && String(entry.id ?? "") === row.gpsIotGeoId)
     );
-    if (managed && speedKph > 0) {
+    // Location Library speed wins unless the binding set its own value (see locationOverspeed.ts).
+    const { baseKph, limitKph } = resolveLocationOverspeed(settings, managed?.speed);
+    if (managed && limitKph > 0) {
       try {
-        await saveLocationGeofence({
-          ...managed,
-          speed: String(speedKph),
-          attributes: {
-            ...(managed.attributes ?? {}),
-            viviSpeed: String(speedKph),
-            viviBufferKph: String(settings.bufferKph ?? 0),
-            viviLocationBindingId: binding.id,
-            viviLocationBindingName: binding.name,
-            viviBuzzerEnabled: buzzerEnabled
-          }
-        });
-        const notificationId = await ensureLocationOverspeedNotification(
-          binding,
-          geofenceId,
-          label,
-          speedKph,
-          buzzerEnabled
+        await saveLocationGeofence(
+          {
+            ...managed,
+            speed: String(baseKph),
+            attributes: {
+              ...(managed.attributes ?? {}),
+              viviSpeed: String(baseKph),
+              viviBufferKph: String(settings.bufferKph ?? 0),
+              viviLocationBindingId: binding.id,
+              viviLocationBindingName: binding.name,
+              viviBuzzerEnabled: buzzerEnabled
+            }
+          },
+          { speedLimitKph: limitKph }
         );
-        if (notificationId) overspeedNotificationIds.add(notificationId);
+        overspeedGeofences.push({ geofenceId, name: label, speedKph: limitKph });
       } catch (err: any) {
         errors.push(`${label}: ${String(err?.message ?? err)}`);
       }
@@ -1143,6 +1152,20 @@ async function syncLocationBindingForConfigGroup(
       name: label,
       settings
     });
+  }
+
+  const overspeedNotificationIds = new Set<number>();
+  try {
+    const maxKph = overspeedGeofences.reduce((max, row) => Math.max(max, row.speedKph), 0);
+    const notificationId = await ensureLocationOverspeedNotification(
+      binding,
+      maxKph,
+      buzzerEnabled,
+      overspeedGeofences
+    );
+    if (notificationId) overspeedNotificationIds.add(notificationId);
+  } catch (err: any) {
+    errors.push(`${binding.name} overspeed: ${String(err?.message ?? err)}`);
   }
 
   let linked = 0;
@@ -1160,6 +1183,13 @@ async function syncLocationBindingForConfigGroup(
         });
         if (deviceResult.ok) linked += 1;
         else if (deviceResult.error) errors.push(`${imei} geofence ${geofenceId}: ${deviceResult.error}`);
+      }
+      const linkedNotifications = await listTraccarNotificationsForDevice(Math.trunc(deviceId)).catch(() => []);
+      for (const staleId of selectStaleLocationOverspeedLinks(linkedNotifications, overspeedNotificationIds)) {
+        const unlink = await deleteTraccarPermission({ deviceId: Math.trunc(deviceId), notificationId: staleId });
+        if (!unlink.ok && unlink.status !== 404 && unlink.error) {
+          errors.push(`${imei} stale overspeed notification ${staleId}: ${unlink.error}`);
+        }
       }
       for (const notificationId of overspeedNotificationIds) {
         const notificationResult = await grantTraccarPermission({
@@ -2145,7 +2175,7 @@ export async function syncConfigurationGroupToTraccar(
 
   if (notificationBinding && monitoredLibraryItems.length > 0 && resourceIds.notificationIds.length === 0) {
     errors.push(
-      `Notification binding "${notificationBinding.name}" synced events but no Traccar notification IDs were found to link to assets.`
+      `Notification binding "${notificationBinding.name}" synced events but no VIVI notification IDs were found to link to assets.`
     );
   }
 

@@ -974,7 +974,8 @@ export function buildCms808TimelineTrips(trail: Cms808TrailPoint[]): Cms808Timel
     endAddress: string;
     segments: { start: string; end: string; type: "moving" | "idle" }[];
   };
-  let current: Draft | null = null;
+  // Assigned inside begin/flush closures; keep the declared type so TS does not narrow it to null.
+  let current = null as Draft | null;
   const mergeSegment = (draft: Draft, atMs: number, type: "moving" | "idle") => {
     const at = new Date(atMs).toISOString();
     const last = draft.segments[draft.segments.length - 1];

@@ -167,10 +167,10 @@ export function buildViviCategoryTree(
       const orgName = String(org?.name ?? "").trim();
       if (!orgId && !orgName) continue;
 
-      // Operator-facing: organisation row is labelled "Dealer".
+      // Operator-facing: organisation row is labelled "Dealer Group".
       const dealerNode: ViviCategoryNode = {
         id: orgId || `dealer:${orgName}`,
-        label: orgName || "Dealer",
+        label: orgName || "Dealer Group",
         level: "dealer",
         entityId: orgId || undefined,
         children: []

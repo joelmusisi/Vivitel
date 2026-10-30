@@ -105,35 +105,41 @@ const routePoint = (
 } as TraccarRoutePoint);
 
 describe("live fuel popup", () => {
-  it("counts a parked 5 L rise as a refill and a fast 5 L drop as a drain", () => {
-    const model = buildLiveFuelPopupFromRoute([
-      routePoint("2026-10-10T08:00:00.000Z", { fuelLevel: 40, ignition: true }),
-      routePoint("2026-10-10T08:02:00.000Z", { fuelLevel: 48, ignition: false }),
-      routePoint("2026-10-10T08:04:00.000Z", { fuelLevel: 32, ignition: false })
-    ]);
+  const minutes = (count: number, level: (i: number) => number, speedKnots = 0, attrs: Record<string, unknown> = {}) =>
+    Array.from({ length: count }, (_, i) =>
+      routePoint(new Date(Date.parse("2026-10-10T08:00:00.000Z") + i * 60_000).toISOString(), { fuelLevel: level(i), ignition: true, ...attrs }, speedKnots)
+    );
+
+  it("counts a parked rise that holds as one refill and ignores a one-sample blip", () => {
+    const model = buildLiveFuelPopupFromRoute(minutes(90, (i) => (i === 20 ? 70 : i < 45 ? 40 : 90)));
     expect(model.refills).toHaveLength(1);
-    expect(model.refills[0].deltaLiters).toBeCloseTo(8, 5);
-    expect(model.drains).toHaveLength(1);
-    expect(model.drains[0].deltaLiters).toBeCloseTo(-16, 5);
-    expect(model.fuelUsedL).toBe(0);
-    expect(model.currentFuelL).toBeCloseTo(32, 5);
-    expect(model.line.map((point) => point.liters)).toEqual([40, 48, 32]);
+    expect(model.refills[0].deltaLiters).toBeCloseTo(50, 0);
+    expect(model.drains).toHaveLength(0);
+    expect(model.currentFuelL).toBeCloseTo(90, 0);
+    expect(model.line[20]?.liters).toBeCloseTo(40, 0);
+    expect(model.raw[20]?.liters).toBe(70);
   });
 
-  it("holds the graph when the tank is tilted or the vehicle is moving", () => {
+  it("does not count an up-and-back swing as a refill and a drain", () => {
+    const model = buildLiveFuelPopupFromRoute(minutes(120, (i) => (i >= 40 && i < 70 ? 170 : 85)));
+    expect(model.refills).toHaveLength(0);
+    expect(model.drains).toHaveLength(0);
+    expect(Math.max(...model.line.map((point) => point.liters))).toBeLessThan(90);
+  });
+
+  it("leaves a tilted-tank sample out of the line but keeps it in raw", () => {
     const model = buildLiveFuelPopupFromRoute([
       routePoint("2026-10-10T08:00:00.000Z", { fuelLevel: 40, ignition: true, io17: 0, io18: 0, io19: 1000 }),
       routePoint("2026-10-10T08:01:00.000Z", { fuelLevel: 55, ignition: true, io17: 500, io18: 0, io19: 866 }),
-      routePoint("2026-10-10T08:02:00.000Z", { fuelLevel: 28, ignition: true, io17: 0, io18: 0, io19: 1000 }, 30)
+      routePoint("2026-10-10T08:02:00.000Z", { fuelLevel: 40, ignition: true, io17: 0, io18: 0, io19: 1000 })
     ]);
     expect(model.line.map((point) => point.liters)).toEqual([40, 40, 40]);
-    expect(model.raw.map((point) => point.liters)).toEqual([40, 55, 28]);
+    expect(model.raw.map((point) => point.liters)).toEqual([40, 55, 40]);
     expect(model.refills).toHaveLength(0);
     expect(model.drains).toHaveLength(0);
-    expect(model.currentFuelL).toBe(40);
   });
 
-  it("keeps a slow fall as fuel used and does not draw across a long gap", () => {
+  it("keeps a slow fall as fuel used and draws the line across a long gap", () => {
     const model = buildLiveFuelPopupFromRoute([
       routePoint("2026-10-10T08:00:00.000Z", { fuelLevel: 50, ignition: true }),
       routePoint("2026-10-10T09:00:00.000Z", { fuelLevel: 48, ignition: true }),
@@ -142,7 +148,7 @@ describe("live fuel popup", () => {
     ]);
     expect(model.drains).toHaveLength(0);
     expect(model.fuelUsedL).toBeCloseTo(10, 5);
-    expect(model.line[3]?.gapBefore).toBe(true);
+    expect(model.line.some((point) => point.gapBefore)).toBe(false);
     expect(model.currentFuelL).toBe(40);
   });
 
@@ -150,20 +156,23 @@ describe("live fuel popup", () => {
     const model = buildLiveFuelPopupFromRoute([
       routePoint("2026-10-10T08:00:00.000Z", { fuelLevel: 50, ignition: true }),
       routePoint("2026-10-10T09:00:00.000Z", { fuelLevel: 49, ignition: false }),
-      routePoint("2026-10-10T12:00:00.000Z", { fuelLevel: 47, ignition: true })
+      routePoint("2026-10-10T12:00:00.000Z", { fuelLevel: 47, ignition: true }),
+      routePoint("2026-10-10T12:10:00.000Z", { fuelLevel: 46, ignition: true })
     ]);
-    expect(model.line[2]?.gapBefore).toBeFalsy();
-    expect(model.line.map((point) => point.liters)).toEqual([50, 49, 47]);
+    expect(model.line.some((point) => point.gapBefore)).toBe(false);
+    // Held at 50 from ignition off until 5 minutes after ignition on.
+    model.line.forEach((point, index) => expect(point.liters).toBeCloseTo([50, 50, 50, 46][index], 0));
   });
 
   it("holds a dead ignition-off sender instead of plotting an empty tank", () => {
     const model = buildLiveFuelPopupFromRoute([
       routePoint("2026-10-10T08:00:00.000Z", { fuelLevel: 80, ignition: true }),
       routePoint("2026-10-10T08:05:00.000Z", { fuelLevel: 0, ignition: false }),
-      routePoint("2026-10-10T08:20:00.000Z", { fuelLevel: 78, ignition: true })
+      routePoint("2026-10-10T08:20:00.000Z", { fuelLevel: 79, ignition: true }),
+      routePoint("2026-10-10T08:30:00.000Z", { fuelLevel: 78, ignition: true })
     ]);
-    expect(model.line.map((point) => point.liters)).toEqual([80, 80, 78]);
+    expect(model.line.map((point) => point.liters).slice(0, 3)).toEqual([80, 80, 80]);
     expect(model.drains).toHaveLength(0);
-    expect(model.fuelUsedL).toBeCloseTo(2, 5);
+    expect(model.fuelUsedL).toBeCloseTo(2, 0);
   });
 });

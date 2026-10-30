@@ -2,11 +2,14 @@ import {
   createTraccarNotification,
   createTraccarPermission,
   deleteTraccarNotification,
+  deleteTraccarPermission,
   getAssetsFromApi,
   getTraccarDevices,
-  getTraccarNotifications
+  getTraccarNotifications,
+  updateTraccarNotification
 } from "./api";
 import { loadLocationGeofences, saveLocationGeofence } from "./locationGeofences";
+import { planLocationAlertNotifications } from "./locationOverspeed";
 import { isGpsIotServer } from "./regionServers";
 import { readActiveSiteName, readActiveTenantId } from "./tenantContext";
 
@@ -181,12 +184,26 @@ export async function syncLocationAlertToTraccar(
       notifications: 0,
       devices: 0,
       geofences: targetGeofences.length,
-      warning: "GPS IoT: location alert stored for this site only (no Traccar sync)."
+      warning: "GPS IoT: location alert stored for this site only (no VIVI device sync)."
     };
   }
 
   try {
-    await removeLocationAlertFromTraccar(alertId);
+    // Update this alert's own Traccar notifications in place; delete only its extra copies.
+    const traccarTypes = alertTraccarTypes(alert.eventType);
+    const existingNotifications = await getTraccarNotifications();
+    const plan = planLocationAlertNotifications(
+      existingNotifications,
+      alertId,
+      traccarTypes,
+      readActiveTenantId()
+    );
+    for (const notificationId of plan.deleteIds) {
+      const result = await deleteTraccarNotification(notificationId);
+      if (!result.ok && result.status !== 404) {
+        console.warn("Traccar duplicate notification delete skipped:", result.error || result.status);
+      }
+    }
 
     const assets = await getAssetsFromApi<Record<string, unknown>>().catch(() => [] as Record<string, unknown>[]);
     const selectedAssetSet = new Set((alert.selectedAssets ?? []).map(normalize).filter(Boolean));
@@ -229,19 +246,20 @@ export async function syncLocationAlertToTraccar(
     const notificationIds: number[] = [];
     let upstreamUnavailable = deviceLookupsUnavailable;
 
-    for (const type of alertTraccarTypes(alert.eventType)) {
+    for (const type of traccarTypes) {
       if (upstreamUnavailable) break;
-      const result = await createTraccarNotification({
+      const payload = {
         type,
         description: alert.eventName,
-        always: true,
-        notificators: "web",
+        // Site assets get explicit device permissions below; `always` would hit every device.
+        always: false,
         attributes: {
           viviSource: "notification-library",
           viviLocationAlertId: alertId,
           viviTenantId: readActiveTenantId(),
           viviSite: activeSite,
           viviEventType: alert.eventType,
+          viviDeviceIds: deviceIds.slice().sort((a, b) => a - b).join(","),
           ...(type === "deviceOverspeed" && Number.isFinite(speedKph) && speedKph > 0
             ? { viviSpeedKph: speedKph }
             : {}),
@@ -265,7 +283,27 @@ export async function syncLocationAlertToTraccar(
             }
           })
         }
-      });
+      };
+      const existingId = plan.keepByType.get(type);
+      if (existingId) {
+        // Devices dropped from this alert since the last save lose the link (no stale alerts).
+        const previous = existingNotifications.find((row) => Math.trunc(Number(row.id ?? 0)) === existingId);
+        const previousIds = String((previous?.attributes as any)?.viviDeviceIds ?? "")
+          .split(",")
+          .map((value) => Math.trunc(Number(value)))
+          .filter((id) => Number.isFinite(id) && id > 0 && !deviceIds.includes(id));
+        for (const deviceId of previousIds) {
+          await deleteTraccarPermission({ deviceId, notificationId: existingId }).catch(() => undefined);
+        }
+      }
+      let result = existingId
+        ? await updateTraccarNotification(existingId, { ...payload, id: existingId } as any)
+        : await createTraccarNotification(payload);
+      if (existingId && !result.ok && result.status === 404) {
+        result = await createTraccarNotification(payload);
+      } else if (existingId && result.ok) {
+        result = { ...result, body: { ...(result.body ?? {}), id: existingId } as any };
+      }
       if (!result.ok) {
         if (
           result.status === 502
@@ -300,7 +338,7 @@ export async function syncLocationAlertToTraccar(
       devices: deviceIds.length,
       geofences: geofenceIds.length,
       warning: upstreamUnavailable
-        ? "Alert saved for this site. Traccar sync was skipped because the tracking service is temporarily unavailable."
+        ? "Alert saved for this site. Device sync was skipped because the tracking service is temporarily unavailable."
         : undefined
     };
   } catch (error) {
@@ -311,7 +349,7 @@ export async function syncLocationAlertToTraccar(
         devices: 0,
         geofences: 0,
         warning:
-          "Alert saved for this site. Traccar sync was skipped because the tracking service is temporarily unavailable."
+          "Alert saved for this site. Device sync was skipped because the tracking service is temporarily unavailable."
       };
     }
     throw error;

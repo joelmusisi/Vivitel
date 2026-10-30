@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "../mapStyles";
 import ScheduleDateTimePicker from "../components/ScheduleDateTimePicker";
-import { CircleMarker, MapContainer, Marker, Polyline, Popup, TileLayer, useMap, useMapEvents } from "react-leaflet";
+import { CircleMarker, MapContainer, Marker, Polyline, Popup, TileLayer, Tooltip, useMap, useMapEvents } from "react-leaflet";
 import L from "leaflet";
 import { useNavigate } from "react-router-dom";
 import MapDistanceMeasure from "../components/MapDistanceMeasure";
@@ -17,7 +17,11 @@ import {
   getAssetsFromApi,
   getAssetsFromApiForTenant,
   getTraccarDevices,
+  forwardedCoverageSpans,
+  getForwardedTraccarRoute,
+  getForwardedTraccarTrips,
   getTraccarDevicesDetailed,
+  resolveTraccarDeviceIdsByUniqueId,
   getTraccarEvents,
   getTraccarRoute,
   getTraccarTrips,
@@ -56,10 +60,17 @@ import {
   writeUserPref
 } from "../utils/userAppPrefs";
 import {
+  boundOptionsToNotificationRows,
   loadBoundNotificationOptionsForSite,
   NOTIFICATION_LIBRARY_UPDATED_EVENT,
   readActiveSiteName
 } from "../utils/notificationLibraryStore";
+import type { NotificationRow } from "../data/notificationLibrary";
+import {
+  loadHistoryNotificationOccurrences,
+  placeOccurrencesOnTrail,
+  type HistoryNotificationOccurrence
+} from "../utils/historyNotificationOccurrences";
 import {
   cms808HierarchyActive,
   cms808MatchesAsset,
@@ -71,7 +82,7 @@ import {
   mapCms808TracksToTrailPoints,
   resolveCms808DeviceId
 } from "../utils/cms808";
-import { isCms808Server } from "../utils/regionServers";
+import { isCms808Server, isGpsIotServer } from "../utils/regionServers";
 import {
   buildTrailNotificationTriangleIcon,
   mapTraccarEventsToTrailNotifications,
@@ -323,15 +334,37 @@ type HistoryColumnKey = "events" | "registration" | "assetDescription" | "totalD
 type HistoryColumn = {
   key: HistoryColumnKey;
   label: string;
+  /** Shown when the Assets panel is narrow; the full label stays in the tooltip. */
+  shortLabel: string;
   minWidth: number;
 };
 
+// Minimums sized so the four columns fit a ~400 px panel (1024 px screens) without overlap.
 const defaultHistoryColumns: HistoryColumn[] = [
-  { key: "events", label: "Notifications", minWidth: 110 },
-  { key: "registration", label: "Registration", minWidth: 120 },
-  { key: "assetDescription", label: "Asset Description", minWidth: 180 },
-  { key: "totalDistance", label: "Total Distance (km)", minWidth: 140 }
+  { key: "events", label: "Notifications", shortLabel: "Notif.", minWidth: 58 },
+  { key: "registration", label: "Registration", shortLabel: "Reg.", minWidth: 76 },
+  { key: "assetDescription", label: "Asset Description", shortLabel: "Description", minWidth: 96 },
+  { key: "totalDistance", label: "Total Distance (km)", shortLabel: "Dist. (km)", minWidth: 72 }
 ];
+
+const HISTORY_MIN_MAP_WIDTH = 360;
+
+/** Default Assets panel width: ~40% of the screen, kept between 320 and 560 px. */
+const defaultHistorySidebarWidth = () =>
+  typeof window === "undefined" ? 560 : Math.round(Math.min(560, Math.max(320, window.innerWidth * 0.4)));
+
+/** "10/10/2026 12:49:00 EAT" -> date and time that wrap as whole parts, never mid-value. */
+const HistoryDateTime = ({ value }: { value: string }) => {
+  const text = String(value ?? "").trim();
+  const match = text.match(/^(\S+)\s+(.+)$/);
+  if (!match) return <span className="history-dt" title={text}>{text || "—"}</span>;
+  return (
+    <span className="history-dt" title={text}>
+      <span className="history-dt-date">{match[1]}</span>{" "}
+      <span className="history-dt-time">{match[2]}</span>
+    </span>
+  );
+};
 
 const defaultHistoryColumnOrder: HistoryColumnKey[] = [
   "events",
@@ -1406,7 +1439,7 @@ export default function HistoricalTracking() {
   const [sidebarExpanded, setSidebarExpanded] = useState(true);
   const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
   const [expandedTrips, setExpandedTrips] = useState<Set<string>>(new Set());
-  const [sidebarWidth, setSidebarWidth] = useState<number>(560);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(defaultHistorySidebarWidth);
   const [dragging, setDragging] = useState(false);
   const [openTripMenu, setOpenTripMenu] = useState<string | null>(null);
   const [selectedTripsOnMap, setSelectedTripsOnMap] = useState<Record<string, SelectedTripOnMap>>({});
@@ -1475,14 +1508,14 @@ export default function HistoricalTracking() {
     () =>
       activeHistoryCols
         .map((col) =>
-          `minmax(max-content, ${col.key === "assetDescription" ? "1.6fr" : col.key === "events" ? "0.55fr" : col.key === "totalDistance" ? "0.85fr" : "1fr"})`
+          `minmax(max-content, ${col.key === "assetDescription" ? "1.5fr" : col.key === "events" ? "0.8fr" : col.key === "totalDistance" ? "0.9fr" : "1fr"})`
         )
         .join(" "),
     [columnOrder]
   );
 
   const historyTableMinWidth = useMemo(
-    () => activeHistoryCols.reduce((sum, col) => sum + col.minWidth, 0) + Math.max(0, activeHistoryCols.length - 1) * 12 + 24,
+    () => activeHistoryCols.reduce((sum, col) => sum + col.minWidth, 0) + Math.max(0, activeHistoryCols.length - 1) * 10 + 20,
     [columnOrder]
   );
 
@@ -1528,6 +1561,35 @@ export default function HistoricalTracking() {
   const [notifPopupItems, setNotifPopupItems] = useState<Array<{ id: string; label: string }>>([]);
   const [notifPopupLoading, setNotifPopupLoading] = useState(false);
   const [monitoredNotifications, setMonitoredNotifications] = useState<Set<string>>(new Set());
+  // Picked notifications are remembered per tenant + site; never shared across sites.
+  const monitoredNotificationsKey = `${scopedStorageKey("vivi.historyMonitoredNotifications")}:${String(readActiveSiteName() || selectedSite || "all").trim().toLowerCase()}`;
+  const monitoredNotificationsKeyRef = useRef(monitoredNotificationsKey);
+  monitoredNotificationsKeyRef.current = monitoredNotificationsKey;
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(monitoredNotificationsKey);
+      const parsed = raw ? JSON.parse(raw) : [];
+      setMonitoredNotifications(new Set(Array.isArray(parsed) ? parsed.map((item) => String(item)) : []));
+    } catch {
+      setMonitoredNotifications(new Set());
+    }
+  }, [monitoredNotificationsKey]);
+  const updateMonitoredNotifications = (update: (prev: Set<string>) => Set<string>) => {
+    setMonitoredNotifications((prev) => {
+      const next = update(prev);
+      try {
+        localStorage.setItem(monitoredNotificationsKeyRef.current, JSON.stringify(Array.from(next)));
+      } catch {
+        // Selection still applies for this visit.
+      }
+      return next;
+    });
+  };
+  // Bound notification rows for the active site: names History occurrences by the same labels the picker shows.
+  const [boundNotificationCatalog, setBoundNotificationCatalog] = useState<NotificationRow[]>([]);
+  const [occurrencesByAsset, setOccurrencesByAsset] = useState<Record<string, HistoryNotificationOccurrence[]>>({});
+  const [occurrencesLoading, setOccurrencesLoading] = useState(false);
+  const occurrencesLoadedKeyRef = useRef("");
   // ── locations popup ──────────────────────────────────────────────────────
   const [showLocationsPopup, setShowLocationsPopup] = useState(false);
   const [locationsPopupItems, setLocationsPopupItems] = useState<any[]>([]);
@@ -1669,8 +1731,8 @@ export default function HistoricalTracking() {
   useEffect(() => {
     const onMove = (event: MouseEvent) => {
       if (!dragging) return;
-      const min = 320;
-      const max = 780;
+      const min = 300;
+      const max = Math.max(min, Math.min(780, window.innerWidth - HISTORY_MIN_MAP_WIDTH));
       const next = Math.min(max, Math.max(min, event.clientX));
       setSidebarWidth(next);
     };
@@ -1682,6 +1744,17 @@ export default function HistoricalTracking() {
       window.removeEventListener("mouseup", stop);
     };
   }, [dragging]);
+
+  // Keep room for the map when the window shrinks (1024 px screens, zoomed browsers).
+  useEffect(() => {
+    const clamp = () => {
+      const max = Math.max(300, window.innerWidth - HISTORY_MIN_MAP_WIDTH);
+      setSidebarWidth((current) => (current > max ? max : current));
+    };
+    clamp();
+    window.addEventListener("resize", clamp);
+    return () => window.removeEventListener("resize", clamp);
+  }, []);
 
   useEffect(() => {
     const closeMenu = () => setOpenTripMenu(null);
@@ -1801,6 +1874,105 @@ export default function HistoricalTracking() {
     setReloadTrigger((prev) => prev + 1);
   };
 
+  // Bound notifications of the active site (labels the picker shows) → used to name occurrences.
+  const wantsOccurrences = showEvents && monitoredNotifications.size > 0;
+  useEffect(() => {
+    if (!wantsOccurrences) return;
+    let cancelled = false;
+    const reload = () => {
+      void loadBoundNotificationOptionsForSite(readActiveSiteName())
+        .then((options) => {
+          if (!cancelled) setBoundNotificationCatalog(boundOptionsToNotificationRows(options));
+        })
+        .catch(() => {
+          if (!cancelled) setBoundNotificationCatalog([]);
+        });
+    };
+    reload();
+    window.addEventListener(NOTIFICATION_LIBRARY_UPDATED_EVENT, reload);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(NOTIFICATION_LIBRARY_UPDATED_EVENT, reload);
+    };
+  }, [wantsOccurrences, selectedSite]);
+
+  // Picking notifications loads their occurrences for the listed assets and range — no manual refresh.
+  const occurrenceAssetsKey = historyAssetsData.map((row) => row.id).sort().join(",");
+  // Content key, not array identity: a re-fetched but unchanged catalog must not restart the load.
+  const boundCatalogKey = boundNotificationCatalog.map((row) => row.description).join("|");
+  const boundCatalogRef = useRef(boundNotificationCatalog);
+  boundCatalogRef.current = boundNotificationCatalog;
+  const historyAssetsForOccurrencesRef = useRef(historyAssetsData);
+  historyAssetsForOccurrencesRef.current = historyAssetsData;
+  useEffect(() => {
+    const historyAssetsData = historyAssetsForOccurrencesRef.current;
+    const boundNotificationCatalog = boundCatalogRef.current;
+    if (!wantsOccurrences || boundNotificationCatalog.length === 0 || historyAssetsData.length === 0) return;
+    const fallbackEndMs = Date.now();
+    const fromIso = toValidIsoOrFallback(rangeStart, fallbackEndMs - 24 * 60 * 60 * 1000);
+    const toIso = new Date(Date.parse(toValidIsoOrFallback(rangeEnd, fallbackEndMs)) + 59_999).toISOString();
+    const key = [readActiveSiteName() || selectedSite, fromIso, toIso, occurrenceAssetsKey, boundCatalogKey].join("#");
+    if (occurrencesLoadedKeyRef.current === key) return;
+    let aborted = false;
+    setOccurrencesLoading(true);
+    void loadHistoryNotificationOccurrences({
+      assets: historyAssetsData.map((row) => ({
+        id: row.id,
+        registration: row.registration,
+        assetDescription: row.assetDescription
+      })),
+      fromIso,
+      toIso,
+      catalog: boundNotificationCatalog,
+      isAborted: () => aborted,
+      // Position-derived occurrences arrive in seconds; the events report can take much longer.
+      onPartial: (assetId, occurrences) => {
+        if (aborted) return;
+        setOccurrencesByAsset((current) => ({ ...current, [assetId]: occurrences }));
+      }
+    })
+      .then((loaded) => {
+        if (aborted) return;
+        occurrencesLoadedKeyRef.current = key;
+        setOccurrencesByAsset(loaded);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!aborted) setOccurrencesLoading(false);
+      });
+    return () => {
+      aborted = true;
+    };
+  }, [wantsOccurrences, boundCatalogKey, occurrenceAssetsKey, rangeStart, rangeEnd, selectedSite]);
+
+  // Occurrences as trip events, placed on the asset's trail when the source has no coordinates.
+  const occurrenceEventsByAsset = useMemo(() => {
+    const out: Record<string, Array<HistoryTripEvent & { atMs: number }>> = {};
+    for (const row of historyAssetsData) {
+      const occurrences = occurrencesByAsset[row.id];
+      if (!occurrences?.length) continue;
+      const placed = placeOccurrencesOnTrail(occurrences, historyTrailSamplesByAsset[row.id] ?? []);
+      out[row.id] = placed.map((occ) => {
+        const iso = new Date(occ.atMs).toISOString();
+        return {
+          id: occ.id,
+          atMs: occ.atMs,
+          notificationName: occ.notificationName,
+          startIso: iso,
+          endIso: iso,
+          site: row.site,
+          eventValue: occ.eventValue,
+          location: occ.location || "—",
+          driver: "—",
+          registration: row.registration,
+          lat: occ.lat,
+          lng: occ.lng
+        };
+      });
+    }
+    return out;
+  }, [historyAssetsData, occurrencesByAsset, historyTrailSamplesByAsset]);
+
   const derivedAssets = useMemo<HistoryAssetDerived[]>(() => {
     const start = new Date(rangeStart);
     const end = new Date(rangeEnd);
@@ -1811,7 +1983,18 @@ export default function HistoricalTracking() {
       return events.filter((event) => monitoredNotifications.has(event.notificationName));
     };
     return historyAssetsData.map((row) => {
-      const tripsInRange = row.trips.flatMap((trip) => {
+      const occurrences = occurrenceEventsByAsset[row.id] ?? [];
+      const withOccurrences = (trip: HistoryTrip): HistoryTripEvent[] => {
+        if (occurrences.length === 0) return trip.events;
+        const startMs = Date.parse(trip.startIso || trip.start);
+        const endMs = Date.parse(trip.endIso || trip.end);
+        const seen = new Set(trip.events.map((event) => `${event.notificationName}|${Math.round(Date.parse(event.startIso) / 1000)}`));
+        const extra = notificationsForTripWindow(occurrences, startMs, endMs)
+          .filter((event) => !seen.has(`${event.notificationName}|${Math.round(Date.parse(event.startIso) / 1000)}`));
+        return extra.length ? [...trip.events, ...extra] : trip.events;
+      };
+      const tripsInRange = row.trips.flatMap((rawTrip) => {
+        const trip = { ...rawTrip, events: withOccurrences(rawTrip) };
         const tripStart = parseTripTimestamp(trip.startIso || trip.start);
         const tripEnd = parseTripTimestamp(trip.endIso || trip.end);
         if (!tripStart || !tripEnd || Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
@@ -1827,7 +2010,23 @@ export default function HistoricalTracking() {
         });
         return [{ ...trip, events: filterMonitored(eventsInWindow) }];
       });
-      const eventsInRange = tripsInRange.reduce((sum, trip) => sum + trip.events.length, 0);
+      // Occurrences while parked (between trips) still count for the asset.
+      const startMs = start.getTime();
+      const endMs = end.getTime();
+      const inTripIds = new Set(tripsInRange.flatMap((trip) => trip.events.map((event) => event.id)));
+      const outsideTrips = filterMonitored(
+        occurrences.filter((occ) =>
+          !inTripIds.has(occ.id)
+          && (!Number.isFinite(startMs) || occ.atMs >= startMs)
+          && (!Number.isFinite(endMs) || occ.atMs <= endMs + 59_999)
+          && !tripsInRange.some((trip) => {
+            const tripStartMs = Date.parse(trip.startIso || trip.start);
+            const tripEndMs = Date.parse(trip.endIso || trip.end);
+            return occ.atMs >= tripStartMs && occ.atMs <= tripEndMs;
+          })
+        )
+      );
+      const eventsInRange = tripsInRange.reduce((sum, trip) => sum + trip.events.length, 0) + outsideTrips.length;
       const totalDistance = tripsInRange
         .reduce((sum, trip) => sum + (Number(trip.distanceKm) || 0), 0)
         .toFixed(2);
@@ -1840,7 +2039,7 @@ export default function HistoricalTracking() {
         hasEventsInRange: eventsInRange > 0
       };
     });
-  }, [historyAssetsData, rangeStart, rangeEnd, showEvents, monitoredNotifications]);
+  }, [historyAssetsData, occurrenceEventsByAsset, rangeStart, rangeEnd, showEvents, monitoredNotifications]);
 
   const dynamicMapCenter = useMemo<[number, number]>(() => {
     const first = historyMapAssetsData.find((row) => Number.isFinite(row.lat) && Number.isFinite(row.lng));
@@ -2014,6 +2213,15 @@ export default function HistoricalTracking() {
       if (targetAssets.length === 0 && !(cms808HierarchyActive() || isCms808Server())) return false;
 
       let lookupUnreachable = false;
+      // One /devices list call instead of a uniqueId lookup per asset; misses still fall back below.
+      const deviceIdByImei = isGpsIotServer()
+        ? new Map<string, number>()
+        : await resolveTraccarDeviceIdsByUniqueId(
+            targetAssets
+              .filter((asset) => !(Number(asset?.traccarDeviceId ?? asset?.deviceId) > 0))
+              .map((asset) => toImei(asset?.imei ?? asset?.uniqueId ?? "")),
+            { lookupMissing: false }
+          );
       const resolveHistoryDevice = async (match: any): Promise<{
         deviceId: number;
         imei: string;
@@ -2049,6 +2257,11 @@ export default function HistoricalTracking() {
             driverName,
             sourceAsset
           };
+        }
+
+        const listedDeviceId = imei ? Number(deviceIdByImei.get(imei)) : Number.NaN;
+        if (Number.isFinite(listedDeviceId) && listedDeviceId > 0) {
+          return { deviceId: listedDeviceId, imei, registration, assetDescription, site, driverName, sourceAsset };
         }
 
         if (imei) {
@@ -2115,10 +2328,53 @@ export default function HistoricalTracking() {
       const toIsoRaw = toValidIsoOrFallback(rangeEndRef.current, fallbackEndMs);
       const toIso = new Date(Date.parse(toIsoRaw) + 59_999).toISOString();
 
-      // Per-device trip reports: batched multi-deviceId proxy calls often return empty or drop deviceId.
       const tripsByDeviceId = new Map<number, Awaited<ReturnType<typeof getTraccarTrips>>>();
       const routesByDeviceId = new Map<number, Awaited<ReturnType<typeof getTraccarRoute>>>();
-      await mapPool(devicesToLoad, 6, async (resolved) => {
+
+      // Traccar builds /reports/trips slowly (~44 s per device-week, so a site times out at the
+      // Worker's 60 s and comes back empty) while /reports/route returns the same week in ~4 s.
+      // On Traccar, load every device's route in parallel and split trips from the samples below.
+      if (!isGpsIotServer()) {
+        // Devices whose positions Traccar forwards to the VPS: trips and trail come from our store
+        // (sub-second). Windows before forwarding started still use Traccar's route report.
+        const forwarded = await getForwardedTraccarTrips({
+          deviceIds: devicesToLoad.map((item) => item.deviceId),
+          from: fromIso,
+          to: toIso,
+          imeiByDeviceId: Object.fromEntries(devicesToLoad.map((item) => [String(item.deviceId), item.imei]))
+        }).catch(() => null);
+        const windowFromMs = Date.parse(fromIso);
+        const windowToMs = Date.parse(toIso);
+        const coveredIds = new Set(
+          forwarded
+            ? devicesToLoad
+                .filter((item) => forwardedCoverageSpans(forwarded.coverage, item.deviceId, windowFromMs, windowToMs))
+                .map((item) => Number(item.deviceId))
+            : []
+        );
+        for (const id of coveredIds) tripsByDeviceId.set(id, []);
+        for (const trip of forwarded?.trips ?? []) {
+          const id = Number(trip.deviceId);
+          if (coveredIds.has(id)) tripsByDeviceId.get(id)?.push(trip);
+        }
+        await mapPool(devicesToLoad, 6, async (resolved) => {
+          if (controller.signal.aborted) return;
+          const id = Number(resolved.deviceId);
+          const stored = coveredIds.has(id)
+            ? await getForwardedTraccarRoute({ deviceId: id, from: fromIso, to: toIso }).catch(() => null)
+            : null;
+          const route = stored ?? await getTraccarRoute({
+            deviceId: resolved.deviceId,
+            from: fromIso,
+            to: toIso,
+            allowPositionsFallback: false
+          }).catch(() => [] as Awaited<ReturnType<typeof getTraccarRoute>>);
+          routesByDeviceId.set(id, Array.isArray(route) ? route : []);
+        });
+      }
+
+      // GPS IoT: /gpsiot/trips is fast and already trip-shaped.
+      await mapPool(isGpsIotServer() ? devicesToLoad : [], 6, async (resolved) => {
         if (controller.signal.aborted) return;
         const trips = await getTraccarTrips({
           deviceId: resolved.deviceId,
@@ -2131,7 +2387,7 @@ export default function HistoricalTracking() {
       const devicesWithTrips = devicesToLoad.filter((item) => (tripsByDeviceId.get(Number(item.deviceId)) ?? []).length > 0);
       const devicesNeedingRoute = devicesToLoad.filter((item) => (tripsByDeviceId.get(Number(item.deviceId)) ?? []).length === 0);
       // Only pull GPS routes when Traccar trip summaries are empty — that is how multi-day mileage appeared before.
-      const routeFallbackTargets = devicesWithTrips.length > 0
+      const routeFallbackTargets = devicesWithTrips.length > 0 || !isGpsIotServer()
         ? []
         : devicesNeedingRoute.slice(0, hasExplicitAsset ? 1 : HISTORY_ROUTE_FALLBACK_LIMIT);
       if (routeFallbackTargets.length > 0) {
@@ -2690,56 +2946,7 @@ export default function HistoricalTracking() {
         if (controller.signal.aborted || paintSeq !== historyLoadSeqRef.current) return;
         const deviceById = new Map(devicesToLoad.map((item) => [String(item.deviceId), item]));
 
-        if (showEventsRef.current) {
-          const eventsByDeviceId = new Map<number, Awaited<ReturnType<typeof getTraccarEvents>>>();
-          const eventDevices = devicesToLoad.filter((item) => allowedIds.has(String(item.deviceId)));
-          await mapPool(eventDevices, 3, async (item) => {
-            if (controller.signal.aborted || paintSeq !== historyLoadSeqRef.current) return;
-            const fetched = await getTraccarEvents({
-              deviceId: item.deviceId,
-              from: fromIso,
-              to: toIso
-            }).catch(() => [] as Awaited<ReturnType<typeof getTraccarEvents>>);
-            const id = Number(item.deviceId);
-            if (!Number.isFinite(id) || id <= 0) return;
-            eventsByDeviceId.set(id, Array.isArray(fetched) ? fetched : []);
-          });
-          if (controller.signal.aborted || paintSeq !== historyLoadSeqRef.current) return;
-          setHistoryAssetsData((current) =>
-            current.map((row) => {
-              const rawEvents = eventsByDeviceId.get(Number(row.id)) ?? [];
-              const normalized = rawEvents.flatMap((event, index) => {
-                const atMs = Date.parse(String(event.eventTime ?? ""));
-                if (!Number.isFinite(atMs)) return [];
-                const attrs = (event.attributes ?? {}) as Record<string, unknown>;
-                return [{
-                  id: `${row.id}-event-${event.id ?? index}`,
-                  atMs,
-                  notificationName: formatNotificationLabel(event.type),
-                  startIso: String(event.eventTime ?? "").trim(),
-                  endIso: String(event.eventTime ?? "").trim(),
-                  site: row.site,
-                  eventValue: formatEventValue(attrs.value ?? attrs.eventValue ?? attrs.speed ?? attrs.motion),
-                  location: "—",
-                  driver: "No Driver",
-                  registration: row.registration
-                }];
-              });
-              const nextTrips = row.trips.map((trip) => {
-                const startMs = Date.parse(trip.startIso || trip.start);
-                const endMs = Date.parse(trip.endIso || trip.end);
-                const tripEvents = notificationsForTripWindow(normalized, startMs, endMs);
-                return {
-                  ...trip,
-                  events: tripEvents,
-                  notifications: Array.from(new Set(tripEvents.map((item) => item.notificationName)))
-                };
-              });
-              const eventCount = nextTrips.reduce((sum, trip) => sum + trip.events.length, 0);
-              return { ...row, trips: nextTrips, events: eventCount, hasEvents: eventCount > 0 };
-            })
-          );
-        }
+        // Notification occurrences load separately (occurrencesByAsset) once notifications are picked.
 
         const summarizedRows = scopedHistoryAssets
           .filter((row) => {
@@ -3910,24 +4117,39 @@ export default function HistoricalTracking() {
     return out;
   }, [videoTrailEventsByAsset, selectedTripEntries]);
 
-  const selectedTripEvents = useMemo<HistoryTripEvent[]>(() => {
-    const all = selectedTripEntries.flatMap((entry) => entry.trip.events ?? []);
-    if (monitoredNotifications.size === 0) return [];
-    return all.filter((ev) => monitoredNotifications.has(ev.notificationName));
-  }, [selectedTripEntries, monitoredNotifications]);
-
+  // Selected trips are snapshots; read their events from the live list so picked occurrences show up.
   const tripEventsBySegmentKey = useMemo(() => {
+    const liveEvents = new Map<string, HistoryTripEvent[]>();
+    for (const asset of derivedAssets) {
+      for (const trip of asset.tripsInRange) liveEvents.set(buildTripSelectionKey(asset.id, trip.id), trip.events);
+    }
     const map = new Map<string, HistoryTripEvent[]>();
     for (const entry of selectedTripEntries) {
       const key = buildTripSelectionKey(entry.assetId, entry.trip.id);
       const events =
         monitoredNotifications.size === 0
           ? []
-          : (entry.trip.events ?? []).filter((event) => monitoredNotifications.has(event.notificationName));
+          : (liveEvents.get(key) ?? entry.trip.events ?? []).filter((event) => monitoredNotifications.has(event.notificationName));
       map.set(key, events);
     }
     return map;
-  }, [selectedTripEntries, monitoredNotifications]);
+  }, [selectedTripEntries, monitoredNotifications, derivedAssets]);
+
+  const selectedTripEvents = useMemo<HistoryTripEvent[]>(
+    () => Array.from(tripEventsBySegmentKey.values()).flat(),
+    [tripEventsBySegmentKey]
+  );
+
+  // During Play, occurrences appear as the replay passes them.
+  const replayPassedEvents = useMemo(() => {
+    if (!tripReplayOpen || tripReplayAtMs === null) return [] as Array<HistoryTripEvent & { atMs: number }>;
+    return selectedTripEvents.flatMap((event) => {
+      const atMs = Date.parse(event.startIso);
+      if (!Number.isFinite(atMs) || atMs > tripReplayAtMs) return [];
+      if (!Number.isFinite(Number(event.lat)) || !Number.isFinite(Number(event.lng))) return [];
+      return [{ ...event, atMs }];
+    }).sort((a, b) => a.atMs - b.atMs);
+  }, [tripReplayOpen, tripReplayAtMs, selectedTripEvents]);
 
   const selectedTrailPointCount = useMemo(() => {
     return selectedTrailSegments.reduce((sum, segment) => sum + segment.points.length, 0);
@@ -4085,11 +4307,11 @@ export default function HistoricalTracking() {
           </div>
         );
       case "registration":
-        return <div className="history-cell">{row.registration}</div>;
+        return <div className="history-cell" title={row.registration}>{row.registration}</div>;
       case "assetDescription":
-        return <div className="history-cell history-asset-desc">{row.assetDescription}</div>;
+        return <div className="history-cell history-asset-desc" title={row.assetDescription}>{row.assetDescription}</div>;
       case "totalDistance":
-        return <div className="history-cell history-distance">{row.totalDistance}</div>;
+        return <div className="history-cell history-distance" title={`${row.totalDistance} km`}>{row.totalDistance}</div>;
       default:
         return null;
     }
@@ -4612,8 +4834,9 @@ export default function HistoricalTracking() {
           <button
             className="live-topbar-chip"
             type="button"
-            data-tooltip="Notifications"
+            data-tooltip={occurrencesLoading ? "Loading notification occurrences…" : "Notifications"}
             data-toast-ignore
+            aria-busy={occurrencesLoading || undefined}
             onClick={handleNotifications}
           >
             <span className="live-chip-icon" aria-hidden="true">
@@ -4623,7 +4846,7 @@ export default function HistoricalTracking() {
               </svg>
             </span>
             {monitoredNotifications.size > 0 ? (
-              <span className="history-topbar-badge history-topbar-badge--active">{monitoredNotifications.size}</span>
+              <span className={`history-topbar-badge history-topbar-badge--active${occurrencesLoading ? " is-loading" : ""}`}>{monitoredNotifications.size}</span>
             ) : (
               notifPopupItems.length > 0 ? notifPopupItems.length : ""
             )}
@@ -4717,6 +4940,7 @@ export default function HistoricalTracking() {
                       key={col.key}
                       className={`history-col${dragCol === col.key ? " dragging" : ""}`}
                       style={{ minWidth: `var(--history-col-min-${col.key}, ${col.minWidth}px)` }}
+                      title={col.label}
                       draggable
                       onDragStart={(event) => {
                         setDragCol(col.key);
@@ -4734,7 +4958,16 @@ export default function HistoricalTracking() {
                       }}
                       onDragEnd={() => setDragCol(null)}
                     >
-                      <SortableColumnHeader label={col.label} {...getHistoryHeaderProps(col.key)} />
+                      <SortableColumnHeader
+                        label={
+                          <>
+                            <span className="history-col-label-full">{col.label}</span>
+                            <span className="history-col-label-short" aria-hidden="true">{col.shortLabel}</span>
+                          </>
+                        }
+                        title={`Sort by ${col.label}`}
+                        {...getHistoryHeaderProps(col.key)}
+                      />
                     </div>
                   ))}
                 </div>
@@ -4771,11 +5004,11 @@ export default function HistoricalTracking() {
                           <div className="history-detail-table">
                             <div className="history-detail-head">
                               <div />
-                              <div>Trip Start</div>
-                              <div>Trip End</div>
-                              <div>Duration</div>
-                              <div>Distance (km)</div>
-                              <div>Max Speed (km/h)</div>
+                              <div title="Trip Start">Trip Start</div>
+                              <div title="Trip End">Trip End</div>
+                              <div title="Duration">Duration</div>
+                              <div title="Distance (km)">Distance (km)</div>
+                              <div title="Max Speed (km/h)">Max Speed (km/h)</div>
                               <div />
                             </div>
                             {row.tripsInRange.map((trip) => (
@@ -4797,11 +5030,11 @@ export default function HistoricalTracking() {
                                     </button>
                                     <span className="history-trip-event-count">{showEvents ? trip.events.length : 0}</span>
                                   </div>
-                                  <div>{trip.start}</div>
-                                  <div>{trip.end}</div>
-                                  <div>{trip.duration}</div>
-                                  <div>{trip.distanceKm}</div>
-                                  <div>{trip.maxSpeed}</div>
+                                  <div className="history-trip-start" data-label="Start"><HistoryDateTime value={trip.start} /></div>
+                                  <div className="history-trip-end" data-label="End"><HistoryDateTime value={trip.end} /></div>
+                                  <div className="history-trip-num history-trip-duration" data-label="Duration" title={trip.duration}>{trip.duration}</div>
+                                  <div className="history-trip-num history-trip-distance" data-label="km" title={`${trip.distanceKm} km`}>{trip.distanceKm}</div>
+                                  <div className="history-trip-num history-trip-speed" data-label="km/h" title={`${trip.maxSpeed} km/h`}>{trip.maxSpeed}</div>
                                   <div className="history-detail-actions">
                                     <button
                                       type="button"
@@ -4840,10 +5073,10 @@ export default function HistoricalTracking() {
                                     ) : (
                                       trip.events.map((event) => (
                                         <div key={event.id} className="history-event-row">
-                                          <div>{event.notificationName}</div>
-                                          <div>{formatHistoryDate(event.startIso, event.site ?? row.site ?? selectedSite, siteTimeZones) || "—"}</div>
-                                          <div>{formatHistoryDate(event.endIso, event.site ?? row.site ?? selectedSite, siteTimeZones) || "—"}</div>
-                                          <div>{event.eventValue || "—"}</div>
+                                          <div className="history-event-name" title={event.notificationName}>{event.notificationName}</div>
+                                          <div><HistoryDateTime value={formatHistoryDate(event.startIso, event.site ?? row.site ?? selectedSite, siteTimeZones) || "—"} /></div>
+                                          <div><HistoryDateTime value={formatHistoryDate(event.endIso, event.site ?? row.site ?? selectedSite, siteTimeZones) || "—"} /></div>
+                                          <div className="history-event-value" title={event.eventValue || "—"}>{event.eventValue || "—"}</div>
                                         </div>
                                       ))
                                     )}
@@ -5313,6 +5546,44 @@ export default function HistoricalTracking() {
                   interactive={false}
                 />
               )}
+              {replayPassedEvents.map((event, index) => {
+                const isLatest = index === replayPassedEvents.length - 1
+                  && tripReplayAtMs !== null
+                  && tripReplayAtMs - event.atMs <= 120_000;
+                return (
+                  <Marker
+                    key={`history-replay-notif-${event.id}-${event.atMs}`}
+                    position={[Number(event.lat), Number(event.lng)]}
+                    icon={buildTrailNotificationTriangleIcon("online", isLatest ? 28 : 22)}
+                    zIndexOffset={2200}
+                  >
+                    {isLatest && (
+                      <Tooltip permanent direction="top" offset={[0, -24]} className="history-replay-notif-tooltip">
+                        {event.notificationName}
+                      </Tooltip>
+                    )}
+                    <Popup>
+                      <div className="history-notification-popup">
+                        <div className="history-notification-popup-title">Notification Info</div>
+                        <div className="history-notification-popup-body">
+                          <div className="history-notification-popup-row">
+                            <span>Notification</span>
+                            <strong>{event.notificationName || "—"}</strong>
+                          </div>
+                          <div className="history-notification-popup-row">
+                            <span>Start</span>
+                            <div>{formatHistoryDate(event.startIso, event.site ?? selectedSite, siteTimeZones) || "—"}</div>
+                          </div>
+                          <div className="history-notification-popup-row">
+                            <span>Location</span>
+                            <div>{event.location || "—"}</div>
+                          </div>
+                        </div>
+                      </div>
+                    </Popup>
+                  </Marker>
+                );
+              })}
               {tripReplayOpen && tripReplayPlaying && historyReplayPosition && (
                 <HistoryMapReplayFollower
                   lat={historyReplayPosition.lat}
@@ -6029,7 +6300,7 @@ export default function HistoricalTracking() {
                       type="checkbox"
                       checked={checked}
                       onChange={() => {
-                        setMonitoredNotifications((prev) => {
+                        updateMonitoredNotifications((prev) => {
                           const next = new Set(prev);
                           if (next.has(label)) next.delete(label); else next.add(label);
                           return next;
@@ -6046,7 +6317,7 @@ export default function HistoricalTracking() {
                 <button
                   type="button"
                   className="history-popup-clear"
-                  onClick={() => setMonitoredNotifications(new Set())}
+                  onClick={() => updateMonitoredNotifications(() => new Set())}
                 >
                   Clear filter ({monitoredNotifications.size} selected)
                 </button>

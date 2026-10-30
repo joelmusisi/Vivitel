@@ -31,7 +31,6 @@ import {
 } from "./userAssignmentScope";
 import { parseUserAdminRoute, USERS_PATH, SECURITY_GROUPS_PATH } from "./paths";
 import {
-  buildSelectedAllocationLabel,
   parseIdList,
   isDuplicateUserEmailError,
   pickRbacUserFromResponse,
@@ -80,6 +79,9 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
   const [userRoleOptions, setUserRoleOptions] = useState<RbacRole[]>([]);
   const [groups, setGroups] = useState<RbacGroup[]>([]);
   const [groupIds, setGroupIds] = useState<string[]>([]);
+  /** Former "Access" page: database access switch and optional extra direct roles. */
+  const [tenantAccess, setTenantAccess] = useState(true);
+  const [extraRoleIds, setExtraRoleIds] = useState<string[]>([]);
   const [userDraft, setUserDraft] = useState({
     name: String(stagedUser?.id === editingId ? stagedUser?.name ?? "" : ""),
     email: String(stagedUser?.id === editingId ? stagedUser?.email ?? "" : ""),
@@ -91,6 +93,11 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
   const [userScopeDraft, setUserScopeDraft] = useState<UserScopeDraft>({ dealerIds: [], orgIds: [], dbIds: [], siteIds: [] });
   const [editingUserTenantId, setEditingUserTenantId] = useState("");
   const [editingUserRoleName, setEditingUserRoleName] = useState("");
+  /** What the user had when the editor opened, so a save never drops assignments that were not on screen. */
+  const loadedScopeRef = useRef<{ tenantIds: string[]; siteAssignments: Array<{ tenantId: string; siteId: string; siteName?: string }> }>({
+    tenantIds: [],
+    siteAssignments: []
+  });
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -377,40 +384,6 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
     return "Dealer-level creator: choose one or more Organisations, Databases, and Sites.";
   }, [assigneeRoleName, creatorLevel, hasDealerSupportRights, hasOwnSupportRights, hasSupportRights]);
 
-  const selectedAllocationLabel = useMemo(
-    () =>
-      buildSelectedAllocationLabel(
-        [
-          actorScope.visibility.showOrganisation
-            ? { label: "Dealers", values: availableDealers.filter((d) => selectedDealerIds.includes(d.id)).map((d) => d.name) }
-            : null,
-          actorScope.visibility.showDealer
-            ? { label: "Organisations", values: availableOrgs.filter((o) => selectedOrgIds.includes(o.id)).map((o) => o.name) }
-            : null,
-          actorScope.visibility.showDatabase
-            ? { label: "Databases", values: dbOptionsForAssignee.filter((d) => selectedDbIdsForAssignee.includes(d.id)).map((d) => d.name) }
-            : null,
-          actorScope.visibility.showSite
-            ? { label: "Sites", values: availableSites.filter((s) => selectedSiteIds.includes(s.id)).map((s) => s.name) }
-            : null
-        ].filter(Boolean) as Array<{ label: string; values: string[] }>
-      ),
-    [
-      actorScope.visibility.showDatabase,
-      actorScope.visibility.showDealer,
-      actorScope.visibility.showOrganisation,
-      actorScope.visibility.showSite,
-      availableDealers,
-      availableOrgs,
-      availableSites,
-      dbOptionsForAssignee,
-      selectedDealerIds,
-      selectedDbIdsForAssignee,
-      selectedOrgIds,
-      selectedSiteIds
-    ]
-  );
-
   const showAssignDealer = assignmentPickerFlags.showAssignDealer;
   const showAssignOrganisation = assignmentPickerFlags.showAssignOrganisation;
   const showAssignDatabase = assignmentPickerFlags.showAssignDatabase;
@@ -514,6 +487,8 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
 
   useEffect(() => {
     if (showAssignOrganisation && showAssignDatabase) return;
+    // Wait for the hierarchy: pruning against an empty tree would drop every database.
+    if (!availableDealerIds.size) return;
     setUserScopeDraft((current) => {
       const dealerIds = current.dealerIds.filter((id) => availableDealerIds.has(id));
       const impliedOrgIds = allOrgOptions.filter((org) => dealerIds.includes(org.dealerId)).map((org) => org.id);
@@ -521,7 +496,11 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
       const impliedDbIds = allDbOptions
         .filter((db) => dealerIds.includes(db.dealerId) && (!orgIds.length || orgIds.includes(db.orgId)))
         .map((db) => db.id);
-      const dbIds = showAssignDatabase ? current.dbIds.filter((id) => impliedDbIds.includes(id)) : impliedDbIds;
+      // Databases this editor cannot see stay assigned; only visible ones follow the chosen dealers.
+      const knownDbIds = new Set(allDbOptions.map((db) => db.id));
+      const dbIds = showAssignDatabase
+        ? current.dbIds.filter((id) => impliedDbIds.includes(id) || !knownDbIds.has(id))
+        : impliedDbIds;
       if (orgIds.join("|") === current.orgIds.join("|") && dbIds.join("|") === current.dbIds.join("|")) return current;
       return { ...current, orgIds, dbIds };
     });
@@ -622,6 +601,12 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
         setEditingUserTenantId(fallbackTenantId);
         setEditingUserRoleName(String(record.assignedRoleName ?? "").trim());
         setUserScopeDraft({ dealerIds, orgIds, dbIds, siteIds });
+        loadedScopeRef.current = {
+          tenantIds: assignedTenantIds,
+          siteAssignments: Array.isArray(record.siteAssignments)
+            ? record.siteAssignments.filter((row) => String(row?.tenantId ?? "").trim() && String(row?.siteId ?? "").trim())
+            : []
+        };
         setUserDraft({
           name: String(record.name ?? "").trim(),
           email: String(record.email ?? "").trim(),
@@ -635,9 +620,19 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
             { method: "GET" },
             { tenantRequired: true, tenantId: fallbackTenantId || activeTenant }
           );
-          if (!cancelled) setGroupIds(Array.isArray(assignBody?.groupIds) ? assignBody.groupIds : []);
+          if (!cancelled) {
+            setGroupIds(Array.isArray(assignBody?.groupIds) ? assignBody.groupIds : []);
+            setTenantAccess(assignBody?.tenantAccess !== false);
+            const primaryRoleId = String(record.assignedRoleId ?? "").trim();
+            setExtraRoleIds(
+              uniqStrings(Array.isArray(assignBody?.roleIds) ? assignBody.roleIds : []).filter((id) => id !== primaryRoleId)
+            );
+          }
         } catch {
-          if (!cancelled) setGroupIds([]);
+          if (!cancelled) {
+            setGroupIds([]);
+            setExtraRoleIds([]);
+          }
         }
       } catch (e: any) {
         showToast(String(e?.message ?? e), "error");
@@ -752,6 +747,27 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
             }
           }
         }
+      }
+
+      // Keep assignments that were not on screen (outside the loaded hierarchy): they were never un-ticked.
+      // Restricted editors cannot send databases outside their scope; the server keeps those for them.
+      if (!isCreate && hasOwnSupportRights) {
+        const visibleTenantIds = new Set(allDbOptions.map((db) => db.tenantId));
+        const visibleSiteKeys = new Set(allSiteOptions.map((site) => `${site.tenantId}|${site.id}`));
+        // Legacy flat ids ("default", "west-africa") are not dealer:organisation:database paths; the server rejects them.
+        const isFullTenantPath = (id: string) => id.split(":").filter((part) => part.trim()).length >= 3;
+        const hiddenTenantIds = loadedScopeRef.current.tenantIds.filter((id) => isFullTenantPath(id) && !visibleTenantIds.has(id));
+        const hiddenSites =
+          assigneeRoleScope.maxSites === 1
+            ? []
+            : loadedScopeRef.current.siteAssignments
+                .filter((row) => isFullTenantPath(row.tenantId) && !visibleSiteKeys.has(`${row.tenantId}|${row.siteId}`))
+                .map((row) => ({ tenantId: row.tenantId, siteId: row.siteId, siteName: String(row.siteName ?? "") }));
+        if (hiddenSites.length) {
+          selectedSiteAssignments = [...selectedSiteAssignments, ...hiddenSites];
+          siteTenantIds = uniqStrings(selectedSiteAssignments.map((row) => row.tenantId));
+        }
+        assignmentTenantIds = uniqStrings([...assignmentTenantIds, ...hiddenTenantIds, ...hiddenSites.map((row) => row.tenantId)]);
       }
 
       const failValidation = (message: string) => {
@@ -881,13 +897,12 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
         endSavingDone("User updated");
       }
 
+      // Groups, extra roles and database access are part of the save: wait for them, so the
+      // rights are in place (and any failure is shown) before the editor closes. Send the exact
+      // role set on screen; merging the old roles back in kept rights that had been removed.
       if (savedUserId && saveTenantId) {
+        const knownRoleIds = new Set([...roles, ...userRoleOptions].map((row) => row.id));
         try {
-          const existing = await rbacApiJson(
-            `/rbac/assignments?userId=${encodeURIComponent(savedUserId)}`,
-            { method: "GET" },
-            { tenantRequired: true, tenantId: saveTenantId }
-          );
           await rbacApiJson(
             "/rbac/assignments",
             {
@@ -895,18 +910,18 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
               headers: { "content-type": "application/json" },
               body: JSON.stringify({
                 userId: savedUserId,
-                tenantAccess: existing?.tenantAccess !== false,
-                roleIds: uniqStrings([
-                  resolvedRoleId,
-                  ...(Array.isArray(existing?.roleIds) ? existing.roleIds : [])
-                ]),
+                tenantAccess: isCreate || tenantAccess,
+                roleIds: uniqStrings([resolvedRoleId, ...extraRoleIds.filter((id) => knownRoleIds.has(id))]),
                 groupIds
               })
             },
             { tenantRequired: true, tenantId: saveTenantId }
           );
-        } catch {
-          /* group membership best-effort */
+        } catch (e: any) {
+          const message = `User saved, but security groups and roles were not updated: ${String(e?.message ?? e)}`;
+          setUserSaveError(message);
+          showToast(message, "error");
+          return;
         }
       }
 
@@ -954,117 +969,151 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
         </div>
       </div>
 
-      <section className="admin-panel admin-form-page">
+      <section className="admin-panel user-editor">
         {userSaveError ? (
-          <div className="admin-empty" style={{ color: "#b42318", marginBottom: 12 }} role="alert">
+          <div className="admin-empty" style={{ color: "#b42318" }} role="alert">
             {userSaveError}
           </div>
         ) : null}
 
-        <div className="admin-form-grid">
-          <label className="admin-modal-field">
-            Full name
-            <input value={userDraft.name} onChange={(e) => setUserDraft((c) => ({ ...c, name: e.target.value }))} />
-          </label>
-          <label className="admin-modal-field">
-            Email
-            <input value={userDraft.email} onChange={(e) => setUserDraft((c) => ({ ...c, email: e.target.value }))} />
-          </label>
-          <label className="admin-permission-item">
-            <input type="checkbox" checked={userDraft.sendInvite} onChange={(e) => setUserDraft((c) => ({ ...c, sendInvite: e.target.checked }))} />
-            <span>Send set-password email</span>
-          </label>
+        <div className="user-editor-split">
+          <div className="user-editor-card user-editor-details">
+            <label className="admin-modal-field">
+              Full name
+              <input value={userDraft.name} onChange={(e) => setUserDraft((c) => ({ ...c, name: e.target.value }))} />
+            </label>
+            <label className="admin-modal-field">
+              Email
+              <input value={userDraft.email} onChange={(e) => setUserDraft((c) => ({ ...c, email: e.target.value }))} />
+            </label>
+            <label className="admin-permission-item">
+              <input type="checkbox" checked={userDraft.sendInvite} onChange={(e) => setUserDraft((c) => ({ ...c, sendInvite: e.target.checked }))} />
+              <span>Send set-password email</span>
+            </label>
 
-          <label className="admin-modal-field">
-            Assign role
-            <select value={userDraft.roleId} onChange={(e) => setUserDraft((c) => ({ ...c, roleId: e.target.value }))}>
-              {!userRoleOptions.length ? (
-                <option value="">Loading roles…</option>
-              ) : (
-                <>
-                  <option value="" disabled>
-                    Select role
-                  </option>
-                  {sortRolesByPrivilege(userRoleOptions).map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.name}
+            <label className="admin-modal-field">
+              Assign role
+              <select value={userDraft.roleId} onChange={(e) => setUserDraft((c) => ({ ...c, roleId: e.target.value }))}>
+                {!userRoleOptions.length ? (
+                  <option value="">Loading roles…</option>
+                ) : (
+                  <>
+                    <option value="" disabled>
+                      Select role
                     </option>
-                  ))}
-                </>
-              )}
-            </select>
-            <div className="admin-modal-sub">
-              Prefer assigning actions via a <Link to={SECURITY_GROUPS_PATH}>security group</Link>. A direct role is still required so the user can sign in.
-            </div>
-          </label>
+                    {sortRolesByPrivilege(userRoleOptions).map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name}
+                      </option>
+                    ))}
+                  </>
+                )}
+              </select>
+              <div className="admin-modal-sub">
+                Prefer assigning actions via a <Link to={SECURITY_GROUPS_PATH}>security group</Link>. A direct role is still required so the user can sign in.
+              </div>
+            </label>
 
-          <div className="admin-modal-field" style={{ gap: 8 }}>
-            <span>Security groups</span>
-            <div className="admin-modal-sub">Users inherit permissions from groups they belong to.</div>
-            <div className="admin-permissions-list">
-              {groups.length ? (
-                groups.map((g) => (
-                  <label key={g.id} className="admin-permission-item">
-                    <input
-                      type="checkbox"
-                      checked={groupIds.includes(g.id)}
-                      onChange={(e) =>
-                        setGroupIds((current) => (e.target.checked ? [...current, g.id] : current.filter((id) => id !== g.id)))
-                      }
-                    />
-                    <span>
-                      {g.name}
-                      {g.description ? ` — ${g.description}` : ""}
-                    </span>
-                  </label>
-                ))
-              ) : (
-                <div className="admin-choice-empty">
-                  No security groups yet. <Link to={`${SECURITY_GROUPS_PATH}/create`}>Create one</Link> first.
-                </div>
-              )}
+            <div className="admin-modal-field" style={{ gap: 8 }}>
+              <span>Security groups</span>
+              <div className="admin-modal-sub">Users inherit permissions from groups they belong to.</div>
+              <div className="user-editor-groups">
+                {groups.length ? (
+                  groups.map((g) => (
+                    <label key={g.id} className="admin-permission-item">
+                      <input
+                        type="checkbox"
+                        checked={groupIds.includes(g.id)}
+                        onChange={(e) =>
+                          setGroupIds((current) => (e.target.checked ? [...current, g.id] : current.filter((id) => id !== g.id)))
+                        }
+                      />
+                      <span>
+                        {g.name}
+                        {g.description ? ` — ${g.description}` : ""}
+                      </span>
+                    </label>
+                  ))
+                ) : (
+                  <div className="admin-choice-empty">
+                    No security groups yet. <Link to={`${SECURITY_GROUPS_PATH}/create`}>Create one</Link> first.
+                  </div>
+                )}
+              </div>
             </div>
+
+            <div className="admin-modal-field" style={{ gap: 8 }}>
+              <span>Additional roles</span>
+              <div className="admin-modal-sub">Optional direct roles on top of the assigned role. Security groups are preferred.</div>
+              <div className="user-editor-groups">
+                {sortRolesByPrivilege(userRoleOptions)
+                  .filter((r) => r.id !== userDraft.roleId)
+                  .map((r) => (
+                    <label key={r.id} className="admin-permission-item">
+                      <input
+                        type="checkbox"
+                        checked={extraRoleIds.includes(r.id)}
+                        disabled={!tenantAccess}
+                        onChange={(e) =>
+                          setExtraRoleIds((current) => (e.target.checked ? [...current, r.id] : current.filter((id) => id !== r.id)))
+                        }
+                      />
+                      <span>{r.name}</span>
+                    </label>
+                  ))}
+              </div>
+            </div>
+
+            {mode === "edit" ? (
+              <label className="admin-permission-item">
+                <input type="checkbox" checked={tenantAccess} onChange={(e) => setTenantAccess(e.target.checked)} />
+                <span>Access to this database enabled</span>
+              </label>
+            ) : null}
           </div>
 
-          <div className="admin-modal-field" style={{ gap: 8 }}>
-            <span>{mode === "edit" ? "Edit allocation" : "Assign scope"}</span>
-            <div className="admin-modal-sub">{scopeHint}</div>
-            <div className="admin-allocation-summary">Selected: {selectedAllocationLabel}</div>
-            {showAssignDealer && (
-              <AllocationChoices
-                label="Dealer"
-                options={availableDealers.map((dealer) => ({ id: dealer.id, name: dealer.name }))}
-                values={selectedDealerIds}
-                onSelect={chooseDealer}
-              />
-            )}
-            {showAssignOrganisation && (
-              <AllocationChoices
-                label="Organisation"
-                options={availableOrgs.map((org) => ({ id: org.id, name: org.name }))}
-                values={selectedOrgIds}
-                onSelect={chooseOrganisation}
-                disabled={!hasOwnSupportRights && creatorLevel !== "dealer"}
-              />
-            )}
-            {showAssignDatabase && (
-              <AllocationChoices
-                label="Database"
-                options={dbOptionsForAssignee.map((db) => ({ id: db.id, name: db.name }))}
-                values={selectedDbIdsForAssignee}
-                onSelect={chooseDatabase}
-                disabled={!hasOwnSupportRights && creatorLevel === "db"}
-              />
-            )}
-            {showAssignSite && (
-              <AllocationChoices
-                label="Site"
-                options={availableSites.map((site) => ({ id: site.id, name: site.name }))}
-                values={selectedSiteIds}
-                onSelect={chooseSite}
-                singleSelect={siteSingleSelect}
-              />
-            )}
+          <div className="user-editor-card user-editor-scope">
+            <div className="user-editor-scope-head">
+              <span>{mode === "edit" ? "Edit allocation" : "Assign scope"}</span>
+              <div className="admin-modal-sub">{scopeHint}</div>
+            </div>
+            <div className="user-editor-pickers">
+              {showAssignDealer && (
+                <AllocationChoices
+                  label="Dealer"
+                  options={availableDealers.map((dealer) => ({ id: dealer.id, name: dealer.name }))}
+                  values={selectedDealerIds}
+                  onSelect={chooseDealer}
+                />
+              )}
+              {showAssignOrganisation && (
+                <AllocationChoices
+                  label="Organisation"
+                  options={availableOrgs.map((org) => ({ id: org.id, name: org.name }))}
+                  values={selectedOrgIds}
+                  onSelect={chooseOrganisation}
+                  disabled={!hasOwnSupportRights && creatorLevel !== "dealer"}
+                />
+              )}
+              {showAssignDatabase && (
+                <AllocationChoices
+                  label="Database"
+                  options={dbOptionsForAssignee.map((db) => ({ id: db.id, name: db.name }))}
+                  values={selectedDbIdsForAssignee}
+                  onSelect={chooseDatabase}
+                  disabled={!hasOwnSupportRights && creatorLevel === "db"}
+                />
+              )}
+              {showAssignSite && (
+                <AllocationChoices
+                  label="Site"
+                  options={availableSites.map((site) => ({ id: site.id, name: site.name }))}
+                  values={selectedSiteIds}
+                  onSelect={chooseSite}
+                  singleSelect={siteSingleSelect}
+                />
+              )}
+            </div>
           </div>
         </div>
       </section>

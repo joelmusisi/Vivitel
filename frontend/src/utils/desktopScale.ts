@@ -1,7 +1,11 @@
 import { shouldUsePhoneMode } from "./phoneMode";
 
-/** Desktop pages lay out at this width, then scale down to fit smaller windows. */
-export const DESKTOP_DESIGN_WIDTH_PX = 1440;
+/**
+ * Desktop and tablet pages lay out at the real window width down to this size,
+ * so they re-flow with the screen. Only a narrower desktop window is scaled down
+ * to it; phones use the mobile shell and are never scaled.
+ */
+export const DESKTOP_DESIGN_WIDTH_PX = 768;
 
 export const computeDesktopScale = (
   viewportWidth: number,

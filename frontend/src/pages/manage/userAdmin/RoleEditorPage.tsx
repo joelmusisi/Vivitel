@@ -1,15 +1,35 @@
 import { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
-import { AnalyzeNav, ControlNav, DeliverNav, TrackNav } from "../../../navData";
 import { canForPath, getTenantId } from "../../../utils/api";
+import { actionsForPage, type ActionDef } from "../../../utils/actionAccess";
 import { roleDisplayName } from "../../../utils/standardRoles";
+import { readScopeNaming } from "../../../utils/selectionScope";
 import { showToast } from "../../../utils/toast";
 import { beginSaving, endSavingDone, endSavingError } from "../../../utils/saveFeedback";
 import { sanitizeFeedbackLabel } from "../../../utils/uiMessage";
 import { parseUserAdminRoute, ROLES_PATH } from "./paths";
-import { rbacApiJson, uniqBy } from "./rbacApi";
-import type { Action, PageDef, RolePermRow, RbacRole } from "./types";
+import { rbacApiJson } from "./rbacApi";
+import {
+  COLUMN_LABEL,
+  NO_FLAGS,
+  PAGE_CREATE_KEY,
+  PERMISSION_COLUMNS,
+  ROLE_PROFILES,
+  allRolePagePaths,
+  buildPermissionCategories,
+  grantsToPermissionRows,
+  profileForRole,
+  resolveRoleGrants,
+  rowColumnState,
+  type PageFlags,
+  type PermissionColumn,
+  type PermissionRowDef,
+  type RoleGrants
+} from "./rolePermissionModel";
+import type { RolePermRow, RbacRole } from "./types";
 import "../../../index.css";
+
+type Tab = "details" | "permissions";
 
 export default function RoleEditorPage({ mode, entityId }: { mode: "create" | "edit"; entityId?: string }) {
   const navigate = useNavigate();
@@ -20,6 +40,7 @@ export default function RoleEditorPage({ mode, entityId }: { mode: "create" | "e
   const tenantId = getTenantId();
   const canEdit = canForPath(ROLES_PATH, "edit");
   const [busy, setBusy] = useState(false);
+  const [tab, setTab] = useState<Tab>("details");
   const [roleDraft, setRoleDraft] = useState({
     name: "",
     description: "",
@@ -27,22 +48,15 @@ export default function RoleEditorPage({ mode, entityId }: { mode: "create" | "e
     roleLevel: 100,
     standardRoleKey: ""
   });
-  const [rolePermDraft, setRolePermDraft] = useState<Record<string, { view: boolean; edit: boolean; delete: boolean }>>({});
+  const categories = useMemo(() => buildPermissionCategories(), []);
+  const pagePaths = useMemo(() => allRolePagePaths(categories), [categories]);
+  const [grants, setGrants] = useState<RoleGrants>(() => resolveRoleGrants([], pagePaths));
   const headingName = roleDisplayName(roleDraft);
-
-  const allPages: PageDef[] = useMemo(() => {
-    const track = TrackNav.flatMap((g) => g.items).map((i) => ({ path: i.path, label: i.label, area: "Track" as const }));
-    const control = ControlNav.flatMap((g) => g.items).map((i) => ({ path: i.path, label: i.label, area: "Control" as const }));
-    const analyze = AnalyzeNav.flatMap((g) => g.items).map((i) => ({ path: i.path, label: i.label, area: "Analyze" as const }));
-    const deliver = DeliverNav.flatMap((g) => g.items).map((i) => ({ path: i.path, label: i.label, area: "Deliver" as const }));
-    return uniqBy([...track, ...control, ...analyze, ...deliver], (p) => p.path).sort((a, b) => a.path.localeCompare(b.path));
-  }, []);
+  const isStandardRole = Boolean(roleDraft.standardRoleKey);
+  const scopeNaming = readScopeNaming();
 
   useEffect(() => {
-    const initial: Record<string, { view: boolean; edit: boolean; delete: boolean }> = {};
-    for (const p of allPages) initial[p.path] = { view: false, edit: false, delete: false };
-    setRolePermDraft(initial);
-
+    setGrants(resolveRoleGrants([], pagePaths));
     if (mode !== "edit" || !editingId) {
       setRoleDraft({ name: "", description: "", status: "active", roleLevel: 100, standardRoleKey: "" });
       return;
@@ -67,15 +81,7 @@ export default function RoleEditorPage({ mode, entityId }: { mode: "create" | "e
           roleLevel: Number(role.roleLevel ?? 100) || 100,
           standardRoleKey: String(role.standardRoleKey ?? "")
         });
-        const next = { ...initial };
-        for (const row of perms.filter((p) => p.roleId === role.id)) {
-          next[String(row.pagePath)] = {
-            view: Number(row.canView) === 1,
-            edit: Number(row.canEdit) === 1,
-            delete: Number(row.canDelete) === 1
-          };
-        }
-        setRolePermDraft(next);
+        setGrants(resolveRoleGrants(perms.filter((p) => p.roleId === role.id), pagePaths));
       } catch (e: any) {
         showToast(sanitizeFeedbackLabel(String(e?.message ?? e), "Unable to load this role."), "error");
         navigate(ROLES_PATH);
@@ -86,26 +92,80 @@ export default function RoleEditorPage({ mode, entityId }: { mode: "create" | "e
     return () => {
       cancelled = true;
     };
-  }, [mode, editingId, allPages, navigate]);
+  }, [mode, editingId, pagePaths, navigate]);
+
+  /** Page rights drive their buttons: switching a right on or off does the same to its buttons. */
+  const setPageFlags = (pagePath: string, after: PageFlags) =>
+    setGrants((current) => {
+      const before = current.pages[pagePath] ?? NO_FLAGS;
+      const buttons = { ...(current.buttons[pagePath] ?? {}) };
+      for (const action of actionsForPage(pagePath)) {
+        if (before[action.base] === after[action.base]) continue;
+        buttons[action.key] = !action.explicit && after[action.base];
+      }
+      return { pages: { ...current.pages, [pagePath]: after }, buttons: { ...current.buttons, [pagePath]: buttons } };
+    });
+
+  /** Ticking a button also opens its page and the right it belongs to. */
+  const setButtons = (pagePath: string, actions: ActionDef[], checked: boolean) =>
+    setGrants((current) => {
+      const buttons = { ...(current.buttons[pagePath] ?? {}) };
+      for (const action of actions) buttons[action.key] = checked;
+      let flags = current.pages[pagePath] ?? NO_FLAGS;
+      if (checked) {
+        flags = { ...flags, view: true };
+        for (const action of actions) flags = { ...flags, [action.base]: true };
+      }
+      return { pages: { ...current.pages, [pagePath]: flags }, buttons: { ...current.buttons, [pagePath]: buttons } };
+    });
+
+  /** Create on a page with no create buttons is its own tick; ticking it also opens the page. */
+  const setPageCreate = (pagePath: string, checked: boolean) =>
+    setGrants((current) => {
+      const flags = current.pages[pagePath] ?? NO_FLAGS;
+      return {
+        pages: checked ? { ...current.pages, [pagePath]: { ...flags, view: true } } : current.pages,
+        buttons: { ...current.buttons, [pagePath]: { ...(current.buttons[pagePath] ?? {}), [PAGE_CREATE_KEY]: checked } }
+      };
+    });
+
+  const toggleCell = (row: PermissionRowDef, column: PermissionColumn, checked: boolean) => {
+    if (row.kind === "button") {
+      setButtons(row.path, [row.action], checked);
+      return;
+    }
+    if (column === "create") {
+      if (!row.createActions.length) setPageCreate(row.path, checked);
+      else setButtons(row.path, row.createActions, checked);
+      return;
+    }
+    const flags = grants.pages[row.path] ?? NO_FLAGS;
+    const key = column === "access" ? "view" : column === "update" ? "edit" : "delete";
+    const next = { ...flags, [key]: checked };
+    if (key !== "view" && checked) next.view = true;
+    setPageFlags(row.path, next);
+  };
 
   const saveRole = async () => {
     if (!canEdit) {
       showToast("You do not have permission to edit roles.", "error");
       return;
     }
+    if (!(headingName || roleDraft.name).trim()) {
+      setTab("details");
+      showToast("Enter a role name.", "error");
+      return;
+    }
     setBusy(true);
     let feedbackStarted = false;
     const isCreate = mode === "create";
     try {
-      const permissions = Object.entries(rolePermDraft)
-        .map(([pagePath, row]) => ({ pagePath, view: Boolean(row.view), edit: Boolean(row.edit), delete: Boolean(row.delete) }))
-        .filter((r) => r.view || r.edit || r.delete);
       const payload = {
         name: headingName || roleDraft.name,
         description: roleDraft.description,
         status: roleDraft.status,
         roleLevel: roleDraft.roleLevel,
-        permissions
+        permissions: grantsToPermissionRows(grants)
       };
       feedbackStarted = true;
       beginSaving(isCreate ? "Creating role" : "Updating role");
@@ -130,107 +190,137 @@ export default function RoleEditorPage({ mode, entityId }: { mode: "create" | "e
     }
   };
 
+  const profile = profileForRole(roleDraft);
+
   return (
-    <div className="page admin-page">
-      <div className="admin-topbar">
-        <div>
-          <div className="admin-title">
-            {mode === "create" ? "Create role" : headingName ? `Edit role — ${headingName}` : "Edit role"}
+    <div className="page admin-page rbac-page">
+      <section className="rbac-card rbac-editor">
+        <div className="rbac-editor-head">
+          <div className="rbac-editor-title">
+            <strong>{mode === "create" ? "Create role" : "Edit role:"}</strong> {mode === "edit" ? headingName : ""}
           </div>
-          <div className="admin-path">Control / User admin / Roles / {mode === "create" ? "Create" : "Edit"}</div>
+          <div className="rbac-editor-actions">
+            <button type="button" className="admin-btn ghost" onClick={() => navigate(ROLES_PATH)} disabled={busy}>
+              Close
+            </button>
+            <button type="button" className="admin-btn" onClick={() => void saveRole()} disabled={busy || !canEdit || !tenantId}>
+              {busy ? "Saving…" : "Save"}
+            </button>
+          </div>
         </div>
-        <div className="admin-actions">
-          <button type="button" className="admin-btn ghost" onClick={() => navigate(ROLES_PATH)} disabled={busy}>
-            Back to roles
-          </button>
-          <button type="button" className="admin-btn" onClick={() => void saveRole()} disabled={busy || !canEdit || !tenantId}>
-            {busy ? "Saving…" : "Save"}
-          </button>
-        </div>
-      </div>
 
-      <section className="admin-panel admin-form-page admin-form-page--wide">
-        <div className="admin-form-grid admin-form-grid--wide">
-          {mode === "create" && (
-            <label className="admin-modal-field">
-              Role name
-              <input
-                value={roleDraft.name}
-                onChange={(e) => setRoleDraft((c) => ({ ...c, name: e.target.value }))}
-              />
-            </label>
-          )}
+        <div className="rbac-editor-body">
+          <nav className="rbac-tabs" aria-label="Role sections">
+            {(["details", "permissions"] as const).map((key) => (
+              <button
+                key={key}
+                type="button"
+                className={`rbac-tab${tab === key ? " is-active" : ""}`}
+                aria-current={tab === key ? "page" : undefined}
+                onClick={() => setTab(key)}
+              >
+                {key === "details" ? "Details" : "Permissions"}
+              </button>
+            ))}
+          </nav>
 
-          <div className="admin-modal-field admin-modal-field--permissions" style={{ gap: 12 }}>
-            <span>Page permissions</span>
-            <div className="admin-permissions">
-              {(["Track", "Control", "Analyze", "Deliver"] as const).map((area) => (
-                <div key={area} className="admin-permissions-group admin-permissions-group--role">
-                  {(() => {
-                    const areaPages = allPages.filter((p) => p.area === area);
-                    const areaAllChecked =
-                      areaPages.length > 0 &&
-                      areaPages.every((p) => {
-                        const row = rolePermDraft[p.path] ?? { view: false, edit: false, delete: false };
-                        return row.view && row.edit && row.delete;
-                      });
-                    const toggleAreaAll = (checked: boolean) => {
-                      setRolePermDraft((current) => {
-                        const next = { ...current };
-                        for (const page of areaPages) next[page.path] = { view: checked, edit: checked, delete: checked };
-                        return next;
-                      });
-                    };
-                    return (
-                      <>
-                        <div className="admin-permissions-title-row">
-                          <div className="admin-permissions-title">{area}</div>
-                          <label className="admin-permission-item admin-permission-item--compact">
-                            <input
-                              type="checkbox"
-                              aria-label={`${area} select all permissions`}
-                              checked={areaAllChecked}
-                              onChange={(e) => toggleAreaAll(e.target.checked)}
-                            />
-                            <span>All</span>
-                          </label>
-                        </div>
-                        <div className="admin-role-permission-head">
-                          <span>Page</span>
-                          <span>View</span>
-                          <span>Edit</span>
-                          <span>Delete</span>
-                        </div>
-                        <div className="admin-permissions-list admin-permissions-list--role">
-                          {areaPages.map((p) => {
-                            const row = rolePermDraft[p.path] ?? { view: false, edit: false, delete: false };
-                            const onToggle = (key: Action, checked: boolean) => {
-                              const next = { ...row, [key]: checked } as any;
-                              if ((key === "edit" || key === "delete") && checked) next.view = true;
-                              setRolePermDraft((c) => ({ ...c, [p.path]: next }));
-                            };
-                            return (
-                              <div key={p.path} className="admin-role-permission-row">
-                                <span className="admin-role-permission-page">{p.label}</span>
-                                <span className="admin-role-permission-cell">
-                                  <input type="checkbox" aria-label={`${p.label} view`} checked={row.view} onChange={(e) => onToggle("view", e.target.checked)} />
-                                </span>
-                                <span className="admin-role-permission-cell">
-                                  <input type="checkbox" aria-label={`${p.label} edit`} checked={row.edit} onChange={(e) => onToggle("edit", e.target.checked)} />
-                                </span>
-                                <span className="admin-role-permission-cell">
-                                  <input type="checkbox" aria-label={`${p.label} delete`} checked={row.delete} onChange={(e) => onToggle("delete", e.target.checked)} />
-                                </span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </>
-                    );
-                  })()}
+          <div className="rbac-editor-panel">
+            {tab === "details" ? (
+              <div className="rbac-details">
+                <div className="rbac-section-title">Role details</div>
+                <div className="rbac-field-grid">
+                  <label className="rbac-field">
+                    <span>
+                      Role name <em>*</em>
+                    </span>
+                    <input
+                      value={mode === "create" ? roleDraft.name : headingName}
+                      disabled={mode === "edit" && isStandardRole}
+                      onChange={(e) => setRoleDraft((c) => ({ ...c, name: e.target.value }))}
+                    />
+                  </label>
+                  <label className="rbac-field">
+                    <span>
+                      Profile <em>*</em>
+                    </span>
+                    <select
+                      value={profile.key}
+                      disabled={isStandardRole}
+                      onChange={(e) => {
+                        const next = ROLE_PROFILES.find((p) => p.key === e.target.value);
+                        if (next) setRoleDraft((c) => ({ ...c, roleLevel: next.roleLevel }));
+                      }}
+                    >
+                      {ROLE_PROFILES.map((p) => (
+                        <option key={p.key} value={p.key}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <div className="rbac-field">
+                    <span>Available in</span>
+                    <div className="rbac-field-note">
+                      Roles belong to one database. This role is available to users of{" "}
+                      <strong>{[scopeNaming.organisation, scopeNaming.database].filter(Boolean).join(" / ") || "the selected database"}</strong>
+                      {scopeNaming.site ? ` (site ${scopeNaming.site})` : ""}.
+                    </div>
+                  </div>
+                  <label className="rbac-field">
+                    <span>Description</span>
+                    <textarea
+                      rows={3}
+                      value={roleDraft.description}
+                      onChange={(e) => setRoleDraft((c) => ({ ...c, description: e.target.value }))}
+                    />
+                  </label>
                 </div>
-              ))}
-            </div>
+              </div>
+            ) : (
+              <div className="rbac-permissions">
+                {categories.map((category) => (
+                  <div key={category.id} className="rbac-category">
+                    <div className="rbac-category-bar">
+                      {category.title}
+                      <span className="rbac-category-area">{category.area}</span>
+                    </div>
+                    <table className="rbac-perm-table">
+                      <thead>
+                        <tr>
+                          <th aria-label="Feature" />
+                          {PERMISSION_COLUMNS.map((column) => (
+                            <th key={column}>{COLUMN_LABEL[column]}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {category.rows.map((row) => (
+                          <tr key={row.id} className={row.kind === "page" ? "rbac-perm-row--page" : undefined}>
+                            <td className="rbac-perm-label">{row.label}</td>
+                            {PERMISSION_COLUMNS.map((column) => {
+                              const state = rowColumnState(row, grants, column);
+                              return (
+                                <td key={column} className="rbac-perm-cell">
+                                  {state !== null && (
+                                    <input
+                                      type="checkbox"
+                                      aria-label={`${row.label} ${COLUMN_LABEL[column]}`}
+                                      checked={state}
+                                      disabled={!canEdit}
+                                      onChange={(e) => toggleCell(row, column, e.target.checked)}
+                                    />
+                                  )}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </section>

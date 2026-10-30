@@ -21,7 +21,8 @@ describe("tacho series", () => {
       { atMs: 10 * 60_000, lat: 0.08, lng: 0, speedKph: 0 }
     ]);
     expect(points[1]?.speedKph).toBeGreaterThan(20);
-    expect(points[1]?.rpmRevPerSec).toBeGreaterThan(5);
+    // No engine speed reported: RPM stays empty instead of being estimated from speed.
+    expect(points[1]?.rpmRevPerSec).toBeNull();
   });
 
   it("keeps a reported driving speed", () => {

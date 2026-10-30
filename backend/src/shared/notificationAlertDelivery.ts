@@ -59,11 +59,12 @@ export function resolveUserAlertDeliveryFromParameters(
   }
 
   const recordingType = String(record.recordingType ?? "").trim();
-  if (options.locationAlert && isAlertRecordingType(recordingType)) {
-    const recordAlerts =
-      record.userAlerts && typeof record.userAlerts === "object"
-        ? (record.userAlerts as Partial<UserAlertDelivery>)
-        : undefined;
+  const recordAlerts =
+    record.userAlerts && typeof record.userAlerts === "object"
+      ? (record.userAlerts as Partial<UserAlertDelivery>)
+      : undefined;
+  // Rows saved from Location Alerts carry record.userAlerts with no recordingType.
+  if (options.locationAlert && (isAlertRecordingType(recordingType) || (!recordingType && recordAlerts))) {
     const rootAlerts =
       parameters.userAlerts && typeof parameters.userAlerts === "object"
         ? (parameters.userAlerts as Partial<UserAlertDelivery>)

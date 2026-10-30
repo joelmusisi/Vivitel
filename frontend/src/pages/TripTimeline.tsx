@@ -13,11 +13,13 @@ import {
   getTraccarEvents,
   getTraccarRoute,
   getTraccarTrips,
+  getForwardedTraccarTrips,
+  getForwardedTraccarRoute,
+  forwardedCoverageSpans,
   type TraccarEvent,
   type TraccarRoutePoint
 } from "../utils/api";
 import { resolveAssetDriverName, resolveTripDriverName } from "../utils/assetDriver";
-import { toCanonicalNotificationDescription } from "../data/notificationLibrary";
 import { matchesStoredSiteSelection, readStoredSelectionScope } from "../utils/selectionScope";
 import { beginSaving, endSavingDone, endSavingError } from "../utils/saveFeedback";
 import {
@@ -42,12 +44,24 @@ import {
   resolveCms808DeviceId
 } from "../utils/cms808";
 import { buildTachoPoints, tachoAxisMax, thinTachoPathPoints, toRpmRevPerSec } from "../utils/tachoSeries";
+import { registerBoundNotificationAliases } from "../utils/streamLive";
 import {
-  eventMatchesAllowedLabels,
-  registerBoundNotificationAliases,
-  traccarEventToLabel
-} from "../utils/streamLive";
-import { TIMELINE_ROW_ORDER } from "../utils/tripTimelineRows";
+  normalizeNotificationLabel,
+  resolveNotificationIdByLabel,
+  resolveTraccarNotificationEvent
+} from "../utils/notificationEventMatch";
+import {
+  eatParts,
+  groupTimelineRows,
+  localWallClockToEat,
+  rangeToMilliseconds as rangeMs,
+  timelineRowDisplayLabel,
+  timelineWindowFromAnchor as windowFromAnchor
+} from "../utils/tripTimelineRows";
+import { useNavigate } from "react-router-dom";
+import { buildTripDetailLog } from "../utils/tripDetailLog";
+import { deriveEventsFromPositions } from "../utils/historyNotificationOccurrences";
+import TripDetailSheet from "../components/TripDetailSheet";
 
 type TimelineTrip = {
   driver: string;
@@ -58,7 +72,8 @@ type TimelineTrip = {
   distance: string;
   maxSpeed: string;
   fuelUsed: string;
-  segments: { start: string; end: string; type: "moving" | "idle" }[];
+  /** Ignition-on span is the trip; `moving` legs inside it carry their own distance. */
+  segments: { start: string; end: string; type: "moving" | "idle"; distanceKm?: number }[];
 };
 
 type NotificationEvent = {
@@ -85,7 +100,7 @@ type RawTimelineNotification = {
 type TachoPoint = {
   atMs: number;
   speedKph: number;
-  rpmRevPerSec: number;
+  rpmRevPerSec: number | null;
 };
 
 const toFiniteNumber = (value: unknown): number | null => {
@@ -198,262 +213,6 @@ const normalizeTripDistanceKm = (rawDistance: number, startMs: number, endMs: nu
   if (asKmAvg > 280 && asMetersAvg <= 280) return rawDistance / 1000;
 
   return rawDistance;
-};
-
-const normalizeNotificationLabel = (value: string) => value
-  .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-  .replace(/[\-_]+/g, " ")
-  .replace(/\s+/g, " ")
-  .trim()
-  .toLowerCase();
-
-/** US Traccar /reports/events type → library descriptions users bind / select. */
-const TRACCAR_TYPE_LIBRARY_LABELS: Record<string, string[]> = {
-  ignitionon: ["Ignition on", "Ignition On"],
-  ignitionoff: ["Ignition off", "Ignition Off"],
-  deviceoverspeed: [
-    "Over speeding",
-    "Speed limit exceeded",
-    "Speed Limit Exceeded",
-    "Road Speed Limit Exceeded",
-    "Over Speeding Pre-Warning"
-  ],
-  overspeed: [
-    "Over speeding",
-    "Speed limit exceeded",
-    "Speed Limit Exceeded",
-    "Road Speed Limit Exceeded"
-  ],
-  geofenceenter: ["Geofence entered", "Geofence Entered"],
-  geofenceexit: ["Geofence exited", "Geofence Exited"],
-  deviceonline: ["Status online", "Status Online"],
-  deviceoffline: ["Status offline", "Status Offline"],
-  deviceunknown: ["Device Inactive", "Device inactive"],
-  devicemoving: ["Device Moving", "Device moving"],
-  devicestopped: ["Device Stopped", "Device stopped"],
-  fueldrop: ["Fuel drop", "Fuel Siphoning", "Fuel siphoning (detected)"],
-  fuelincrease: ["Fuel increase", "Fuel refill (detected)"],
-  harshacceleration: ["Harsh acceleration", "Harsh Acceleration (excessive)"],
-  harshbraking: ["Harsh braking", "Harsh Braking (excessive)"],
-  harshcornering: ["Harsh Cornering", "Harsh cornering"],
-  overrevving: ["Over revving", "Over revving - WARNING"],
-  idling: ["Idle - excessive", "Excessive idle", "Idle"],
-  greenband: ["Out of green band driving", "Extended Trip - Green Band"],
-  alarm: ["Alarm"]
-};
-
-/** Traccar attributes.alarm subtypes → library rows. */
-const TRACCAR_ALARM_LIBRARY_LABELS: Record<string, string[]> = {
-  overspeed: TRACCAR_TYPE_LIBRARY_LABELS.deviceoverspeed,
-  powercut: ["Power Disconnected", "Power cut", "External Power Cut", "Main Power Supply Disconnected"],
-  powerrestored: ["Power Reconnected", "Power restored", "Main Power Supply Connected"],
-  sos: ["SOS", "Panic", "Emergency"],
-  vibration: ["Vibration", "Shock"],
-  movement: ["Device Moving", "Movement"],
-  lowbattery: ["Low Battery", "Battery Low"],
-  tampering: ["Tamper", "Tampering"]
-};
-
-const findNotificationIndexByDescription = (catalog: NotificationRow[], target: string) => {
-  const normalized = normalizeNotificationLabel(target);
-  if (!normalized) return -1;
-  return catalog.findIndex((row) => normalizeNotificationLabel(String(row.description ?? "")) === normalized);
-};
-
-const resolveNotificationIdByLabel = (catalog: NotificationRow[], label: string): string | null => {
-  const raw = String(label ?? "").trim();
-  const normalized = normalizeNotificationLabel(raw);
-  if (!normalized) return null;
-
-  if (normalized.includes("ignition")) {
-    if (/\boff\b/.test(normalized)) {
-      const offIndex = findNotificationIndexByDescription(catalog, "ignition off");
-      return offIndex >= 0 ? String(offIndex + 1) : null;
-    }
-    if (/\bon\b/.test(normalized)) {
-      const onIndex = findNotificationIndexByDescription(catalog, "ignition on");
-      return onIndex >= 0 ? String(onIndex + 1) : null;
-    }
-    // Bare "Ignition" is state, not a Traccar on/off event — do not guess.
-    return null;
-  }
-
-  const tryLabels = [
-    raw,
-    toCanonicalNotificationDescription(raw),
-    ...(TRACCAR_TYPE_LIBRARY_LABELS[normalized.replace(/\s/g, "")] ?? []),
-    ...(TRACCAR_ALARM_LIBRARY_LABELS[normalized.replace(/\s/g, "")] ?? [])
-  ];
-
-  for (const candidate of tryLabels) {
-    const index = findNotificationIndexByDescription(catalog, candidate);
-    if (index >= 0) return String(index + 1);
-  }
-
-  // Timeline lane synonyms (Over speeding ↔ Speed limit exceeded, etc.)
-  for (const row of TIMELINE_ROW_ORDER) {
-    const labels = row.libraryLabels.map((item) => normalizeNotificationLabel(item));
-    if (!labels.some((item) => item === normalized || item.replace(/\s/g, "") === normalized.replace(/\s/g, ""))) {
-      continue;
-    }
-    for (const libraryLabel of row.libraryLabels) {
-      const index = findNotificationIndexByDescription(catalog, libraryLabel);
-      if (index >= 0) return String(index + 1);
-    }
-  }
-
-  // Bound stream-style exact alias match (no broad substring wildcards).
-  for (let index = 0; index < catalog.length; index += 1) {
-    const description = String(catalog[index]?.description ?? "").trim();
-    if (!description) continue;
-    if (
-      eventMatchesAllowedLabels(
-        { event: traccarEventToLabel(raw), traccarType: raw },
-        [description]
-      )
-    ) {
-      return String(index + 1);
-    }
-  }
-
-  // Location / custom rows: geofence or alert name appears in the bound description.
-  if (normalized.length >= 3) {
-    const index = catalog.findIndex((row) => {
-      const description = normalizeNotificationLabel(String(row.description ?? ""));
-      if (!description || description.length < 3) return false;
-      return description.includes(normalized) || normalized.includes(description);
-    });
-    if (index >= 0) return String(index + 1);
-  }
-
-  return null;
-};
-
-const parseViviConfigDescription = (attrs: Record<string, unknown>): string => {
-  const raw = attrs.viviConfig;
-  if (typeof raw === "string" && raw.trim()) {
-    try {
-      const parsed = JSON.parse(raw) as { description?: unknown };
-      return String(parsed?.description ?? "").trim();
-    } catch {
-      return "";
-    }
-  }
-  if (raw && typeof raw === "object") {
-    return String((raw as { description?: unknown }).description ?? "").trim();
-  }
-  return String(attrs.viviDescription ?? attrs.description ?? "").trim();
-};
-
-const collectTraccarCandidateLabels = (
-  traccarType: string,
-  attrs: Record<string, unknown>
-): string[] => {
-  const type = String(traccarType ?? "").trim();
-  const compact = normalizeNotificationLabel(type).replace(/\s/g, "");
-  const out: string[] = [];
-  const push = (value: unknown) => {
-    const text = String(value ?? "").trim();
-    if (text) out.push(text);
-  };
-
-  // Prefer binding description when Traccar stamped viviConfig (custom / location alerts).
-  push(parseViviConfigDescription(attrs));
-  push(attrs.geofenceName);
-  push(attrs.geofence);
-
-  // US Traccar: event.type is authoritative (except alarm subtypes).
-  if (type && type !== "alarm") {
-    push(type);
-    push(traccarEventToLabel(type));
-    for (const label of TRACCAR_TYPE_LIBRARY_LABELS[compact] ?? []) push(label);
-  }
-
-  const alarm = String(attrs.alarm ?? "").trim();
-  if (type === "alarm" || alarm) {
-    if (alarm) {
-      push(alarm);
-      push(traccarEventToLabel(alarm));
-      const alarmKey = normalizeNotificationLabel(alarm).replace(/\s/g, "");
-      for (const label of TRACCAR_ALARM_LIBRARY_LABELS[alarmKey] ?? TRACCAR_TYPE_LIBRARY_LABELS[alarmKey] ?? []) {
-        push(label);
-      }
-    }
-    if (type === "alarm") push("Alarm");
-  }
-
-  push(attrs.eventName);
-  push(attrs.event);
-
-  const seen = new Set<string>();
-  return out.filter((label) => {
-    const key = normalizeNotificationLabel(label);
-    if (!key || seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-};
-
-const resolveLocationNotificationId = (
-  catalog: NotificationRow[],
-  geofenceName: string,
-  traccarTypeCompact: string
-): string | null => {
-  const place = normalizeNotificationLabel(geofenceName);
-  if (!place) return null;
-  const wantsEnter = traccarTypeCompact === "geofenceenter";
-  const wantsExit = traccarTypeCompact === "geofenceexit";
-  const index = catalog.findIndex((row) => {
-    const description = normalizeNotificationLabel(String(row.description ?? ""));
-    if (!description) return false;
-    if (!(description.includes(place) || place.includes(description) || description.split(/\s+/).some((part) => part.length >= 4 && place.includes(part)))) {
-      return false;
-    }
-    if (wantsEnter && !/(enter|entry|inside|arrival)/.test(description) && !/location/.test(description)) {
-      return false;
-    }
-    if (wantsExit && !/(exit|left|outside|depart)/.test(description) && !/location/.test(description)) {
-      return false;
-    }
-    return true;
-  });
-  return index >= 0 ? String(index + 1) : null;
-};
-
-const resolveTraccarNotificationEvent = (
-  catalog: NotificationRow[],
-  eventType: string,
-  attrs: Record<string, unknown> = {},
-  traccarType?: string
-): { id: string; ignitionState?: "on" | "off" } | null => {
-  const type = String(traccarType || eventType || "").trim();
-  const compact = normalizeNotificationLabel(type).replace(/\s/g, "");
-
-  // Only real Traccar ignitionOn / ignitionOff — never invent from ignition state bits.
-  let ignitionState: "on" | "off" | undefined;
-  if (compact === "ignitionon" || type === "ignitionOn") ignitionState = "on";
-  if (compact === "ignitionoff" || type === "ignitionOff") ignitionState = "off";
-
-  for (const label of collectTraccarCandidateLabels(type, attrs)) {
-    const id = resolveNotificationIdByLabel(catalog, label);
-    if (id) return { id, ...(ignitionState ? { ignitionState } : {}) };
-  }
-
-  const geofenceName = String(attrs.geofenceName ?? attrs.geofence ?? "").trim();
-  if (geofenceName && (compact === "geofenceenter" || compact === "geofenceexit")) {
-    const id = resolveLocationNotificationId(catalog, geofenceName, compact);
-    if (id) return { id };
-  }
-
-  if (ignitionState) {
-    const id = resolveNotificationIdByLabel(
-      catalog,
-      ignitionState === "on" ? "Ignition on" : "Ignition off"
-    );
-    if (id) return { id, ignitionState };
-  }
-
-  return null;
 };
 
 const dedupeIgnitionNotificationEvents = (events: NotificationEvent[]): NotificationEvent[] => {
@@ -664,11 +423,25 @@ const buildContinuousSpans = (
     .filter((span): span is TimelineEventSpan => span !== null && span.widthPct > 0.02);
 };
 
+/** Same EAT clock as the axis and trip panel, whatever time zone the browser is in. */
 const formatEventDateTime = (value: string) => {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  const pad = (val: number) => String(val).padStart(2, "0");
-  return `${pad(date.getDate())}/${pad(date.getMonth() + 1)}/${date.getFullYear()} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Africa/Nairobi",
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false
+    })
+      .formatToParts(date)
+      .map((part) => [part.type, part.value])
+  );
+  return `${parts.day}/${parts.month}/${parts.year} ${parts.hour}:${parts.minute}:${parts.second}`;
 };
 
 const formatDurationHms = (durationMs: number) => {
@@ -717,14 +490,37 @@ import {
   AdvancedPlusIcon
 } from "../components/Icons";
 
+const GlobeIcon = () => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+    <circle cx="12" cy="12" r="9" />
+    <path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z" />
+  </svg>
+);
+
 const ranges = ["30d", "7d", "24h", "12h", "6h", "3h", "1h", "30m", "15m", "10m", "5m"];
 const toolIcons = [
   { label: "Print", icon: <PrintIcon /> },
+  { label: "Timeline settings", icon: <SettingsIcon /> },
   { label: "Query line", icon: <QueryIcon /> },
   { label: "Tacho data", icon: <TachoIcon /> },
   { label: "Fuel Tacho", icon: <FuelTachoIcon /> },
-  { label: "Pins", icon: <PinsIcon /> }
+  { label: "Pins", icon: <PinsIcon /> },
+  { label: "Show on map", icon: <GlobeIcon /> }
 ];
+
+/** Zoom presets that "zoom to selection" may pick (day ranges look backward, so they are left out). */
+const ZOOM_PRESETS = ["5m", "10m", "15m", "30m", "1h", "3h", "6h", "12h", "24h"];
+
+const pad2 = (value: number) => String(value).padStart(2, "0");
+
+/** "24/10/2026 05:21" in EAT. */
+const formatEatTitle = (ms: number) => {
+  const p = eatParts(ms);
+  return `${pad2(p.day)}/${pad2(p.month)}/${p.year} ${pad2(p.hour)}:${pad2(p.minute)}`;
+};
+
+/** Tacho samples closer than this belong to one availability block. */
+const TACHO_GAP_MS = 5 * 60 * 1000;
 
 const moreMenuOptions = [
   { label: "Timeline settings", icon: <SettingsIcon /> },
@@ -822,9 +618,37 @@ export default function TripTimeline() {
   const isPersonTimeline = contextType === "driver" || contextType === "passenger";
   const displayName = isPersonTimeline ? contextName || selectedAsset : selectedAsset;
   const hasSelection = Boolean(displayName);
-  const [showQueryLine, setShowQueryLine] = useState(true);
+  // Off until the user switches it on from the toolbar.
+  const [showQueryLine, setShowQueryLine] = useState(false);
+  const [showTachoStrip, setShowTachoStrip] = useState(true);
+  const [showTimelineSettings, setShowTimelineSettings] = useState(false);
+  const [collapsedRowGroups, setCollapsedRowGroups] = useState<Set<string>>(() => new Set());
+  const overviewRef = useRef<HTMLDivElement | null>(null);
+  const navigate = useNavigate();
   const [queryLinePct, setQueryLinePct] = useState(62);
   const [draggingQueryLine, setDraggingQueryLine] = useState(false);
+  // Period picked by dragging across the timeline (percent of the visible window).
+  const [rangeSelection, setRangeSelection] = useState<{ startPct: number; endPct: number } | null>(null);
+  const rangeDragRef = useRef<{ anchorPct: number; moved: boolean } | null>(null);
+  // Notification rows sit in a scroller that reserves a scrollbar gutter; the axis, trip bar and
+  // query line reserve the same width so a time maps to the same pixel in every row.
+  const notificationsScrollRef = useRef<HTMLDivElement | null>(null);
+  const [scrollGutterPx, setScrollGutterPx] = useState(0);
+  useEffect(() => {
+    const scroller = notificationsScrollRef.current;
+    if (!scroller || typeof ResizeObserver === "undefined") return;
+    const measure = () => {
+      const inner = scroller.firstElementChild as HTMLElement | null;
+      if (!inner) return;
+      const gutter = Math.max(0, scroller.getBoundingClientRect().right - inner.getBoundingClientRect().right);
+      setScrollGutterPx((current) => (Math.abs(current - gutter) > 0.1 ? gutter : current));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(scroller);
+    if (scroller.firstElementChild) observer.observe(scroller.firstElementChild);
+    return () => observer.disconnect();
+  }, []);
   const [showNotifications, setShowNotifications] = useState(false);
   const [selectedNotifications, setSelectedNotifications] = useState<string[]>(() => {
     const saved = readUserPrefJson<string[]>(USER_PREF_KEYS.tripTimelineSelectedNotifications);
@@ -890,6 +714,7 @@ export default function TripTimeline() {
   const visibleToolIcons = isPersonTimeline
     ? toolIcons.filter((tool) =>
         tool.label === "Print"
+        || tool.label === "Timeline settings"
         || tool.label === "Query line"
         || tool.label === "Tacho data"
         || tool.label === "Fuel Tacho"
@@ -920,7 +745,8 @@ export default function TripTimeline() {
   const baseStart = useMemo(() => {
     const base = new Date(selectedDateTime);
     if (Number.isNaN(base.getTime())) return null;
-    return new Date(timelineWindowFromAnchor(base, timelineRange, timelineOffsetHours).startMs);
+    // The picker's date/time is read as EAT, matching the "EAT" labels and trip popups.
+    return new Date(localWallClockToEat(timelineWindowFromAnchor(base, timelineRange, timelineOffsetHours).startMs));
   }, [selectedDateTime, timelineOffsetHours, timelineRange]);
 
   const latestTripEnd = useMemo(() => {
@@ -958,7 +784,8 @@ export default function TripTimeline() {
       .sort((a, b) => a.atMs - b.atMs);
 
     const peakSpeed = windowPoints.reduce((max, point) => Math.max(max, point.speedKph), 0);
-    const peakRpm = windowPoints.reduce((max, point) => Math.max(max, point.rpmRevPerSec), 0);
+    const peakRpm = windowPoints.reduce((max, point) => Math.max(max, point.rpmRevPerSec ?? 0), 0);
+    const hasRpm = windowPoints.some((point) => point.rpmRevPerSec !== null);
     // Multiple of 5 (min 10) so the five axis steps are whole km/h.
     const maxSpeed = Math.max(10, Math.ceil(tachoAxisMax(peakSpeed, 140) / 5) * 5);
     const maxRpm = tachoAxisMax(peakRpm, 50);
@@ -980,8 +807,19 @@ export default function TripTimeline() {
     const speedPath = pathPoints
       .map((point, index) => `${index === 0 ? "M" : "L"}${xForMs(point.atMs)} ${yForSpeed(point.speedKph)}`)
       .join(" ");
+    // RPM line only through reported samples; a gap in reporting starts a new segment.
+    let rpmPenUp = true;
     const rpmPath = pathPoints
-      .map((point, index) => `${index === 0 ? "M" : "L"}${xForMs(point.atMs)} ${yForRpm(point.rpmRevPerSec)}`)
+      .map((point) => {
+        if (point.rpmRevPerSec === null) {
+          rpmPenUp = true;
+          return "";
+        }
+        const command = `${rpmPenUp ? "M" : "L"}${xForMs(point.atMs)} ${yForRpm(point.rpmRevPerSec)}`;
+        rpmPenUp = false;
+        return command;
+      })
+      .filter(Boolean)
       .join(" ");
 
     const yTicks = Array.from({ length: 6 }, (_, idx) => {
@@ -1003,13 +841,14 @@ export default function TripTimeline() {
       index,
       x: xForMs(point.atMs),
       speedY: yForSpeed(point.speedKph),
-      rpmY: yForRpm(point.rpmRevPerSec),
+      rpmY: point.rpmRevPerSec === null ? null : yForRpm(point.rpmRevPerSec),
       atMs: point.atMs,
       speedKph: point.speedKph,
       rpmRevPerSec: point.rpmRevPerSec
     }));
 
     return {
+      hasRpm,
       width,
       height,
       left,
@@ -1219,9 +1058,8 @@ export default function TripTimeline() {
 
   const formatDateTime = (dt: Date) => {
     const pad = (value: number) => String(value).padStart(2, "0");
-    return `${pad(dt.getDate())}/${pad(dt.getMonth() + 1)}/${dt.getFullYear()} ${pad(dt.getHours())}:${pad(
-      dt.getMinutes()
-    )}:${pad(dt.getSeconds())}`;
+    const p = eatParts(dt.getTime());
+    return `${pad(p.day)}/${pad(p.month)}/${p.year} ${pad(p.hour)}:${pad(p.minute)}:${pad(p.second)}`;
   };
 
   const formatDisplayDateTime = (value: string) => {
@@ -1244,7 +1082,10 @@ export default function TripTimeline() {
     setTimelineOffsetHours((offset) => offset + hours);
   };
 
-  const formatTimeLabel = (dt: Date) => `${String(dt.getHours()).padStart(2, "0")}:00`;
+  const formatTimeLabel = (dt: Date) => {
+    const p = eatParts(dt.getTime());
+    return `${pad2(p.hour)}:${pad2(p.minute)}`;
+  };
 
   const scaleLabels = useMemo(() => {
     if (!baseStart) {
@@ -1285,7 +1126,7 @@ export default function TripTimeline() {
     cursor.setMinutes(0, 0, 0);
     for (let ms = cursor.getTime(); ms <= windowEnd + 60 * 1000; ms += 60 * 60 * 1000) {
       if (ms < windowStart || ms > windowEnd) continue;
-      const hour = new Date(ms).getHours();
+      const hour = eatParts(ms).hour;
       const label = hour === 0 ? "Midnight" : hour === 12 ? "Midday" : "";
       if (!label) continue;
       const pct = ((ms - windowStart) / duration) * 100;
@@ -1302,6 +1143,114 @@ export default function TripTimeline() {
     return { windowStart, windowEnd: windowStart + timelineWindowMs };
   }, [baseStart, timelineWindowMs]);
 
+  const pctFromRect = (clientX: number, rect: DOMRect | null | undefined) => {
+    if (!rect || rect.width <= 0) return null;
+    return Math.max(0, Math.min(100, ((clientX - rect.left) / rect.width) * 100));
+  };
+
+  /**
+   * Period selection: press anywhere on the trip bar or the rows below and drag sideways.
+   * A press that moves less than RANGE_DRAG_THRESHOLD_PX stays an ordinary click (trip popups,
+   * query line), and the cursor never changes. A 400 ms long press used to be required, but a
+   * normal drag never armed it and any jitter cancelled it, so selecting did not work in practice.
+   */
+  const RANGE_DRAG_THRESHOLD_PX = 6;
+  const startRangeDrag = (
+    event: React.MouseEvent<HTMLDivElement>,
+    rectOf: () => DOMRect | null | undefined
+  ) => {
+    if (event.button !== 0) return;
+    const pctFromClientX = (clientX: number) => pctFromRect(clientX, rectOf());
+    const target = event.target as HTMLElement;
+    // The query line and real controls keep their own behaviour.
+    if (target.closest(".trip-query-line, .trip-query-inspector, button, a, input, select, textarea")) return;
+    const startPct = pctFromClientX(event.clientX);
+    if (startPct === null) return;
+    // No native text selection or element drag: those swallow the mousemove/mouseup the selection needs.
+    event.preventDefault();
+    const startX = event.clientX;
+    let dragging = false;
+    const previousUserSelect = document.body.style.userSelect;
+    document.body.style.userSelect = "none";
+
+    const cleanup = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("blur", onUp);
+      document.body.style.userSelect = previousUserSelect;
+    };
+    const onMove = (move: MouseEvent) => {
+      if (!dragging) {
+        if (Math.abs(move.clientX - startX) < RANGE_DRAG_THRESHOLD_PX) return;
+        dragging = true;
+        rangeDragRef.current = { anchorPct: startPct, moved: true };
+      }
+      const current = pctFromClientX(move.clientX);
+      if (current === null) return;
+      window.getSelection()?.removeAllRanges();
+      setRangeSelection({ startPct: Math.min(startPct, current), endPct: Math.max(startPct, current) });
+    };
+    const onUp = () => {
+      rangeDragRef.current = null;
+      cleanup();
+      if (dragging) {
+        // The release after a selection drag must not also open a trip popup.
+        const swallow = (click: MouseEvent) => {
+          click.stopPropagation();
+          click.preventDefault();
+        };
+        window.addEventListener("click", swallow, { capture: true, once: true });
+        window.setTimeout(() => window.removeEventListener("click", swallow, { capture: true }), 0);
+      }
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    window.addEventListener("blur", onUp);
+  };
+  const handleRangeMouseDown = (event: React.MouseEvent<HTMLDivElement>) =>
+    startRangeDrag(event, () => timelineRef.current?.getBoundingClientRect());
+  // The overview strip under the timeline spans the same window, so it selects the same slice.
+  const handleOverviewMouseDown = (event: React.MouseEvent<HTMLDivElement>) =>
+    startRangeDrag(event, () => overviewRef.current?.getBoundingClientRect());
+
+  // A new asset or window clears the selection (its percentages no longer mean the same times).
+  useEffect(() => {
+    setRangeSelection(null);
+  }, [timelineWindow?.windowStart, timelineWindow?.windowEnd, selectedImei, selectedRegistration]);
+
+  const selectedRangeMs = useMemo(() => {
+    if (!rangeSelection || !timelineWindow) return null;
+    const span = timelineWindow.windowEnd - timelineWindow.windowStart;
+    return {
+      fromMs: Math.round(timelineWindow.windowStart + (rangeSelection.startPct / 100) * span),
+      toMs: Math.round(timelineWindow.windowStart + (rangeSelection.endPct / 100) * span)
+    };
+  }, [rangeSelection, timelineWindow]);
+
+  /** Anchor the picker at an EAT instant (the picker's wall clock is read as EAT). */
+  const anchorAtEat = (ms: number) => {
+    const p = eatParts(ms);
+    setSelectedDateTime(`${p.year}-${pad2(p.month)}-${pad2(p.day)}T${pad2(p.hour)}:${pad2(p.minute)}`);
+    setSelectedDateObj(new Date(p.year, p.month - 1, p.day, p.hour, p.minute));
+    setSelectedTime(`${pad2(p.hour)}:${pad2(p.minute)}`);
+    setTimelineOffsetHours(0);
+  };
+
+  /** Smallest preset whose window (from the selection's hour) still covers the whole selection. */
+  const zoomToSelection = () => {
+    if (!selectedRangeMs) return;
+    const { fromMs, toMs } = selectedRangeMs;
+    const p = eatParts(fromMs);
+    const anchorLocal = new Date(p.year, p.month - 1, p.day, p.hour, p.minute);
+    const preset = ZOOM_PRESETS.find((range) => {
+      const window = windowFromAnchor(anchorLocal, range, 0);
+      const startMs = localWallClockToEat(window.startMs);
+      return startMs + rangeMs(range) >= toMs;
+    }) ?? "24h";
+    anchorAtEat(fromMs);
+    setTimelineRange(preset);
+  };
+
   const renderTimelineRuler = (keyPrefix: string) =>
     Array.from({ length: 49 }, (_, i) => {
       const pct = (i / 48) * 100;
@@ -1317,6 +1266,14 @@ export default function TripTimeline() {
     }
     if (label === "Query line") {
       setShowQueryLine((current) => !current);
+      return;
+    }
+    if (label === "Timeline settings") {
+      setShowTimelineSettings((open) => !open);
+      return;
+    }
+    if (label === "Show on map") {
+      navigate("/Track/tracking/historical");
       return;
     }
     if (label === "More") {
@@ -1504,8 +1461,8 @@ export default function TripTimeline() {
           timelineRange,
           timelineOffsetHours
         );
-        const windowStartMs = window.startMs;
-        const windowEndMs = window.endMs;
+        const windowStartMs = localWallClockToEat(window.startMs);
+        const windowEndMs = localWallClockToEat(window.endMs);
         const padMs = 3 * 60 * 60 * 1000;
         const fromIso = new Date(windowStartMs - padMs).toISOString();
         const toIso = new Date(windowEndMs + padMs).toISOString();
@@ -1574,9 +1531,42 @@ export default function TripTimeline() {
                 end,
                 duration: formatDurationFromMs(Math.max(0, endMs - startMs)),
                 distance: `${Math.max(0, distanceKm).toFixed(2)} km`,
-                maxSpeed: `${Number(trip.maxSpeed ?? 0).toFixed(0)} km/h`,
+                // Traccar reports speed in knots.
+                maxSpeed: `${(Number(trip.maxSpeed ?? 0) * 1.852).toFixed(0)} km/h`,
                 fuelUsed: Number(trip.spentFuel ?? 0) > 0 ? `${Number(trip.spentFuel ?? 0).toFixed(2)} L` : "N/A",
                 segments: [{ start, end, type: "moving" as const }]
+              };
+            })
+            .filter(Boolean)
+            .sort((a, b) => Date.parse(a!.start) - Date.parse(b!.start)) as TimelineTrip[];
+
+        const mapForwardedTrips = (
+          rows: NonNullable<Awaited<ReturnType<typeof getForwardedTraccarTrips>>>["trips"]
+        ): TimelineTrip[] =>
+          rows
+            .map((trip) => {
+              const start = String(trip.startTime ?? "");
+              const end = String(trip.endTime ?? start);
+              const startMs = Date.parse(start);
+              const endMs = Date.parse(end);
+              if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return null;
+              const segments = (trip.segments ?? []).map((segment) => ({
+                start: segment.start,
+                end: segment.end,
+                type: segment.type,
+                ...(segment.type === "moving" ? { distanceKm: Math.max(0, Number(segment.distance ?? 0)) / 1000 } : {})
+              }));
+              return {
+                driver: labelDriver(trip.driverName, trip.driverUniqueId, trip),
+                registration: registrationLabel,
+                start,
+                end,
+                duration: formatDurationFromMs(Math.max(0, endMs - startMs)),
+                distance: `${(Math.max(0, Number(trip.distance ?? 0)) / 1000).toFixed(2)} km`,
+                // Store speeds are knots, like Traccar's.
+                maxSpeed: `${(Number(trip.maxSpeed ?? 0) * 1.852).toFixed(0)} km/h`,
+                fuelUsed: "N/A",
+                segments
               };
             })
             .filter(Boolean)
@@ -1588,8 +1578,9 @@ export default function TripTimeline() {
           eventReport: Awaited<ReturnType<typeof getTraccarEvents>>
         ) => {
           // US Traccar /reports/events: map by event.type (not attributes.alarm first).
+          // When that report times out (empty), rebuild ignition/alarm events from the positions.
           const rawNotifications = mapTraccarEventsToRawNotifications(
-            eventReport,
+            eventReport.length > 0 ? eventReport : deriveEventsFromPositions(routeReport),
             derivedTrips,
             windowStartMs,
             windowEndMs
@@ -1903,25 +1894,43 @@ export default function TripTimeline() {
         }
 
         if (resolvedDeviceId) {
-          // Trips-first: paint as soon as /reports/trips returns; enrich route/events after.
-          const tripsPromise = getTraccarTrips({ deviceId: resolvedDeviceId, from: fromIso, to: toIso });
-          const routePromise = getTraccarRoute({
-            deviceId: resolvedDeviceId,
-            from: fromIso,
-            to: toIso,
-            allowPositionsFallback: false
-          });
+          // Traccar's route report is slow; it is only asked for when the VPS store cannot answer.
+          let traccarRoutePromise: ReturnType<typeof getTraccarRoute> | null = null;
+          const routeFromTraccar = () => {
+            traccarRoutePromise ??= getTraccarRoute({
+              deviceId: resolvedDeviceId,
+              from: fromIso,
+              to: toIso,
+              allowPositionsFallback: false
+            });
+            return traccarRoutePromise;
+          };
           const eventsPromise = getTraccarEvents({ deviceId: resolvedDeviceId, from: fromIso, to: toIso });
 
-          const tripReport = await tripsPromise;
-          let derivedTrips = mapTraccarTrips(tripReport);
+          // Trips-first from the VPS store: ignition sessions with driving legs split by the
+          // device binding's arming / standing delays. Traccar's slow trips report is the fallback.
+          const forwarded = await getForwardedTraccarTrips({
+            deviceIds: [resolvedDeviceId],
+            from: fromIso,
+            to: toIso,
+            imeiByDeviceId: imei ? { [String(resolvedDeviceId)]: imei } : undefined
+          }).catch(() => null);
+          const storeCovers = Boolean(
+            forwarded && forwardedCoverageSpans(forwarded.coverage, resolvedDeviceId, Date.parse(fromIso), Date.parse(toIso))
+          );
+          let derivedTrips = storeCovers && forwarded
+            ? mapForwardedTrips(forwarded.trips)
+            : mapTraccarTrips(await getTraccarTrips({ deviceId: resolvedDeviceId, from: fromIso, to: toIso }));
 
           if (derivedTrips.length > 0) {
             setTrips(derivedTrips);
             setTimelineLoading(false);
             if (!controller.signal.aborted) endSavingDone("Loaded");
 
-            let routeReport = await routePromise;
+            const storedRoute = storeCovers
+              ? await getForwardedTraccarRoute({ deviceId: resolvedDeviceId, from: fromIso, to: toIso }).catch(() => null)
+              : null;
+            let routeReport = storedRoute && storedRoute.length > 1 ? storedRoute : await routeFromTraccar();
             if (routeReport.length === 0) {
               routeReport = await getTraccarRoute({
                 deviceId: resolvedDeviceId,
@@ -1930,13 +1939,16 @@ export default function TripTimeline() {
                 allowPositionsFallback: true
               });
             }
-            const eventReport = await eventsPromise;
             if (controller.signal.aborted) return;
-            enrichFromRouteAndEvents(derivedTrips, routeReport, eventReport);
+            // Tacho and position-derived notifications now; Traccar's events report replaces them when it lands.
+            enrichFromRouteAndEvents(derivedTrips, routeReport, []);
+            const eventReport = await eventsPromise.catch(() => [] as TraccarEvent[]);
+            if (controller.signal.aborted) return;
+            if (eventReport.length > 0) enrichFromRouteAndEvents(derivedTrips, routeReport, eventReport);
             return;
           }
 
-          let routeReport = await routePromise;
+          let routeReport = await routeFromTraccar();
           if (routeReport.length <= 1) {
             routeReport = await getTraccarRoute({
               deviceId: resolvedDeviceId,
@@ -2015,7 +2027,8 @@ export default function TripTimeline() {
             );
             const driver = driverFromRecord(data) || driverFromRecord(row);
             const rpmFromData = extractRpmRevPerSec(data as Record<string, unknown>);
-            const rpmRevPerSec = rpmFromData !== null ? rpmFromData : Math.max(0, speed * 0.42);
+            // Only reported engine speed; no estimate from road speed.
+            const rpmRevPerSec = rpmFromData;
 
             return {
               at,
@@ -2035,7 +2048,7 @@ export default function TripTimeline() {
           at: string;
           atMs: number;
           speed: number;
-          rpmRevPerSec: number;
+          rpmRevPerSec: number | null;
           fuelUsed: number | null;
           moving: boolean;
           lat: number | null;
@@ -2215,7 +2228,7 @@ export default function TripTimeline() {
               lat: sample.lat,
               lng: sample.lng,
               speedKph: sample.speed,
-              rpm: sample.rpmRevPerSec > 0 ? sample.rpmRevPerSec : undefined
+              rpm: sample.rpmRevPerSec !== null && sample.rpmRevPerSec > 0 ? sample.rpmRevPerSec : undefined
             }))
           )
         );
@@ -2756,6 +2769,25 @@ export default function TripTimeline() {
 
   const tripQueryHit = Boolean(querySnapshot?.trip);
 
+  const detailLogLines = useMemo(() => {
+    if (!selectedRangeMs) return [];
+    return buildTripDetailLog({
+      fromMs: selectedRangeMs.fromMs,
+      toMs: selectedRangeMs.toMs,
+      vehicle: displayName || selectedRegistration || "Unknown",
+      trips: trips.map((trip) => ({ start: trip.start, end: trip.end, driver: normalizeDriverName(trip.driver), segments: trip.segments })),
+      events: notificationEvents.map((event) => ({
+        at: event.at,
+        name: notifications.find((n) => n.id === event.id)?.name ?? "Notification",
+        value: event.eventValue,
+        location: event.location,
+        durationMinutes: event.durationMinutes
+      })),
+      formatTime: formatEventDateTime,
+      zoneLabel: "EAT"
+    });
+  }, [selectedRangeMs, trips, notificationEvents, notifications, displayName, selectedRegistration]);
+
 
   const adjustTimeByMinutes = (deltaMinutes: number) => {
     const base = new Date(selectedDateObj);
@@ -2773,6 +2805,108 @@ export default function TripTimeline() {
     base.setSeconds(0, 0);
     setSelectedDateObj(base);
     setSelectedDateTime(toLocalDateTimeInputValue(base));
+  };
+
+  const groupedTimelineRows = useMemo(
+    () =>
+      groupTimelineRows(visibleTimelineRows).map(({ group, rows }) => ({
+        group,
+        rows: rows.map((row) => ({ ...row, label: timelineRowDisplayLabel(row.label) }))
+      })),
+    [visibleTimelineRows]
+  );
+
+  /** Blocks of the window where tacho (speed/RPM) samples exist. */
+  const tachoAvailability = useMemo(() => {
+    if (!timelineWindow) return [] as Array<{ leftPct: number; widthPct: number }>;
+    const { windowStart, windowEnd } = timelineWindow;
+    const span = windowEnd - windowStart;
+    const times = tachoPoints
+      .map((point) => point.atMs)
+      .filter((atMs) => atMs >= windowStart && atMs <= windowEnd)
+      .sort((a, b) => a - b);
+    const blocks: Array<{ leftPct: number; widthPct: number }> = [];
+    let blockStart = Number.NaN;
+    let blockEnd = Number.NaN;
+    const flush = () => {
+      if (!Number.isFinite(blockStart)) return;
+      blocks.push({
+        leftPct: ((blockStart - windowStart) / span) * 100,
+        widthPct: ((Math.max(blockEnd, blockStart + 30_000) - blockStart) / span) * 100
+      });
+    };
+    for (const atMs of times) {
+      if (Number.isFinite(blockEnd) && atMs - blockEnd <= TACHO_GAP_MS) {
+        blockEnd = atMs;
+        continue;
+      }
+      flush();
+      blockStart = atMs;
+      blockEnd = atMs;
+    }
+    flush();
+    return blocks;
+  }, [tachoPoints, timelineWindow]);
+
+  /**
+   * Small bars per captured sample (bucketed to ~600 across the window): tall/dark where the
+   * vehicle was moving (speed and distance recorded), short/light where it reported standing.
+   */
+  const tachoTicks = useMemo(() => {
+    if (!timelineWindow) return [] as Array<{ leftPct: number; heightPct: number; moving: boolean; speedKph: number; atMs: number }>;
+    const { windowStart, windowEnd } = timelineWindow;
+    const span = windowEnd - windowStart;
+    const BUCKETS = 600;
+    const buckets = new Map<number, { speedKph: number; atMs: number }>();
+    for (const point of tachoPoints) {
+      if (point.atMs < windowStart || point.atMs > windowEnd) continue;
+      const index = Math.min(BUCKETS - 1, Math.floor(((point.atMs - windowStart) / span) * BUCKETS));
+      const current = buckets.get(index);
+      const speedKph = Math.max(0, Number(point.speedKph) || 0);
+      if (!current || speedKph > current.speedKph) buckets.set(index, { speedKph, atMs: point.atMs });
+    }
+    const maxSpeed = Math.max(40, ...Array.from(buckets.values()).map((b) => b.speedKph));
+    return Array.from(buckets.entries()).map(([index, bucket]) => ({
+      leftPct: ((index + 0.5) / BUCKETS) * 100,
+      heightPct: bucket.speedKph > 1 ? 45 + (bucket.speedKph / maxSpeed) * 55 : 30,
+      moving: bucket.speedKph > 1,
+      speedKph: bucket.speedKph,
+      atMs: bucket.atMs
+    }));
+  }, [tachoPoints, timelineWindow]);
+
+  const renderNotificationRow = (row: TimelineRowDefinition) => {
+    if (!timelineWindow) return null;
+                          const rowEvents = eventsByRowKey.get(row.key) ?? [];
+                          const continuousSpans = row.renderMode === "continuous"
+                            ? (continuousSpansByRow.get(row.key) ?? [])
+                            : [];
+
+                          return (
+                            <div className="trip-timeline-row" key={row.key}>
+                              <div className="trip-timeline-bar trip-timeline-bar--labeled trip-timeline-bar--events">
+                                <span className="trip-timeline-inline-label" title={row.label}>{row.label}</span>
+                                {row.renderMode === "continuous"
+                                  ? continuousSpans.map((span, index) => (
+                                    <TimelineEventBar
+                                      key={`${row.key}-span-${span.startMs}-${index}`}
+                                      span={span}
+                                      rowKey={row.key}
+                                      notifName={notifications.find((n) => n.id === span.event.id)?.name ?? row.label}
+                                    />
+                                  ))
+                                  : rowEvents.map((event, index) => (
+                                    <TimelineEventMarker
+                                      key={`${row.key}-${event.at}-${index}`}
+                                      event={event}
+                                      notifName={notifications.find((n) => n.id === event.id)?.name ?? row.label}
+                                      variant={row.markerVariant}
+                                      leftPct={eventLeftPercentInWindow(event.at, timelineWindow.windowStart, timelineWindow.windowEnd)}
+                                    />
+                                  ))}
+                              </div>
+                            </div>
+                          );
   };
 
   return (
@@ -2905,11 +3039,6 @@ export default function TripTimeline() {
                 {range}
               </button>
             ))}
-            <span className="trip-timeline-range">
-              {baseStart
-                ? `${formatDateTime(baseStart)} - ${formatDateTime(new Date(baseStart.getTime() + timelineWindowMs))} EAT`
-                : ""}
-            </span>
           </div>
         </div>
 
@@ -2934,7 +3063,7 @@ export default function TripTimeline() {
           {visibleToolIcons.map((tool) => (
             <button
               key={tool.label}
-              className={`trip-icon-btn${tool.label === "Query line" && showQueryLine ? " active" : ""}`}
+              className={`trip-icon-btn${(tool.label === "Query line" && showQueryLine) || (tool.label === "Timeline settings" && showTimelineSettings) ? " active" : ""}`}
               type="button"
               aria-label={tool.label}
               data-tooltip={tool.label}
@@ -2943,6 +3072,20 @@ export default function TripTimeline() {
               {tool.icon}
             </button>
           ))}
+          {showTimelineSettings && (
+            <div className="trip-settings-pop" role="dialog" aria-label="Timeline settings">
+              <div className="trip-settings-title">Timeline settings</div>
+              <label>
+                <input type="checkbox" checked={showQueryLine} onChange={(e) => setShowQueryLine(e.target.checked)} />
+                Query line
+              </label>
+              <label>
+                <input type="checkbox" checked={showTachoStrip} onChange={(e) => setShowTachoStrip(e.target.checked)} />
+                Tacho availability
+              </label>
+              <button type="button" className="trip-settings-close" onClick={() => setShowTimelineSettings(false)}>Done</button>
+            </div>
+          )}
           <div style={{ display: "inline-block", position: "relative" }}>
             <button
               className="trip-icon-btn"
@@ -3286,9 +3429,11 @@ export default function TripTimeline() {
                       <text x={tachoChartGeometry.left - 10} y={tick.y + 4} textAnchor="end" fill="#7a1b1b" fontSize="11">
                         {tick.speedKph.toFixed(0)}
                       </text>
-                      <text x={tachoChartGeometry.left + tachoChartGeometry.innerWidth + 10} y={tick.y + 4} textAnchor="start" fill="#16a34a" fontSize="11">
-                        {tick.rpmRevPerSec.toFixed(1)}
-                      </text>
+                      {tachoChartGeometry.hasRpm && (
+                        <text x={tachoChartGeometry.left + tachoChartGeometry.innerWidth + 10} y={tick.y + 4} textAnchor="start" fill="#16a34a" fontSize="11">
+                          {tick.rpmRevPerSec.toFixed(1)}
+                        </text>
+                      )}
                     </g>
                   ))}
 
@@ -3368,7 +3513,7 @@ export default function TripTimeline() {
                     fontSize="12"
                     fontWeight="700"
                   >
-                    RPM (Rev/s)
+                    {tachoChartGeometry.hasRpm ? "RPM (Rev/s)" : "RPM not reported"}
                   </text>
 
                   {tachoChartGeometry.speedPath && (
@@ -3416,15 +3561,17 @@ export default function TripTimeline() {
                         strokeWidth="1.2"
                         pointerEvents="none"
                       />
-                      <circle
-                        cx={tachoChartGeometry.pointDots[tachoHoverIndex].x}
-                        cy={tachoChartGeometry.pointDots[tachoHoverIndex].rpmY}
-                        r="3.5"
-                        fill="#16a34a"
-                        stroke="#ffffff"
-                        strokeWidth="1.2"
-                        pointerEvents="none"
-                      />
+                      {tachoChartGeometry.pointDots[tachoHoverIndex].rpmY !== null && (
+                        <circle
+                          cx={tachoChartGeometry.pointDots[tachoHoverIndex].x}
+                          cy={tachoChartGeometry.pointDots[tachoHoverIndex].rpmY ?? 0}
+                          r="3.5"
+                          fill="#16a34a"
+                          stroke="#ffffff"
+                          strokeWidth="1.2"
+                          pointerEvents="none"
+                        />
+                      )}
                       <g
                         pointerEvents="none"
                         transform={`translate(${Math.min(
@@ -3434,7 +3581,7 @@ export default function TripTimeline() {
                           18,
                           Math.min(
                             tachoChartGeometry.pointDots[tachoHoverIndex].speedY,
-                            tachoChartGeometry.pointDots[tachoHoverIndex].rpmY
+                            tachoChartGeometry.pointDots[tachoHoverIndex].rpmY ?? tachoChartGeometry.pointDots[tachoHoverIndex].speedY
                           ) - 54
                         )})`}
                       >
@@ -3446,7 +3593,9 @@ export default function TripTimeline() {
                           {`Speed: ${tachoChartGeometry.pointDots[tachoHoverIndex].speedKph.toFixed(0)} kph`}
                         </text>
                         <text x="8" y="45" fill="#86efac" fontSize="11" fontWeight="700">
-                          {`RPM: ${tachoChartGeometry.pointDots[tachoHoverIndex].rpmRevPerSec.toFixed(1)} Rev/s`}
+                          {tachoChartGeometry.pointDots[tachoHoverIndex].rpmRevPerSec === null
+                            ? "RPM: not reported"
+                            : `RPM: ${(tachoChartGeometry.pointDots[tachoHoverIndex].rpmRevPerSec ?? 0).toFixed(1)} Rev/s`}
                         </text>
                       </g>
                     </>
@@ -3802,6 +3951,53 @@ export default function TripTimeline() {
 
       <section className="trip-stage">
             <div className="trip-timeline">
+              <div className="trip-timeline-titlebar">
+                <div className="trip-timeline-title" aria-live="polite">
+                  {timelineWindow
+                    ? `${formatEatTitle(timelineWindow.windowStart)}  -  ${formatEatTitle(timelineWindow.windowEnd)} EAT`
+                    : ""}
+                </div>
+                <div className="trip-timeline-title-actions">
+                  <button
+                    type="button"
+                    className="trip-title-btn"
+                    aria-label="Expand all notification groups"
+                    data-tooltip="Expand all groups"
+                    onClick={() => setCollapsedRowGroups(new Set())}
+                  >
+                    <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M12 4v15M6 13l6 6 6-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                  </button>
+                  <button
+                    type="button"
+                    className="trip-title-btn"
+                    aria-label="Collapse all notification groups"
+                    data-tooltip="Collapse all groups"
+                    onClick={() => setCollapsedRowGroups(new Set(groupedTimelineRows.map((item) => item.group)))}
+                  >
+                    <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M12 20V5M6 11l6-6 6 6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                  </button>
+                  <button
+                    type="button"
+                    className="trip-title-btn trip-title-btn--close"
+                    aria-label="Clear selected period"
+                    data-tooltip="Clear selection"
+                    disabled={!rangeSelection}
+                    onClick={() => setRangeSelection(null)}
+                  >
+                    <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="currentColor" /><path d="M8.5 8.5l7 7M15.5 8.5l-7 7" stroke="#fff" strokeWidth="2" strokeLinecap="round" /></svg>
+                  </button>
+                  <button
+                    type="button"
+                    className="trip-title-btn"
+                    aria-label="Zoom to selected period"
+                    data-tooltip={rangeSelection ? "Zoom to selection" : "Drag across the timeline to select a period"}
+                    disabled={!rangeSelection}
+                    onClick={zoomToSelection}
+                  >
+                    <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" strokeWidth="2" /><path d="M15.5 15.5L21 21M10.5 7.5v6M7.5 10.5h6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>
+                  </button>
+                </div>
+              </div>
               <div className="trip-timeline-track">
                 <button
                   className="trip-timeline-arrow"
@@ -3809,16 +4005,32 @@ export default function TripTimeline() {
                   aria-label="Previous"
                   onClick={() => setTimelineOffsetHours(offset => offset - 1)}
                   style={{ zIndex: 2 }}
+                  data-tooltip="Earlier"
                 >
-                  ◀
+                  <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" /></svg>
                 </button>
                 <div className="trip-timeline-grid">
                   <div className="trip-timeline-hscroll">
                   <div
                     className="trip-timeline-stack"
-                    style={{ ["--trip-named-label-space" as string]: specialMarkerPcts.length ? "calc(1.2em + 1mm)" : "0px" }}
+                    style={{
+                      ["--trip-named-label-space" as string]: specialMarkerPcts.length ? "calc(1.2em + 1mm)" : "0px",
+                      ["--trip-scroll-gutter" as string]: `${scrollGutterPx}px`
+                    }}
+                    onMouseDown={handleRangeMouseDown}
                   >
                     <div className="trip-timeline-track-column trip-timeline-track-column--overlay" ref={timelineRef}>
+                      {rangeSelection && selectedRangeMs && (
+                        <div
+                          className="trip-range-selection"
+                          style={{ left: `${rangeSelection.startPct}%`, width: `${rangeSelection.endPct - rangeSelection.startPct}%` }}
+                          aria-label="Selected period"
+                        >
+                          <span className="trip-range-selection-label">
+                            {formatEventDateTime(new Date(selectedRangeMs.fromMs).toISOString()).slice(11, 16)} – {formatEventDateTime(new Date(selectedRangeMs.toMs).toISOString()).slice(11, 16)}
+                          </span>
+                        </div>
+                      )}
                       {specialMarkerPcts.map(({ pct, label }) => (
                         <div
                           key={`${label}-${pct.toFixed(2)}`}
@@ -3915,41 +4127,57 @@ export default function TripTimeline() {
                           )}
                         </div>
                       </div>
+                      {showTachoStrip && (
+                        <div className="trip-timeline-row">
+                          <div className="trip-tacho-strip" aria-label="Tacho availability">
+                            <span className="trip-tacho-strip-label">Tacho availability</span>
+                            {tachoAvailability.map((block) => (
+                              <span
+                                key={`tacho-${block.leftPct.toFixed(3)}`}
+                                className="trip-tacho-block"
+                                style={{ left: `${block.leftPct}%`, width: `${Math.max(block.widthPct, 0.15)}%` }}
+                              />
+                            ))}
+                            {tachoTicks.map((tick) => (
+                              <span
+                                key={`tacho-tick-${tick.leftPct.toFixed(3)}`}
+                                className={`trip-tacho-tick${tick.moving ? " is-moving" : ""}`}
+                                style={{ left: `${tick.leftPct}%`, height: `${tick.heightPct}%` }}
+                                title={`${formatEatTitle(tick.atMs)} · ${tick.speedKph.toFixed(0)} km/h`}
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
 
-                    <div className="trip-notifications-scroll">
+                    <div className="trip-notifications-scroll" ref={notificationsScrollRef}>
                       <div className="trip-timeline-canvas">
-                        {visibleTimelineRows.map((row: TimelineRowDefinition) => {
-                          if (!timelineWindow) return null;
-                          const rowEvents = eventsByRowKey.get(row.key) ?? [];
-                          const continuousSpans = row.renderMode === "continuous"
-                            ? (continuousSpansByRow.get(row.key) ?? [])
-                            : [];
-
+                        {timelineWindow && groupedTimelineRows.map(({ group, rows }) => {
+                          const collapsed = collapsedRowGroups.has(group);
+                          const groupCount = rows.reduce((sum, row) => sum + (eventsByRowKey.get(row.key)?.length ?? 0), 0);
                           return (
-                            <div className="trip-timeline-row" key={row.key}>
-                              <div className="trip-timeline-bar trip-timeline-bar--labeled trip-timeline-bar--events">
-                                <span className="trip-timeline-inline-label" title={row.label}>{row.label}</span>
-                                {row.renderMode === "continuous"
-                                  ? continuousSpans.map((span, index) => (
-                                    <TimelineEventBar
-                                      key={`${row.key}-span-${span.startMs}-${index}`}
-                                      span={span}
-                                      rowKey={row.key}
-                                      notifName={notifications.find((n) => n.id === span.event.id)?.name ?? row.label}
-                                    />
-                                  ))
-                                  : rowEvents.map((event, index) => (
-                                    <TimelineEventMarker
-                                      key={`${row.key}-${event.at}-${index}`}
-                                      event={event}
-                                      notifName={notifications.find((n) => n.id === event.id)?.name ?? row.label}
-                                      variant={row.markerVariant}
-                                      leftPct={eventLeftPercentInWindow(event.at, timelineWindow.windowStart, timelineWindow.windowEnd)}
-                                    />
-                                  ))}
+                            <React.Fragment key={`group-${group}`}>
+                              <div className="trip-timeline-row trip-timeline-group-row">
+                                <button
+                                  type="button"
+                                  className="trip-timeline-group-header"
+                                  aria-expanded={!collapsed}
+                                  onClick={() =>
+                                    setCollapsedRowGroups((current) => {
+                                      const next = new Set(current);
+                                      if (next.has(group)) next.delete(group);
+                                      else next.add(group);
+                                      return next;
+                                    })
+                                  }
+                                >
+                                  <span className="trip-timeline-group-name">* {group}</span>
+                                  {collapsed && groupCount > 0 && <span className="trip-timeline-group-count">{groupCount}</span>}
+                                </button>
                               </div>
-                            </div>
+                              {!collapsed && rows.map((row) => renderNotificationRow(row))}
+                            </React.Fragment>
                           );
                         })}
                       </div>
@@ -3991,6 +4219,15 @@ export default function TripTimeline() {
                           {renderTimelineRuler("bottom")}
                         </div>
                       </div>
+                      <div className="trip-timeline-row">
+                        <div className="trip-timeline-labels trip-timeline-labels--bottom" aria-hidden="true">
+                          {scaleLabels.map(({ label, pct }, index) => (
+                            <span key={`bottom-${label}-${index}`} className="trip-timeline-label-tick" style={{ left: `${pct}%` }}>
+                              {label}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
                     </div>
                   </div>
                   </div>
@@ -4001,13 +4238,25 @@ export default function TripTimeline() {
                   aria-label="Next"
                   onClick={() => setTimelineOffsetHours(offset => offset + 1)}
                   style={{ zIndex: 2 }}
+                  data-tooltip="Later"
                 >
-                  ▶
+                  <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" /></svg>
                 </button>
               </div>
 
               <div className="trip-timeline-footer">
-                <div className="trip-mini-bar" aria-hidden="true">
+                <div
+                  className="trip-mini-bar"
+                  ref={overviewRef}
+                  onMouseDown={handleOverviewMouseDown}
+                  aria-label="Overview: drag to select a period"
+                >
+                  {rangeSelection && (
+                    <span
+                      className="trip-mini-selection"
+                      style={{ left: `${rangeSelection.startPct}%`, width: `${rangeSelection.endPct - rangeSelection.startPct}%` }}
+                    />
+                  )}
                   {timelineWindow && visibleTrips.map((trip, index) => {
                     const tripStart = new Date(trip.start).getTime();
                     const tripEnd = new Date(trip.end).getTime();
@@ -4038,6 +4287,11 @@ export default function TripTimeline() {
               </div>
             </div>
       </section>
+      <TripDetailSheet
+        lines={detailLogLines}
+        hasSelection={Boolean(selectedRangeMs)}
+        fileName={`detailed-trip-${String(selectedRegistration || selectedAsset || "asset").replace(/[^a-z0-9]+/gi, "-")}.txt`}
+      />
     </div>
   );
 }

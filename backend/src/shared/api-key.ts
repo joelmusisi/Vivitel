@@ -8,9 +8,12 @@ declare let db: any;
 type AdminSessionHotCacheEntry = {
   expiresAtMs: number;
   touchedAtMs: number;
+  verifiedAtMs: number;
 };
 
 const ADMIN_SESSION_HOT_CACHE_MAX_ENTRIES = 5_000;
+/** Re-check the DB this often so a logout on one load-balanced instance reaches the others. */
+const ADMIN_SESSION_HOT_CACHE_REVALIDATE_MS = 30_000;
 const ADMIN_SESSION_HOT_CACHE_PRUNE_EVERY = 250;
 const adminSessionHotCache = new Map<string, AdminSessionHotCacheEntry>();
 const adminSessionHotCacheStats = {
@@ -72,7 +75,7 @@ export function rememberAdminSessionToken(token: string, expiresAt: string) {
   if (adminSessionHotCache.has(cleanToken)) {
     adminSessionHotCache.delete(cleanToken);
   }
-  adminSessionHotCache.set(cleanToken, { expiresAtMs, touchedAtMs: nowMs });
+  adminSessionHotCache.set(cleanToken, { expiresAtMs, touchedAtMs: nowMs, verifiedAtMs: nowMs });
   pruneAdminSessionHotCache(nowMs, adminSessionHotCache.size > ADMIN_SESSION_HOT_CACHE_MAX_ENTRIES);
 }
 
@@ -105,7 +108,7 @@ export function requireApiKey(req: express.Request, res: express.Response) {
   pruneAdminSessionHotCache(nowMs);
   const cached = adminSessionHotCache.get(key);
   if (cached) {
-    if (cached.expiresAtMs > nowMs) {
+    if (cached.expiresAtMs > nowMs && nowMs - cached.verifiedAtMs < ADMIN_SESSION_HOT_CACHE_REVALIDATE_MS) {
       adminSessionHotCacheStats.hits += 1;
       cached.touchedAtMs = nowMs;
       return true;

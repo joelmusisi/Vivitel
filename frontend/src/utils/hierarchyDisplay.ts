@@ -725,7 +725,7 @@ export const buildHierarchyDealersFromAssets = (
   for (const asset of assets) {
     const siteName = text(asset.site);
     const organisationName = text(asset.organisation) || text(asset.dealer) || "Organisation";
-    const dealerName = text(asset.dealer) || text(asset.organisation) || "Dealer";
+    const dealerName = text(asset.dealer) || text(asset.organisation) || "Dealer Group";
     const databaseName = text(asset.database) || "Database";
     if (!siteName && !text(asset.organisation) && !text(asset.dealer) && !text(asset.database)) continue;
 

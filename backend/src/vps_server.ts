@@ -72,6 +72,10 @@ import { registerPatBindingsKvRoutes } from "./presentation/storage/registerPatB
 import { registerOperationalHierarchyRoutes } from "./presentation/storage/registerOperationalHierarchyRoutes";
 import { registerOperationalRealtimeRoutes } from "./presentation/storage/registerOperationalRealtimeRoutes";
 import { registerOperationalWorkerStorageRoutes } from "./presentation/storage/registerOperationalWorkerStorageRoutes";
+import { registerTraccarHistoryRoutes } from "./presentation/history/registerTraccarHistoryRoutes";
+import { createTraccarPositionStore } from "./shared/traccarPositionStore";
+import { createDeviceTripRulesResolver } from "./shared/tripRulesFromBinding";
+import { resolveBindingByRef } from "./shared/bindingResolve";
 import { recoverLegacyAlertState } from "./shared/legacyAlertStateRecovery";
 import { attachVpsRealtimeHub } from "./realtime/VpsRealtimeHub";
 import { registerDeviceArtifactAdminRoute } from "./presentation/admin/registerDeviceArtifactAdminRoute";
@@ -363,6 +367,14 @@ db = createBackendDb({
 (globalThis as any).db = db;
 (globalThis as any).Database = Database;
 
+// Timers that must run in exactly one process. "all" (systemd) and the single track pod qualify;
+// control/analyse/deliver replicas would otherwise drain the Traccar outbox concurrently.
+// A load-balanced secondary instance sets VIVI_SINGLETON_JOBS=false.
+const runsSingletonJobs =
+  createServiceRoleGate().isTrack() && String(process.env.VIVI_SINGLETON_JOBS ?? "true").trim().toLowerCase() !== "false";
+// Device TCP ports can be bound by one process only; the secondary sets VIVI_TCP_INGEST=false.
+const runsTcpIngest = String(process.env.VIVI_TCP_INGEST ?? "true").trim().toLowerCase() !== "false";
+
 const traccarOutbox = createTraccarOutbox({
   db,
   generateId: cryptoRandom,
@@ -377,11 +389,13 @@ const drainTraccarOutbox = () => {
   });
 };
 
-const traccarOutboxTimer = setInterval(drainTraccarOutbox, 5_000);
-if (typeof (traccarOutboxTimer as any).unref === "function") {
-  (traccarOutboxTimer as any).unref();
+if (runsSingletonJobs) {
+  const traccarOutboxTimer = setInterval(drainTraccarOutbox, 5_000);
+  if (typeof (traccarOutboxTimer as any).unref === "function") {
+    (traccarOutboxTimer as any).unref();
+  }
+  drainTraccarOutbox();
 }
-drainTraccarOutbox();
 
 const postgresTelemetryMirror = createPostgresTelemetryMirror({ connectionString: PG_MIRROR_DATABASE_URL, logger: console });
 configureAssetMirror(postgresTelemetryMirror);
@@ -407,7 +421,8 @@ if (Valkey && VALKEY_URL) {
       console.warn("[valkey] connection error:", err.message);
     });
     valkeyClient.on("ready", () => {
-      console.log(`[valkey] connected: ${VALKEY_URL} (TTL=${VALKEY_TTL}s)`);
+      // Never log credentials: same masking as /health.
+      console.log(`[valkey] connected: ${VALKEY_URL.replace(/:\/\/[^@]*@/, "://*@")} (TTL=${VALKEY_TTL}s)`);
     });
   } catch (e: any) {
     console.warn("[valkey] init failed, running without cache:", e?.message ?? String(e));
@@ -709,22 +724,24 @@ const reportArchiveService = createReportArchiveService({
   generateId: cryptoRandom
 });
 
-const reportArchivePromoteTimer = setInterval(() => {
-  void reportArchiveService.promoteExpiredReportArchives(50).then((result) => {
-    if (result.failed > 0) console.error(`[reports-archive] ${result.failed} archive(s) failed promotion.`);
-  }).catch((error) => {
-    console.error("[reports-archive] Scheduled promotion failed:", error);
-  });
-}, 60 * 60 * 1000);
-reportArchivePromoteTimer.unref?.();
-// Kick once shortly after boot (non-blocking).
-setTimeout(() => {
-  void reportArchiveService.promoteExpiredReportArchives(25).then((result) => {
-    if (result.failed > 0) console.error(`[reports-archive] ${result.failed} archive(s) failed promotion.`);
-  }).catch((error) => {
-    console.error("[reports-archive] Startup promotion failed:", error);
-  });
-}, 15_000).unref?.();
+if (runsSingletonJobs) {
+  const reportArchivePromoteTimer = setInterval(() => {
+    void reportArchiveService.promoteExpiredReportArchives(50).then((result) => {
+      if (result.failed > 0) console.error(`[reports-archive] ${result.failed} archive(s) failed promotion.`);
+    }).catch((error) => {
+      console.error("[reports-archive] Scheduled promotion failed:", error);
+    });
+  }, 60 * 60 * 1000);
+  reportArchivePromoteTimer.unref?.();
+  // Kick once shortly after boot (non-blocking).
+  setTimeout(() => {
+    void reportArchiveService.promoteExpiredReportArchives(25).then((result) => {
+      if (result.failed > 0) console.error(`[reports-archive] ${result.failed} archive(s) failed promotion.`);
+    }).catch((error) => {
+      console.error("[reports-archive] Startup promotion failed:", error);
+    });
+  }, 15_000).unref?.();
+}
 
 function buildTelemetryArchiveKey(args: {
   tenant: string;
@@ -858,6 +875,45 @@ const requireConfiguredWorkerApiKey = (req: any, res: any): boolean => {
 };
 
 registerOperationalWorkerStorageRoutes({ app, db, requireApiKey: requireConfiguredWorkerApiKey });
+
+// US Traccar position forwarding → own SQLite file next to vivi.db; History reads trips from it.
+if (Database) {
+  const traccarPositions = createTraccarPositionStore(
+    Database,
+    process.env.TRACCAR_POSITIONS_DB_PATH ?? path.join(path.dirname(DB_PATH), "traccar-positions.db")
+  );
+  registerTraccarHistoryRoutes({
+    app,
+    store: traccarPositions,
+    requireApiKey: requireConfiguredWorkerApiKey,
+    forwardKey: String(process.env.TRACCAR_FORWARD_KEY ?? "").trim(),
+    resolveTripRules: createDeviceTripRulesResolver({
+      listAssets: (tenant) =>
+        db
+          .prepare("SELECT data FROM assets WHERE tenant_id = ? ORDER BY updated_at DESC")
+          .all(tenant)
+          .map((row: any) => parseStoredJson(row.data))
+          .filter(Boolean),
+      listConfigGroups: (tenant) => listConfigGroups(tenant) as any[],
+      listDeviceBindings: (tenant) => listBindings(tenant, "devices") as any[],
+      resolveByNameOrId,
+      resolveBindingByRef
+    })
+  });
+  if (runsSingletonJobs && vpsB2.enabled) {
+    const keepDays = Math.max(7, Number(process.env.TRACCAR_POSITIONS_HOT_DAYS ?? 90) || 90);
+    const archiveTraccarPositions = () => {
+      void traccarPositions
+        .archiveOlderThan(
+          keepDays,
+          (key, body) => vpsB2.putObject({ key, body, contentType: "application/x-ndjson", contentEncoding: "gzip", purpose: "track" }),
+          (input) => zlib.gzipSync(input)
+        )
+        .catch((error) => console.error("[traccar-positions] Archive to B2 failed:", error));
+    };
+    setInterval(archiveTraccarPositions, 60 * 60 * 1000).unref?.();
+  }
+}
 
 void recoverLegacyAlertState({
   db,
@@ -1225,6 +1281,7 @@ registerAuthIdentityRoutes({
   listRbacRolesForTenant: rbacServices.listRbacRolesForTenant,
   listRoleAssignmentsForTenant: rbacServices.listRoleAssignmentsForTenant,
   listGroupRoleLinksForTenant: rbacServices.listGroupRoleLinksForTenant,
+  listGroupUserLinksForTenant: rbacServices.listGroupUserLinksForTenant,
   persistBindingToDb,
   loadBindingsFromDb,
   deleteBindingFromDb,
@@ -1430,9 +1487,9 @@ startVpsServer({
   dbPath: DB_PATH,
   workerForwardEnabled: WORKER_TELEMETRY_FORWARD_ENABLED,
   workerForwardUrl: WORKER_TELEMETRY_FORWARD_URL,
-  startTeltonikaTcpIngest: serviceRole.isTrack() ? startTeltonikaTcpIngest : noopTcp,
-  startConcoxTcpIngest: serviceRole.isTrack() ? startConcoxTcpIngest : noopTcp,
-  startQueclinkTcpIngest: serviceRole.isTrack() ? startQueclinkTcpIngest : noopTcp,
+  startTeltonikaTcpIngest: serviceRole.isTrack() && runsTcpIngest ? startTeltonikaTcpIngest : noopTcp,
+  startConcoxTcpIngest: serviceRole.isTrack() && runsTcpIngest ? startConcoxTcpIngest : noopTcp,
+  startQueclinkTcpIngest: serviceRole.isTrack() && runsTcpIngest ? startQueclinkTcpIngest : noopTcp,
   configureHttpServer: (server, realtimeApp) =>
     attachVpsRealtimeHub(server, realtimeApp, {
       apiKey: API_KEY,
