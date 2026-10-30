@@ -1563,8 +1563,9 @@ export async function syncDeviceBindingForConfigGroup(
       label,
       imei,
       registration,
-      accepted: deviceAccepted || push.queued,
-      error: deviceAccepted || push.queued ? undefined : (deviceError || push.error || "Push failed"),
+      // A queued push alone is not acceptance: without a VIVI device the unit is rejected and never reports.
+      accepted: deviceAccepted,
+      error: deviceAccepted ? undefined : (deviceError || push.traccarError || push.error || "Push failed"),
       compiledAt
     });
   }

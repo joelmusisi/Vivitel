@@ -20,6 +20,8 @@ const EVENT_RING_MAX = 200;
 const HISTORY_MAX = 40;
 /** Forwarded positions arrive one at a time; push the fleet snapshot at most this often. */
 const FORWARD_FANOUT_MS = 2_000;
+/** A position from a device not in the device map reloads the devices at most this often. */
+const UNKNOWN_DEVICE_REFRESH_MS = 60_000;
 /** History recording: socket positions go to the VPS store in batches (memory only here). */
 const HISTORY_FLUSH_AT = 500;
 const HISTORY_BATCH_MAX = 5_000;
@@ -90,6 +92,7 @@ export class TraccarSocketBridge implements DurableObject {
   private historyFlushing = false;
   private historyStats = { sent: 0, dropped: 0, failedFlushes: 0, lastSentAt: "", lastError: "" };
   private fanOutTimer: ReturnType<typeof setTimeout> | null = null;
+  private unknownDeviceRefreshAt = 0;
 
   constructor(
     private readonly state: DurableObjectState,
@@ -170,13 +173,16 @@ export class TraccarSocketBridge implements DurableObject {
     return Boolean(this.cookie);
   }
 
-  private async seedFromHttp() {
+  /** `missingOnly` adds devices the map lacks and never replaces newer socket positions. */
+  private async seedFromHttp(options?: { missingOnly?: boolean }) {
     const seeded = await fetchTraccarLivePayload(this.env);
     if (!seeded.ok || !Array.isArray(seeded.live)) return;
+    const missingOnly = Boolean(options?.missingOnly);
     // Reconstruct device/position maps from the HTTP live rows so socket deltas merge cleanly.
     for (const row of seeded.live) {
       const id = Number(row?.deviceId ?? 0);
       if (!Number.isFinite(id) || id <= 0) continue;
+      if (missingOnly && this.devices.has(id)) continue;
       this.devices.set(id, {
         id,
         uniqueId: row.imei,
@@ -185,7 +191,7 @@ export class TraccarSocketBridge implements DurableObject {
         lastUpdate: row.lastUpdate,
         attributes: row.fuelConfig ? { viviFuelComputeEnabled: row.fuelConfig.enabled } : undefined
       });
-      if (row.position) {
+      if (row.position && !(missingOnly && this.positions.has(id))) {
         this.positions.set(id, {
           deviceId: id,
           latitude: row.position.lat,
@@ -205,7 +211,8 @@ export class TraccarSocketBridge implements DurableObject {
         });
       }
     }
-    this.lastPayload = { ...seeded, source: "http" };
+    if (missingOnly) this.buildPayload("socket");
+    else this.lastPayload = { ...seeded, source: "http" };
   }
 
   /** Latest position per device plus a short history for Device Health. */
@@ -213,6 +220,7 @@ export class TraccarSocketBridge implements DurableObject {
     const id = Number(position?.deviceId ?? 0);
     if (!Number.isFinite(id) || id <= 0) return false;
     this.positions.set(id, position);
+    if (!this.devices.has(id)) this.refreshForUnknownDevice();
     const list = this.history.get(id) ?? [];
     const key = (row: any) => String(row?.id ?? "") || `${row?.fixTime ?? ""}|${row?.serverTime ?? ""}`;
     const incomingKey = key(position);
@@ -222,6 +230,21 @@ export class TraccarSocketBridge implements DurableObject {
       this.history.set(id, list);
     }
     return true;
+  }
+
+  /**
+   * The device map is seeded only while it is empty, so a device created later (for example
+   * one just commissioned) would have positions but no live row. Reload it, throttled.
+   */
+  private refreshForUnknownDevice() {
+    const now = Date.now();
+    if (now - this.unknownDeviceRefreshAt < UNKNOWN_DEVICE_REFRESH_MS) return;
+    this.unknownDeviceRefreshAt = now;
+    void this.seedFromHttp({ missingOnly: true })
+      .then(() => this.fanOutLive())
+      .catch(() => {
+        // best-effort; the next unknown position retries after the throttle window
+      });
   }
 
   private scheduleFanOut() {

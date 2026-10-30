@@ -2910,7 +2910,8 @@ export async function confirmTelemetryForImei(imei: string): Promise<{
   if (!needle) return { ok: false, received: false, error: "imei is required" };
 
   // 1) Preferred: ask the telemetry lookup endpoint (Worker environments).
-  const lookup = await telemetryLookupByImeiDetailed(needle);
+  // refreshLive: units reporting through Traccar only show up once the lookup asks Traccar.
+  const lookup = await telemetryLookupByImeiDetailed(needle, { refreshLive: true });
   if (lookup.ok && lookup.body) {
     const events = Array.isArray(lookup.body.events) ? lookup.body.events : [];
     const assets = Array.isArray(lookup.body.assets) ? lookup.body.assets : [];
@@ -2929,7 +2930,8 @@ export async function confirmTelemetryForImei(imei: string): Promise<{
       .reverse();
     const lastSeenAt = assetTimes[0] ?? "";
 
-    const lastAt = lastEventAt || lastSeenAt;
+    const latestAt = tryGetIsoTime(lookup.body.latest?.at);
+    const lastAt = [lastEventAt, lastSeenAt, latestAt].filter(Boolean).sort().reverse()[0] ?? "";
     return { ok: true, received: Boolean(lastAt), lastAt: lastAt || undefined, source: "telemetry-lookup" };
   }
 
@@ -2968,7 +2970,14 @@ export async function confirmTelemetryForImei(imei: string): Promise<{
   return { ok: false, received: false, status, error: lookup.error || `HTTP ${status}` };
 }
 
-export async function pushDeviceSettings(imei: string, settings?: unknown): Promise<{ queued: boolean; id?: string; error?: string }> {
+export async function pushDeviceSettings(imei: string, settings?: unknown): Promise<{
+  queued: boolean;
+  id?: string;
+  error?: string;
+  traccarRegistered?: boolean;
+  traccarDeviceId?: number;
+  traccarError?: string;
+}> {
   try {
     const tenantId = getTenantId();
     const apiKey = getApiKey();
@@ -2991,7 +3000,13 @@ export async function pushDeviceSettings(imei: string, settings?: unknown): Prom
     if (!response.ok) {
       return { queued: false, error: extractErrorMessage(body, text) };
     }
-    return { queued: Boolean(body?.queued), id: body?.id };
+    return {
+      queued: Boolean(body?.queued),
+      id: body?.id,
+      ...(typeof body?.traccarRegistered === "boolean" ? { traccarRegistered: body.traccarRegistered } : {}),
+      ...(body?.traccarDeviceId ? { traccarDeviceId: Number(body.traccarDeviceId) } : {}),
+      ...(body?.traccarError ? { traccarError: String(body.traccarError) } : {})
+    };
   } catch (err: any) {
     return { queued: false, error: String(err?.message ?? err) };
   }
@@ -3155,6 +3170,10 @@ export async function commissionDeviceDetailed(imei: string): Promise<{
 
   const push = await pushDeviceSettings(needle);
   if (!push.queued) return { queued: false, error: push.error ?? "Failed to queue settings" };
+  // An unregistered unit is rejected by the VIVI server, so it can never report: don't call that commissioned.
+  if (push.traccarError) {
+    return { queued: false, error: `Device could not be registered on the VIVI server: ${push.traccarError}` };
+  }
 
   // Best-effort prompt: not all deployments expose /device/kick-avl.
   let kickQueued: boolean | undefined = undefined;

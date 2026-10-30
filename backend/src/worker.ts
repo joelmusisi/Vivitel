@@ -33,6 +33,7 @@ import { mergeRolePermissionRows } from "./shared/buttonPermissions";
 import { filterHierarchyForActorScope, validateAssignmentForRoleScope, validateAssignmentWithinActorAccess, tenantIdsWithinActorAccess, sitesWithinActorAccessForTenant, isActorAdminScope, resolveRoleScopeRules, canManageHierarchyLevel, type HierarchyAction, type HierarchySegment } from "./shared/roleScopeRules";
 import { handleHomeDashboardRequest } from "./shared/homeDashboardService";
 import { planMissingAssetIds } from "./shared/assets";
+import { buildTraccarFixAssetPatch } from "./shared/traccarFix";
 import { refreshCms808AssetPositions } from "./shared/cmsv6/assetRefresh";
 import { CMSV6_ALARM_EVENTS_TABLE_SQL, CMSV6_ALARM_EVENT_UPSERT_SQL, cmsv6AlarmEventParams, pollCmsv6TenantAlarms } from "./shared/cmsv6/alarmIntake";
 import { cmsv6RuleRegistryStore } from "./shared/cmsv6/rules";
@@ -2477,6 +2478,75 @@ async function syncDeviceJobToTraccar(
   } catch (err: any) {
     return { synced: false, traccarError: String(err?.message ?? err) };
   }
+}
+
+/**
+ * Commissioning registers the unit on the VIVI (Traccar) server right away instead of waiting
+ * for the background sync job: Traccar drops connections from unknown IMEIs, so a unit that
+ * accepted its settings but is not registered never reports a position.
+ */
+async function ensureTraccarDeviceForCommission(
+  env: Env,
+  tenantId: string,
+  asset: Record<string, unknown>
+): Promise<{ registered: boolean; skipped?: boolean; traccarDeviceId?: number; error?: string }> {
+  // Standalone CMSV6 cameras never get a Traccar device (same rule as the device sync job).
+  if (
+    !String(env.TRACCAR_BASE_URL ?? "").trim() ||
+    !isTraccarStorageTenant(tenantId) ||
+    isCmsv6StandaloneAssetRecord(asset)
+  ) {
+    return { registered: false, skipped: true };
+  }
+  const synced = await syncDeviceJobToTraccar(env, asset, tenantId);
+  if (!synced.synced) {
+    return { registered: false, error: synced.traccarError || "Unable to register the device on the VIVI server." };
+  }
+  const traccarDeviceId = Math.trunc(Number(synced.traccarDeviceId ?? 0));
+  const assetId = String((asset as any).id ?? "").trim();
+  if (traccarDeviceId > 0 && assetId && Math.trunc(Number((asset as any).traccarDeviceId ?? 0)) !== traccarDeviceId) {
+    try {
+      await upsertAssetMerged(env, tenantId, { id: assetId, imei: String((asset as any).imei ?? ""), traccarDeviceId });
+      await invalidateAssetsListCache(env, tenantId);
+    } catch {
+      // The device is registered; remembering its Traccar id on the asset is best effort.
+    }
+  }
+  return { registered: true, ...(traccarDeviceId > 0 ? { traccarDeviceId } : {}) };
+}
+
+/**
+ * Keep a Traccar fix on the asset row and in telemetry history, so the fleet list shows the
+ * unit's position, time and location. Only writes when the fix is newer than what the asset shows.
+ */
+async function persistTraccarFixOnAsset(
+  env: Env,
+  tenantId: string,
+  asset: Record<string, unknown>,
+  fix: Record<string, unknown>,
+  createdAt: string
+): Promise<boolean> {
+  const patch = buildTraccarFixAssetPatch({ ...asset, id: normalizeId((asset as any).id) }, fix, createdAt);
+  if (!patch) return false;
+  const assetId = String(patch.id);
+  const imei = String(patch.imei);
+  await upsertAssetMerged(env, tenantId, patch);
+  const eventId = `traccar:${assetId}:${createdAt}`;
+  await env.VIVI_D1.prepare(
+    "INSERT OR REPLACE INTO telemetry_events (id, tenant_id, type, asset_id, imei, created_at, data) VALUES (?, ?, ?, ?, ?, ?, ?)"
+  )
+    .bind(
+      eventId,
+      tenantId,
+      "telemetry",
+      assetId,
+      imei,
+      createdAt,
+      JSON.stringify({ id: eventId, type: "telemetry", assetId, createdAt, data: { ...fix, id: assetId } })
+    )
+    .run();
+  await invalidateAssetsListCache(env, tenantId);
+  return true;
 }
 
 async function processDeviceSyncJobs(env: Env, options?: { limit?: number; includeFailed?: boolean }) {
@@ -11881,6 +11951,13 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
               ) || undefined,
               ...(liveMeta as any)
             };
+            if (assets[0]) {
+              try {
+                await persistTraccarFixOnAsset(env, tenantId, assets[0] as Record<string, unknown>, telemetryPayload, createdAt);
+              } catch {
+                // History write is best effort; the lookup still answers from Traccar.
+              }
+            }
           }
           } catch {
             // Live Traccar refresh is best-effort; return D1 snapshot below.
@@ -14153,6 +14230,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           if (!imei) return badRequest("imei is required.");
           const build = await buildDeviceSettingsPayload(env, tenantId, imei);
           if (!build.ok) return badRequest(build.message);
+          const traccar = await ensureTraccarDeviceForCommission(env, tenantId, build.payload.asset as Record<string, unknown>);
           const overridePayload = body.payload;
           const settingsPayload =
             isRecordObject(overridePayload)
@@ -14167,7 +14245,15 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           )
             .bind(id, tenantId, imei, assetId, "queued", JSON.stringify(settingsPayload), now, now)
             .run();
-          return json({ queued: true, id, tenantId, imei });
+          return json({
+            queued: true,
+            id,
+            tenantId,
+            imei,
+            traccarRegistered: traccar.registered,
+            ...(traccar.traccarDeviceId ? { traccarDeviceId: traccar.traccarDeviceId } : {}),
+            ...(traccar.error ? { traccarError: traccar.error } : {})
+          });
         } catch {
           return badRequest("Invalid JSON body.");
         }
