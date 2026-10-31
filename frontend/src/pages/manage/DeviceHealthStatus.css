@@ -320,3 +320,73 @@
   font-weight: 500;
   font-size: 12px;
 }
+
+/* Regional server this page reads (US, ZA, UK, …). */
+.dhs-server-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: #f0fdf4;
+  color: #14532d;
+  font-weight: 800;
+  font-size: 0.85rem;
+  white-space: nowrap;
+}
+
+.dhs-server-chip-label {
+  color: #64748b;
+  font-weight: 600;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.dhs-server-chip-host {
+  color: #64748b;
+  font-weight: 500;
+  font-size: 0.78rem;
+}
+
+/* Per-site section header inside the device table. */
+.dhs-list-table tr.dhs-site-row td {
+  position: sticky;
+  left: 0;
+  background: #f1f5f9;
+  border-top: 2px solid rgba(15, 23, 42, 0.12);
+  padding: 8px 12px;
+}
+
+.dhs-site-row td > * {
+  margin-right: 10px;
+  vertical-align: middle;
+}
+
+.dhs-site-name {
+  font-weight: 800;
+  font-size: 0.9rem;
+  color: #0f172a;
+}
+
+.dhs-site-count {
+  color: #64748b;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+[data-theme="dark"] .dhs-list-table tr.dhs-site-row td {
+  background: #1e293b;
+  border-top-color: #334155;
+}
+
+[data-theme="dark"] .dhs-site-name {
+  color: #e2e8f0;
+}
+
+[data-theme="dark"] .dhs-server-chip {
+  background: #052e16;
+  border-color: #14532d;
+  color: #bbf7d0;
+}

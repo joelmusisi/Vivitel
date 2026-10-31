@@ -6,11 +6,13 @@ import {
   getAssetsFromApi,
   getTenantId,
   getTraccarDevices,
+  getTraccarGroups,
   getTraccarDevicesDetailed,
   getTraccarEvents,
   type TraccarDevice
 } from "./api";
-import { normalizeImei, type RawEvent, type RawPosition } from "./deviceHealthStatus";
+import { NO_SITE_LABEL, normalizeImei, type RawEvent, type RawPosition } from "./deviceHealthStatus";
+import { resolveAssetSiteName } from "./selectionScope";
 
 /**
  * Data for Device Health Status (Admin / Own Support only). The IMEI list does not depend on
@@ -33,21 +35,25 @@ const asArray = <T>(body: unknown, ...keys: string[]): T[] => {
   return [];
 };
 
-/** Unique IMEIs on all of the tenant's assets, every site (registration / asset ids are not returned). */
-export async function loadAssetImeis(options?: { force?: boolean }): Promise<string[]> {
+/** Unique IMEIs on all of the tenant's assets, every site, with each one's site (registration / asset ids are not returned). */
+export async function loadAssetImeis(options?: { force?: boolean }): Promise<{ imeis: string[]; siteByImei: Map<string, string> }> {
   const assets = await getAssetsFromApi<Record<string, unknown>>({ force: options?.force }).catch(() => []);
-  const imeis = new Set<string>();
+  const siteByImei = new Map<string, string>();
   for (const asset of Array.isArray(assets) ? assets : []) {
     const imei = normalizeImei(asset.imei);
-    if (imei.length >= MIN_IMEI_DIGITS) imeis.add(imei);
+    if (imei.length < MIN_IMEI_DIGITS) continue;
+    const site = resolveAssetSiteName(asset);
+    if (!siteByImei.has(imei) || (site && !siteByImei.get(imei))) siteByImei.set(imei, site);
   }
-  return [...imeis].sort();
+  return { imeis: [...siteByImei.keys()].sort(), siteByImei };
 }
 
 export type FleetDeviceRow = {
   imei: string;
   /** IMEI is on a VIVI asset (false = registered on the tracking server only). */
   onAsset: boolean;
+  /** Asset site; server-only devices use their tracking-server group name. */
+  site: string;
   device: TraccarDevice | null;
   position: RawPosition | null;
 };
@@ -57,8 +63,19 @@ export type FleetDeviceRow = {
  * position. Asset IMEIs are always returned, even when the tracking server does not know them
  * or cannot be reached (`serverReachable: false`).
  */
-export async function loadFleetDevices(assetImeis: string[]): Promise<{ rows: FleetDeviceRow[]; serverReachable: boolean }> {
-  const detailed = await getTraccarDevicesDetailed().catch(() => ({ devices: [] as TraccarDevice[], unreachable: true }));
+export async function loadFleetDevices(
+  assetImeis: string[],
+  siteByImei: Map<string, string> = new Map()
+): Promise<{ rows: FleetDeviceRow[]; serverReachable: boolean }> {
+  const [detailed, groups] = await Promise.all([
+    getTraccarDevicesDetailed().catch(() => ({ devices: [] as TraccarDevice[], unreachable: true })),
+    getTraccarGroups().catch(() => [])
+  ]);
+  const groupNameById = new Map<number, string>();
+  for (const group of groups) {
+    const name = String(group?.name ?? "").trim();
+    if (group?.id != null && name) groupNameById.set(Number(group.id), name);
+  }
   const byImei = new Map<string, TraccarDevice>();
   for (const device of Array.isArray(detailed.devices) ? detailed.devices : []) {
     const imei = normalizeImei(device.uniqueId);
@@ -79,7 +96,9 @@ export async function loadFleetDevices(assetImeis: string[]): Promise<{ rows: Fl
   const rows = imeis.map((imei) => {
     const device = byImei.get(imei) ?? null;
     const position = device ? positionsById.get(Number(device.positionId)) ?? null : null;
-    return { imei, onAsset: onAsset.has(imei), device, position };
+    const site =
+      siteByImei.get(imei) || (device ? groupNameById.get(Number(device.groupId)) ?? "" : "") || NO_SITE_LABEL;
+    return { imei, onAsset: onAsset.has(imei), site, device, position };
   });
   return { rows, serverReachable: !detailed.unreachable };
 }

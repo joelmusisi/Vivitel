@@ -26,6 +26,30 @@ export const HEALTH_STATE_LABEL: Record<HealthState, string> = {
   unregistered: "Not on server"
 };
 
+/** Site bucket for devices with no asset site and no tracking-server group. */
+export const NO_SITE_LABEL = "No site";
+
+/**
+ * Sites with device counts per health state, alphabetical with "No site" last.
+ * Drives the site filter and the per-site section headers.
+ */
+export function summarizeSites(rows: Array<{ site: string; health: HealthState }>) {
+  const bySite = new Map<string, { site: string; total: number; counts: Record<HealthState, number> }>();
+  for (const row of rows) {
+    const site = row.site || NO_SITE_LABEL;
+    let entry = bySite.get(site);
+    if (!entry) {
+      entry = { site, total: 0, counts: { online: 0, delayed: 0, silent: 0, never: 0, unregistered: 0 } };
+      bySite.set(site, entry);
+    }
+    entry.total += 1;
+    entry.counts[row.health] += 1;
+  }
+  return [...bySite.values()].sort((a, b) =>
+    a.site === NO_SITE_LABEL ? 1 : b.site === NO_SITE_LABEL ? -1 : a.site.localeCompare(b.site, undefined, { sensitivity: "base" })
+  );
+}
+
 /** Digits only; IMEIs and Traccar unique ids are compared this way. */
 export const normalizeImei = (value: unknown) => String(value ?? "").replace(/\D+/g, "");
 

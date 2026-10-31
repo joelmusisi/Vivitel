@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DeviceHealthStatusModal, { TrendBadge, downloadText } from "../../components/DeviceHealthStatusModal";
 import { getSiteTimeZoneSettings, resolveTimeZoneForSite, SITE_TIME_ZONE_SETTINGS_UPDATED_EVENT } from "../../utils/api";
 import { readActiveSiteName } from "../../utils/tenantContext";
+import { readActiveRegionServer } from "../../utils/regionServers";
 import {
   HEALTH_STATE_LABEL,
+  NO_SITE_LABEL,
   SILENT_THRESHOLDS,
   POWER_KEYS,
   SATELLITE_KEYS,
@@ -18,6 +20,7 @@ import {
   imeiMatchesTokens,
   parseImeiList,
   parseMs,
+  summarizeSites,
   summarizeWindow,
   toCsv,
   type HealthState,
@@ -39,6 +42,7 @@ import "./DeviceHealthStatus.css";
 import "../../index.css";
 
 const LIST_REFRESH_MS = 60_000;
+const ALL_SITES = "__all__";
 const PAGE_SIZES = [25, 50, 100];
 const STATS_CONCURRENCY = 3;
 
@@ -132,6 +136,10 @@ export default function DeviceHealthStatus() {
   const [stats, setStats] = useState<Record<string, StatsEntry>>({});
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [modalImei, setModalImei] = useState<string | null>(null);
+  const [siteFilter, setSiteFilter] = useState(ALL_SITES);
+  const [groupBySite, setGroupBySite] = useState(true);
+  // Each regional site (US, ZA, UK, …) only reads its own server's devices.
+  const server = useMemo(() => readActiveRegionServer(), []);
   const statsRangeKey = useRef("");
   const loadInFlight = useRef(false);
 
@@ -139,10 +147,14 @@ export default function DeviceHealthStatus() {
     if (loadInFlight.current) return;
     loadInFlight.current = true;
     try {
-      const assetImeis = await loadAssetImeis({ force: options?.force });
+      const { imeis: assetImeis, siteByImei } = await loadAssetImeis({ force: options?.force });
       // Show asset IMEIs straight away; server-only devices and status fill in when the tracking server answers.
-      setFleet((current) => (current.length ? current : assetImeis.map((imei) => ({ imei, onAsset: true, device: null, position: null }))));
-      const result = await loadFleetDevices(assetImeis);
+      setFleet((current) =>
+        current.length
+          ? current
+          : assetImeis.map((imei) => ({ imei, onAsset: true, site: siteByImei.get(imei) || NO_SITE_LABEL, device: null, position: null }))
+      );
+      const result = await loadFleetDevices(assetImeis, siteByImei);
       setImeis(result.rows.map((row) => row.imei));
       setFleet(result.rows);
       setServerReachable(result.serverReachable);
@@ -218,21 +230,31 @@ export default function DeviceHealthStatus() {
     [fleet, silentAfterMs, now, serverReachable]
   );
 
+  const sites = useMemo(() => summarizeSites(rows), [rows]);
+  const siteRows = useMemo(
+    () => (siteFilter === ALL_SITES ? rows : rows.filter((row) => row.site === siteFilter)),
+    [rows, siteFilter]
+  );
+  // A site that disappears (tenant change, asset moved) falls back to all sites.
+  useEffect(() => {
+    if (siteFilter !== ALL_SITES && status === "ready" && !sites.some((entry) => entry.site === siteFilter)) setSiteFilter(ALL_SITES);
+  }, [sites, siteFilter, status]);
+
   const counts = useMemo(() => {
-    const out: Record<StatusFilter, number> = { all: rows.length, online: 0, delayed: 0, silent: 0, never: 0, unregistered: 0 };
-    for (const row of rows) out[row.health] += 1;
+    const out: Record<StatusFilter, number> = { all: siteRows.length, online: 0, delayed: 0, silent: 0, never: 0, unregistered: 0 };
+    for (const row of siteRows) out[row.health] += 1;
     return out;
-  }, [rows]);
+  }, [siteRows]);
 
   const filtered = useMemo(() => {
     const quick = quickSearch.replace(/\D+/g, "");
-    return rows.filter(
+    return siteRows.filter(
       (row) =>
         (statusFilter === "all" || row.health === statusFilter) &&
         imeiMatchesTokens(row.imei, bulkTokens) &&
         (!quick || row.imei.includes(quick))
     );
-  }, [rows, statusFilter, bulkTokens, quickSearch]);
+  }, [siteRows, statusFilter, bulkTokens, quickSearch]);
 
   const sortValue = useCallback(
     (row: ListRow, key: SortKey): unknown => {
@@ -263,16 +285,25 @@ export default function DeviceHealthStatus() {
     [stats]
   );
 
+  // Grouped: site order first (as in the site list), then the chosen column within each site.
+  const siteOrder = useMemo(() => new Map(sites.map((entry, index) => [entry.site, index])), [sites]);
   const sorted = useMemo(
-    () => [...filtered].sort((a, b) => sort.dir * compareCells(sortValue(a, sort.key), sortValue(b, sort.key)) || a.imei.localeCompare(b.imei)),
-    [filtered, sort, sortValue]
+    () =>
+      [...filtered].sort(
+        (a, b) =>
+          (groupBySite ? (siteOrder.get(a.site) ?? 0) - (siteOrder.get(b.site) ?? 0) : 0) ||
+          sort.dir * compareCells(sortValue(a, sort.key), sortValue(b, sort.key)) ||
+          a.imei.localeCompare(b.imei)
+      ),
+    [filtered, sort, sortValue, groupBySite, siteOrder]
   );
+  const filteredBySite = useMemo(() => summarizeSites(filtered), [filtered]);
 
   const pageCount = Math.max(1, Math.ceil(sorted.length / pageSize));
   const safePage = Math.min(page, pageCount - 1);
   const visible = sorted.slice(safePage * pageSize, safePage * pageSize + pageSize);
 
-  useEffect(() => setPage(0), [statusFilter, bulkTokens, quickSearch, pageSize]);
+  useEffect(() => setPage(0), [statusFilter, bulkTokens, quickSearch, pageSize, siteFilter, groupBySite]);
 
   // Range statistics for the visible rows only (each is one positions read + one events read).
   const visibleKey = visible.map((row) => row.imei).join(",");
@@ -361,6 +392,8 @@ export default function DeviceHealthStatus() {
       const entry = stats[row.imei];
       const ready = entry?.state === "ready" ? entry.stats : null;
       return {
+        server: server.id.toUpperCase(),
+        site: row.site,
         imei: row.imei,
         onAsset: row.onAsset ? "yes" : "server only",
         health: HEALTH_STATE_LABEL[row.health],
@@ -421,18 +454,18 @@ export default function DeviceHealthStatus() {
         .filter(Boolean)
         .join(" · ");
     };
-    const latestActive = rows
+    const latestActive = siteRows
       .filter((row) => row.health === "online")
       .sort((a, b) => (b.lastCommunicationMs ?? 0) - (a.lastCommunicationMs ?? 0))
       .slice(0, 12);
-    const silent = rows
+    const silent = siteRows
       .filter((row) => row.health === "silent")
       .sort((a, b) => (a.lastCommunicationMs ?? 0) - (b.lastCommunicationMs ?? 0))
       .slice(0, 8);
     for (const row of latestActive) items.push({ text: `▲ ${describe(row)}`, imei: row.imei, tone: "up" });
     for (const row of silent) items.push({ text: `▼ ${describe(row)}`, imei: row.imei, tone: "down" });
     return items;
-  }, [rows, counts, now]);
+  }, [siteRows, counts, now]);
 
   const filterChips: Array<{ key: StatusFilter; label: string }> = [
     { key: "all", label: "All" },
@@ -450,6 +483,11 @@ export default function DeviceHealthStatus() {
           <div className="admin-title">Device Health Status</div>
           <div className="admin-path">Control / Config admin / Device Health Status</div>
         </div>
+        <span className="dhs-server-chip" title={`Devices on ${server.host}. Each regional server lists only its own devices.`}>
+          <span className="dhs-server-chip-label">Server</span>
+          {server.id.toUpperCase()}
+          <span className="dhs-server-chip-host">{server.host}</span>
+        </span>
         <div className="admin-actions">
           <label className="dhs-live-toggle" title="Reload the device list every minute">
             <input type="checkbox" checked={autoRefresh} onChange={(event) => setAutoRefresh(event.target.checked)} /> Auto-refresh
@@ -488,6 +526,20 @@ export default function DeviceHealthStatus() {
                 </button>
               ))}
             </div>
+          </div>
+          <div className="dhs-filter-group">
+            <span className="dhs-filter-label">Site</span>
+            <select className="admin-select" value={siteFilter} onChange={(event) => setSiteFilter(event.target.value)}>
+              <option value={ALL_SITES}>All sites ({rows.length.toLocaleString()})</option>
+              {sites.map((entry) => (
+                <option key={entry.site} value={entry.site}>
+                  {entry.site} ({entry.total.toLocaleString()})
+                </option>
+              ))}
+            </select>
+            <label className="dhs-live-toggle" title="Show devices in a section per site">
+              <input type="checkbox" checked={groupBySite} onChange={(event) => setGroupBySite(event.target.checked)} /> Group by site
+            </label>
           </div>
           <div className="dhs-filter-group">
             <span className="dhs-filter-label">Status</span>
@@ -569,7 +621,9 @@ export default function DeviceHealthStatus() {
                   </td>
                 </tr>
               ) : (
-                visible.map((row) => {
+                visible.map((row, index) => {
+                  const startsSite = groupBySite && (index === 0 || visible[index - 1].site !== row.site);
+                  const siteSummary = startsSite ? filteredBySite.find((item) => item.site === row.site) : undefined;
                   const entry = stats[row.imei];
                   const ready = entry?.state === "ready" ? entry.stats : null;
                   const pendingCell = !row.device ? "—" : entry?.state === "error" ? "error" : ready ? null : "…";
@@ -579,7 +633,25 @@ export default function DeviceHealthStatus() {
                   const battery = attrNum(row.position, BATTERY_KEYS);
                   const connection = String(row.device?.status ?? "");
                   return (
-                    <tr key={row.imei}>
+                    <Fragment key={row.imei}>
+                    {siteSummary && (
+                      <tr className="dhs-site-row">
+                        <td colSpan={19}>
+                          <span className="dhs-site-name">{siteSummary.site}</span>
+                          <span className="dhs-site-count">
+                            {siteSummary.total.toLocaleString()} device{siteSummary.total === 1 ? "" : "s"}
+                          </span>
+                          {(["online", "delayed", "silent", "never", "unregistered"] as HealthState[])
+                            .filter((state) => siteSummary.counts[state] > 0)
+                            .map((state) => (
+                              <span key={state} className={`dhs-state dhs-state-${state}`}>
+                                {HEALTH_STATE_LABEL[state]} {siteSummary.counts[state].toLocaleString()}
+                              </span>
+                            ))}
+                        </td>
+                      </tr>
+                    )}
+                    <tr>
                       <td className="dhs-imei">
                         {row.imei}
                         {!row.onAsset && <div className="dhs-sub" title="Registered on the tracking server but not on any VIVI asset">server only</div>}
@@ -647,6 +719,7 @@ export default function DeviceHealthStatus() {
                         </button>
                       </td>
                     </tr>
+                    </Fragment>
                   );
                 })
               )}

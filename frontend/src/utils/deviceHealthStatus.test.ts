@@ -11,6 +11,8 @@ import {
   flattenRecord,
   imeiMatchesTokens,
   parseImeiList,
+  NO_SITE_LABEL,
+  summarizeSites,
   summarizeWindow,
   toCsv,
   trendOf
@@ -177,5 +179,19 @@ describe("server IP readback replies", () => {
       [{ eventTime: "2026-10-29T11:00:00Z", type: "commandResult", attributes: { result: "SERVER,0,204.168.172.4,5023,0#" } }]
     );
     expect(config).toMatchObject({ host: "204.168.172.4", port: 5023 });
+  });
+});
+
+describe("summarizeSites", () => {
+  it("counts health per site, alphabetical with No site last", () => {
+    const sites = summarizeSites([
+      { site: "Kampala", health: "online" },
+      { site: "", health: "never" },
+      { site: "arusha", health: "silent" },
+      { site: "Kampala", health: "silent" }
+    ]);
+    expect(sites.map((entry) => entry.site)).toEqual(["arusha", "Kampala", NO_SITE_LABEL]);
+    expect(sites[1]).toMatchObject({ total: 2, counts: { online: 1, silent: 1, never: 0 } });
+    expect(sites[2].counts.never).toBe(1);
   });
 });
