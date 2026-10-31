@@ -3,4 +3,6 @@
     <color name="notification_accent">#38BDF8</color>
     <!-- Window background behind the JS UI, so launch never flashes white. -->
     <color name="vivi_bg">#0B1220</color>
+    <!-- Adaptive launcher icon background (same dark as frontend/public/favicon.svg). -->
+    <color name="ic_launcher_background">#111111</color>
 </resources>

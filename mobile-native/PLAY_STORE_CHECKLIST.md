@@ -1,0 +1,122 @@
+# VIVI Mobile — Google Play release checklist
+
+App: **VIVI Mobile**, package `com.vivitel.telematics` (permanent once published), source `mobile-native/`.
+Steps marked **(you)** happen in your Google accounts; nothing here uploads or signs in for you.
+
+## 0. Before the first upload
+
+- [ ] **Privacy policy page (blocker).** Play needs a public URL. There is no privacy policy page yet
+      (the marketing footer's "Terms & privacy" points at `/company/about`). Publish one, for example
+      `https://us.vivitelematics.ca/privacy`. Don't use `https://vivitelematics.com` until its SSL
+      certificate is renewed. The policy must cover what is listed in the Data safety section below,
+      plus the contact `care@vivitelematics.com`.
+- [ ] **Live map on a real phone.** `react-native-maps` on Android runs on the Google Maps SDK, and
+      there is no `com.google.android.geo.API_KEY` in `AndroidManifest.xml`. If the Live map tab
+      crashes or stays blank, add a Maps SDK for Android key (restricted to `com.vivitel.telematics`
+      and the upload and Play signing SHA-1s) before release.
+- [ ] **Firebase (for push).** Create the Firebase project and Android app `com.vivitel.telematics`,
+      put `google-services.json` in `mobile-native/android/app/` and rebuild (see README → Push).
+      Without it the app works but receives no fleet alerts.
+
+## 1. Upload key and build (you, on a machine with Android Studio)
+
+This machine has JDK 17 but no Android SDK, so the `.aab` hasn't been built yet.
+
+1. Install Android Studio. In SDK Manager, add Android SDK Platform 37, Build-Tools 37.0.0 and
+   NDK 27.1.12297006. Then set `ANDROID_HOME` (usually `%LOCALAPPDATA%\Android\Sdk`).
+2. `cd mobile-native && npm install`
+3. Create the upload key once (it's git-ignored and must never be committed):
+   ```bash
+   keytool -genkeypair -v -keystore android/app/vivi-upload.keystore -alias vivi-upload -keyalg RSA -keysize 2048 -validity 10000
+   ```
+4. Create `mobile-native/android/keystore.properties` (also git-ignored):
+   ```
+   storeFile=app/vivi-upload.keystore
+   storePassword=...
+   keyAlias=vivi-upload
+   keyPassword=...
+   ```
+   You can use the `VIVI_UPLOAD_*` environment variables instead (see README).
+5. **Back up the keystore file and both passwords** in a password manager and a second offline copy.
+   With Play App Signing a lost upload key can be reset, but only through Google support, and that takes days.
+6. Build:
+   ```bash
+   cd android && ./gradlew bundleRelease
+   ```
+   The output is `android/app/build/outputs/bundle/release/app-release.aab`. For each later upload,
+   raise the version: `./gradlew bundleRelease -PviviVersionCode=2 -PviviVersionName=1.0.1`.
+7. Install a release build on a phone before uploading it. Release builds use R8 minification and
+   resource shrinking, so check sign-in, Live map, Assets and push. One way: `npx react-native run-android --mode release`.
+
+Build settings already in place: versionCode 1 and versionName 1.0.0, targetSdk 36 and compileSdk 37
+(Google Play requires target API 35+ now and 36 for new apps from Aug 2026), minSdk 24, Hermes, R8
+plus `shrinkResources`, an adaptive icon, and release signing from `keystore.properties` or the env vars.
+
+## 2. Play Console (you)
+
+- [ ] **Create the developer account** at play.google.com/console ($25 one-time fee, identity verification).
+      For a business, pick an **Organization** account (needs a D-U-N-S number). Personal accounts
+      created after Nov 2023 must run a closed test first (see section 4).
+- [ ] **Create app**: name *VIVI Mobile*, default language, App, Free. Accept the declarations.
+- [ ] **Play App Signing**: keep the default (Google manages the app signing key) and upload the first `.aab`.
+      Then copy the **SHA-256 of the app signing key** and of the upload key from *Test and release → App integrity*
+      into `frontend/public/.well-known/assetlinks.json`, and deploy the frontend so the
+      `https://us.vivitelematics.ca` app links verify. If you use a Maps API key, add those SHA-1s to it too.
+
+### Store listing (Grow users → Store presence → Main store listing)
+- [ ] App name: `VIVI Mobile` (30 chars max)
+- [ ] Short description (80 chars max), e.g. *Live fleet tracking, asset status and alerts for VIVI Telematics customers.*
+- [ ] Full description (4000 chars max). Say clearly that it needs an existing VIVI Telematics account.
+- [ ] App icon 512×512 PNG: `mobile-native/store/play-icon-512.png`
+- [ ] Feature graphic 1024×500: `mobile-native/store/feature-graphic-1024x500.png`
+- [ ] Phone screenshots: at least 2 (up to 8), 16:9 or 9:16, 320–3840 px per side. Take them from the release
+      build on a phone (Overview, Live map, Assets, Profile), using a demo account with no real customer data.
+- [ ] Category: *Business* (or *Maps & Navigation*). Contact email `care@vivitelematics.com`.
+      Website `https://us.vivitelematics.ca`.
+
+### App content (Policy → App content)
+- [ ] **Privacy policy URL**: the page from step 0.
+- [ ] **App access**: the app is login-only, so choose "All or some functionality is restricted" and give
+      Google a **demo login** with sample fleet data, plus instructions. Without it the review gets rejected.
+- [ ] **Ads**: No ads.
+- [ ] **Content rating**: fill in the IARC questionnaire (category Utility/Productivity, no objectionable content).
+      It will most likely come out as Everyone / PEGI 3.
+- [ ] **Target audience**: 18+ only. Not designed for children.
+- [ ] **News app**: No.
+- [ ] **Government app / Financial features / Health**: No.
+- [ ] **Data safety**: see below.
+- [ ] **Account deletion**: users can't create accounts in the app (an administrator creates them), so the
+      in-app deletion requirement shouldn't apply. The form still asks for a deletion URL or process if accounts exist,
+      so point it at a page or at the email `care@vivitelematics.com` ("Data management").
+- [ ] **Background location / location permission declaration**: **not needed**. The app doesn't request any
+      phone location permission. The vehicle positions it shows come from the fleet trackers, not from the phone.
+      If you later add `ACCESS_*_LOCATION`, this declaration (with a video) becomes required.
+
+### Data safety form (what the app actually does today)
+Data is encrypted in transit (HTTPS to `api.vivitelematics.ca`). It isn't sold or shared with third parties for
+advertising. Firebase Cloud Messaging is a service provider, which Play doesn't count as "sharing".
+
+| Data type (Play category) | Collected? | Why | Notes |
+|---|---|---|---|
+| Personal info → Name, Email address, User IDs | Yes | Account management, App functionality | Login and profile from the VIVI account |
+| Location → Approximate / Precise | Yes, if you treat fleet vehicle GPS as the user's location (drivers using the app) | App functionality | Comes from the vehicle trackers, not from the phone. Answering "Yes" is the safe choice |
+| Device or other IDs | Yes | App functionality (push) | FCM registration token sent to `/api/mobile/push-tokens` |
+| App activity / App info and performance | No | | Unless you add analytics or crash reporting later |
+| Messages, photos, contacts, financial, health | No | | |
+
+- Is collection required? Yes for account data; the push token is optional (the user can refuse notifications).
+- Can users request deletion? Yes, through `care@vivitelematics.com`.
+
+## 3. Internal testing (you)
+- [ ] *Test and release → Testing → Internal testing → Create release*, upload `app-release.aab`, add release notes.
+- [ ] Add testers (an email list), share the opt-in link, install from Play and check sign-in, map, push and deep links.
+
+## 4. Closed testing → production (you)
+- [ ] **Personal developer accounts created after 13 Nov 2023** need a **closed test with at least 12 testers
+      who stay opted in for 14 continuous days** before production access can be requested. Organization accounts are exempt.
+- [ ] Create a closed testing track, upload or promote the same build, and invite the testers (Google Group or email list).
+- [ ] After 14 days: *Dashboard → Apply for production* and answer the questionnaire about the test.
+- [ ] Promote to Production with a staged rollout (e.g. 20%) and watch Android vitals.
+
+## 5. Each later release
+Increase `-PviviVersionCode`, build with `bundleRelease`, upload to internal testing, then promote.

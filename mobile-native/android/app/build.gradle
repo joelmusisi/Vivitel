@@ -10,11 +10,22 @@ if (file("google-services.json").exists()) {
 
 // Play upload key. Create android/keystore.properties (git-ignored) with:
 //   storeFile=app/vivi-upload.keystore  storePassword=...  keyAlias=vivi-upload  keyPassword=...
+// or set VIVI_UPLOAD_STORE_FILE / VIVI_UPLOAD_STORE_PASSWORD / VIVI_UPLOAD_KEY_ALIAS /
+// VIVI_UPLOAD_KEY_PASSWORD (environment variables win over the file, e.g. on CI).
 def keystorePropertiesFile = rootProject.file("keystore.properties")
 def keystoreProperties = new Properties()
 if (keystorePropertiesFile.exists()) {
     keystorePropertiesFile.withInputStream { keystoreProperties.load(it) }
 }
+[storeFile: "VIVI_UPLOAD_STORE_FILE", storePassword: "VIVI_UPLOAD_STORE_PASSWORD",
+ keyAlias: "VIVI_UPLOAD_KEY_ALIAS", keyPassword: "VIVI_UPLOAD_KEY_PASSWORD"].each { key, envName ->
+    if (System.getenv(envName)) keystoreProperties[key] = System.getenv(envName)
+}
+
+// Play release version. versionCode must go up by one for every upload to Play Console;
+// override per build with -PviviVersionCode=2 -PviviVersionName=1.0.1.
+def viviVersionCode = (findProperty("viviVersionCode") ?: "1").toInteger()
+def viviVersionName = findProperty("viviVersionName") ?: "1.0.0"
 
 /**
  * This is the configuration block to customize your React Native Android app.
@@ -71,7 +82,7 @@ react {
 /**
  * Set this to true to Run Proguard on Release builds to minify the Java bytecode.
  */
-def enableProguardInReleaseBuilds = false
+def enableProguardInReleaseBuilds = true
 
 /**
  * The preferred build flavor of JavaScriptCore (JSC)
@@ -128,6 +139,7 @@ android {
             // see https://reactnative.dev/docs/signed-apk-android.
             signingConfig signingConfigs.debug
             minifyEnabled enableProguardInReleaseBuilds
+            shrinkResources enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
         }
         direct {
