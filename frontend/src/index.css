@@ -33482,3 +33482,27 @@ table td,
   margin-top: 2px;
   color: #334155;
 }
+
+/* Release label pinned to the bottom of every signed-in page. */
+.app-version {
+  position: fixed;
+  right: 10px;
+  bottom: 6px;
+  z-index: 900;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  color: #64748b;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+  user-select: none;
+}
+
+@media print {
+  .app-version {
+    display: none;
+  }
+}
