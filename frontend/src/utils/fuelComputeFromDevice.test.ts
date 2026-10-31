@@ -106,7 +106,7 @@ describe("buildMergedFuelComputeConfig", () => {
       inputMvMax: "3000"
     });
     const expr = buildFuelLevelJexlExpression(merged!);
-    expect(expr).toBe("((400 * io6) / 3000)");
+    expect(expr).toBe("((400 * (io6 ?? adc2 * 1000)) / 3000)");
   });
 
   it("uses Min mV as Max voltage when Max mV is blank/0", () => {
@@ -123,7 +123,7 @@ describe("buildMergedFuelComputeConfig", () => {
         }
       ]
     });
-    expect(buildFuelLevelJexlExpression(merged!)).toBe("((400 * io6) / 35000)");
+    expect(buildFuelLevelJexlExpression(merged!)).toBe("((400 * (io6 ?? adc2 * 1000)) / 35000)");
   });
 
   it("prefers Max mV over Min mV for the denominator", () => {
@@ -139,7 +139,7 @@ describe("buildMergedFuelComputeConfig", () => {
         }
       ]
     });
-    expect(buildFuelLevelJexlExpression(merged!)).toBe("((410 * io6) / 28000)");
+    expect(buildFuelLevelJexlExpression(merged!)).toBe("((410 * (io6 ?? adc2 * 1000)) / 28000)");
   });
 
   it("returns null without device analogue input", () => {

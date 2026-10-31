@@ -41,6 +41,7 @@ import {
 } from "./driverStore";
 import { readStoredSelectionScope } from "./selectionScope";
 import { canAccessPage, roleNamesFromPrincipal } from "./pageAccess";
+import { canAccessAction } from "./actionAccess";
 import { filterHierarchyForRegion, isLegacyFlatTenantId, isSharedDemoDatabaseTenant } from "./regionHierarchy";
 import { DEFAULT_REGION, isGpsIotServer, isLoopbackHost, isRegionId, isRegionalAppHost, readActiveRegion, rememberActiveRegion } from "./regionServers";
 import {
@@ -366,6 +367,21 @@ export const canForPath = (pagePath: string, action: "view" | "edit" | "delete")
     loaded,
     rows: Array.from(map.values()),
     roleNames: roleNamesFromPrincipal(principal)
+  });
+};
+
+/** Whether the signed-in account may use one button on a page (see utils/actionAccess.ts). */
+export const canForAction = (pagePath: string, actionKey: string) => {
+  const principal = readCachedPrincipal()?.principal as any;
+  const { loaded, mode, map } = readRbacPermissions();
+  return canAccessAction({
+    pagePath,
+    actionKey,
+    principalKind: String(principal?.kind ?? "").trim(),
+    impersonating: Boolean(principal?.impersonatedBy),
+    mode,
+    loaded,
+    rows: Array.from(map.values())
   });
 };
 
@@ -1464,7 +1480,7 @@ async function acquireTraccarProxySlot(waitMs = TRACCAR_PROXY_SLOT_WAIT_MS) {
       settled = true;
       const index = traccarProxyWaiters.indexOf(waiter);
       if (index >= 0) traccarProxyWaiters.splice(index, 1);
-      reject(new Error("Traccar proxy is busy. Try again in a moment."));
+      reject(new Error("VIVI is busy. Try again in a moment."));
     }, waitMs);
     traccarProxyWaiters.push(waiter);
   });
@@ -3410,6 +3426,9 @@ export type HierarchyDatabase = {
   id: string;
   name: string;
   sites: HierarchySite[];
+  createdAt?: string;
+  /** Email of the account that created the database. */
+  createdBy?: string;
 };
 
 export type HierarchyOrg = {
@@ -7433,7 +7452,7 @@ export async function createTraccarNotification(
   payload: TraccarNotificationWritePayload
 ): Promise<{ ok: boolean; status?: number; body?: TraccarNotification; error?: string }> {
   if (isGpsIotServer()) {
-    return { ok: false, status: 400, error: "Traccar notifications are not used on GPS IoT (UK)." };
+    return { ok: false, status: 400, error: "VIVI device notifications are not used on GPS IoT (UK)." };
   }
   const type = String(payload?.type ?? "").trim();
   if (!type) return { ok: false, status: 400, error: "type is required" };
@@ -7466,7 +7485,7 @@ export async function updateTraccarNotification(
   payload: TraccarNotificationWritePayload
 ): Promise<{ ok: boolean; status?: number; body?: TraccarNotification; error?: string }> {
   if (isGpsIotServer()) {
-    return { ok: false, status: 400, error: "Traccar notifications are not used on GPS IoT (UK)." };
+    return { ok: false, status: 400, error: "VIVI device notifications are not used on GPS IoT (UK)." };
   }
   const targetId = String(id ?? "").trim();
   const type = String(payload?.type ?? "").trim();
@@ -7500,7 +7519,7 @@ export async function deleteTraccarNotification(
   id: number | string
 ): Promise<{ ok: boolean; status?: number; error?: string }> {
   if (isGpsIotServer()) {
-    return { ok: false, status: 400, error: "Traccar notifications are not used on GPS IoT (UK)." };
+    return { ok: false, status: 400, error: "VIVI device notifications are not used on GPS IoT (UK)." };
   }
   const targetId = String(id ?? "").trim();
   if (!targetId) return { ok: false, status: 400, error: "id is required" };
@@ -7674,7 +7693,7 @@ async function traccarProxyRequest<T = unknown>(
     }
   }
 
-  return { ok: false, status: 0, body: null, error: "Traccar proxy request failed after retries." };
+  return { ok: false, status: 0, body: null, error: "VIVI request failed after retries." };
   };
 
   const executeTracked = async () => {
@@ -7825,7 +7844,7 @@ export async function createTraccarPermission(payload: Record<string, number>): 
       ok: false,
       status: Number((result.body as any)?.upstreamStatus ?? result.status) || result.status,
       softFailed: true,
-      error: details || result.error || "Traccar permission soft-failed"
+      error: details || result.error || "VIVI link soft-failed"
     };
   }
   return { ok: result.ok, status: result.status, error: result.error };

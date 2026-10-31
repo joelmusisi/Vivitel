@@ -152,6 +152,35 @@ export function configurationStatusCellLabel(
   return `${status} (${count})`;
 }
 
+/**
+ * When the group's configuration was last accepted by this asset's device (ISO), or "".
+ * Matches the compile outcome by IMEI, registration or asset id (same keys the compile flow writes).
+ */
+export function assetConfigUploadAt(
+  acceptance: ConfigGroupCompileAcceptance | undefined,
+  asset: { imei?: unknown; registration?: unknown; assetId?: unknown; id?: unknown }
+): string {
+  const rows = acceptance?.assets ?? [];
+  if (!rows.length) return "";
+  const imei = String(asset.imei ?? "").trim();
+  const registration = String(asset.registration ?? "").trim().toLowerCase();
+  const ids = [asset.assetId, asset.id].map((v) => String(v ?? "").trim()).filter(Boolean);
+  const keys = new Set<string>([
+    ...(imei ? [`imei:${imei}`] : []),
+    ...(registration ? [`reg:${registration}`] : []),
+    ...ids.map((id) => `id:${id}`)
+  ]);
+  const row = rows.find((candidate) => {
+    const key = String(candidate.assetKey ?? "").trim();
+    const normalizedKey = key.startsWith("reg:") ? key.toLowerCase() : key;
+    if (keys.has(normalizedKey)) return true;
+    return Boolean(imei) && String(candidate.imei ?? "").trim() === imei;
+  });
+  if (!row?.accepted) return "";
+  const at = String(row.compiledAt ?? acceptance?.compiledAt ?? "").trim();
+  return Number.isFinite(Date.parse(at)) ? at : "";
+}
+
 const normalizeBindingRef = (value: unknown) => String(value ?? "").trim().toLowerCase();
 
 export function buildConfigGroupSourceSnapshot(

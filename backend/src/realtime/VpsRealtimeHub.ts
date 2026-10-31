@@ -3,6 +3,7 @@ import type { Server as HttpsServer } from "https";
 import type { Express } from "express";
 import { WebSocketServer, WebSocket } from "ws";
 import { buildTraccarLivePayload, type TraccarLivePayload } from "./traccarLivePayload";
+import { alertInSite, buildRealtimeScope, inScope, type RealtimeScope } from "./realtimeScope";
 
 type RealtimeChannel = "live" | "streams" | "support";
 type RealtimeSocket = WebSocket & { tenantId?: string; userId?: string; channels?: RealtimeChannel[]; site?: string; since?: string; watchId?: string };
@@ -16,6 +17,47 @@ interface VpsRealtimeHubDeps {
 
 const INTERVAL_MS = 5_000;
 const ALLOWED_CHANNELS = new Set<RealtimeChannel>(["live", "streams", "support"]);
+const SCOPE_CACHE_MS = 60_000;
+
+// Traccar is shared by every tenant: each socket only receives its tenant's (and site's) devices.
+let traccarDevicesCache: { at: number; devices: Array<Record<string, any>> } | null = null;
+const scopeCache = new Map<string, { at: number; scope: RealtimeScope }>();
+
+async function scopeFor(deps: VpsRealtimeHubDeps, tenantId: string, site: string): Promise<RealtimeScope> {
+  const key = `${tenantId}|${String(site ?? "").trim().toLowerCase()}`;
+  const hit = scopeCache.get(key);
+  if (hit && Date.now() - hit.at < SCOPE_CACHE_MS) return hit.scope;
+  if (!traccarDevicesCache || Date.now() - traccarDevicesCache.at >= SCOPE_CACHE_MS) {
+    const resp = await deps.traccarFetch("/api/devices?all=true").catch(() => null);
+    traccarDevicesCache = {
+      at: Date.now(),
+      devices: resp?.ok && Array.isArray(resp.body) ? resp.body : traccarDevicesCache?.devices ?? []
+    };
+  }
+  let assets: Array<Record<string, any>> = [];
+  try {
+    assets = deps.db
+      .prepare("SELECT data FROM assets WHERE tenant_id = ?")
+      .all(tenantId)
+      .flatMap((row: any) => {
+        try {
+          return [typeof row.data === "string" ? JSON.parse(row.data) : row.data];
+        } catch {
+          return [];
+        }
+      });
+  } catch {
+    assets = [];
+  }
+  const scope = buildRealtimeScope(assets, traccarDevicesCache.devices, site);
+  if (scopeCache.size > 500) scopeCache.clear();
+  scopeCache.set(key, { at: Date.now(), scope });
+  return scope;
+}
+
+function scopeLivePayload(payload: TraccarLivePayload, scope: RealtimeScope): TraccarLivePayload {
+  return { ...payload, live: payload.live.filter((row: any) => inScope(scope, row?.deviceId, row?.imei)) };
+}
 
 export function attachVpsRealtimeHub(
   server: Server | HttpsServer,
@@ -45,9 +87,12 @@ export function attachVpsRealtimeHub(
     }
     if (type === "live" && req.body && Array.isArray(req.body.live)) {
       latestLivePayload = req.body as TraccarLivePayload;
+      const payload = latestLivePayload;
       for (const client of sockets) {
         if (client.tenantId === tenantId && client.channels?.includes("live")) {
-          sendJson(client, "live.positions", latestLivePayload);
+          void scopeFor(deps, tenantId, client.site ?? "").then((scope) =>
+            sendJson(client, "live.positions", scopeLivePayload(payload, scope))
+          );
         }
       }
     }
@@ -177,16 +222,22 @@ async function sendUpdates(socket: RealtimeSocket, deps: VpsRealtimeHubDeps, for
   const tenantId = String(socket.tenantId ?? "").trim();
   if (!tenantId || !socket.channels?.length || socket.readyState !== WebSocket.OPEN) return;
   let pushed = false;
+  const site = String(socket.site ?? "").trim();
+  const needsScope = socket.channels.includes("live") || socket.channels.includes("streams");
+  const scope = needsScope ? await scopeFor(deps, tenantId, site) : null;
 
-  if (socket.channels.includes("live")) {
+  if (socket.channels.includes("live") && scope) {
     const [devices, positions] = await Promise.all([
       deps.traccarFetch("/api/devices?all=true"),
       deps.traccarFetch("/api/positions")
     ]);
-    const payload = buildTraccarLivePayload(
-      devices.ok && Array.isArray(devices.body) ? devices.body : [],
-      positions.ok && Array.isArray(positions.body) ? positions.body : [],
-      { degraded: !devices.ok || !positions.ok, source: "http" }
+    const payload = scopeLivePayload(
+      buildTraccarLivePayload(
+        devices.ok && Array.isArray(devices.body) ? devices.body : [],
+        positions.ok && Array.isArray(positions.body) ? positions.body : [],
+        { degraded: !devices.ok || !positions.ok, source: "http" }
+      ),
+      scope
     );
     const hash = JSON.stringify(payload.live);
     if (force || hash !== (socket as any).lastLiveHash) {
@@ -198,23 +249,29 @@ async function sendUpdates(socket: RealtimeSocket, deps: VpsRealtimeHubDeps, for
     const telemetry = readTelemetrySince(deps.db, tenantId, socket.since ?? "");
     if (telemetry.events.length) {
       socket.since = telemetry.newestAt;
-      sendJson(socket, "live.telemetry", telemetry.events);
+      // Tenant rows already; with a site selected keep that site's devices only.
+      const events = site
+        ? telemetry.events.filter((event: any) => inScope(scope, event?.deviceId, event?.imei ?? event?.data?.imei))
+        : telemetry.events;
+      if (events.length) sendJson(socket, "live.telemetry", events);
       pushed = true;
     }
   }
 
-  if (socket.channels.includes("streams")) {
+  if (socket.channels.includes("streams") && scope) {
     const to = new Date();
     const from = new Date(to.getTime() - 15_000);
-    const events = await deps.traccarFetch(
-      `/api/reports/events?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}`
-    );
-    const alerts = readUserAlerts(deps.db, tenantId, socket.userId ?? "");
-    sendJson(socket, "streams.events", {
-      events: events.ok && Array.isArray(events.body) ? events.body : [],
-      alerts,
-      tenantId
-    });
+    // Only this tenant/site's devices: never the whole shared Traccar server.
+    const ids = [...scope.deviceIds];
+    let events: any[] = [];
+    if (ids.length) {
+      const query = new URLSearchParams({ from: from.toISOString(), to: to.toISOString() });
+      for (const id of ids) query.append("deviceId", String(id));
+      const resp = await deps.traccarFetch(`/api/reports/events?${query.toString()}`);
+      events = resp.ok && Array.isArray(resp.body) ? resp.body.filter((event: any) => inScope(scope, event?.deviceId)) : [];
+    }
+    const alerts = readUserAlerts(deps.db, tenantId, socket.userId ?? "").filter((alert) => alertInSite(alert, site));
+    sendJson(socket, "streams.events", { events, alerts, tenantId });
     pushed = true;
   }
 

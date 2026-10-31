@@ -17,15 +17,19 @@ describe("VPS realtime WebSocket hub", () => {
     server = undefined;
   });
 
-  it("authenticates Worker-forwarded WebSockets and emits subscribed Traccar live data", async () => {
+  it("authenticates Worker-forwarded WebSockets and emits only the tenant's Traccar live data", async () => {
     const app = express();
     app.use(express.json());
     server = createServer(app);
     attachVpsRealtimeHub(server, app, {
       apiKey: "worker-secret",
       db: {
-        prepare: () => ({
-          all: () => [],
+        // tenant-a owns Truck 7 only; Truck 8 belongs to another tenant on the shared Traccar.
+        prepare: (sql: string) => ({
+          all: (tenantId?: string) =>
+            /FROM assets/.test(sql) && tenantId === "tenant-a"
+              ? [{ data: JSON.stringify({ imei: "imei-7", site: "Depot", registration: "Truck 7" }) }]
+              : [],
           get: () => undefined
         })
       },
@@ -34,8 +38,14 @@ describe("VPS realtime WebSocket hub", () => {
         status: 200,
         body:
           path === "/api/devices?all=true"
-            ? [{ id: 7, uniqueId: "imei-7", name: "Truck 7", status: "online" }]
-            : [{ deviceId: 7, latitude: -1.2, longitude: 36.8, speed: 4 }]
+            ? [
+                { id: 7, uniqueId: "imei-7", name: "Truck 7", status: "online" },
+                { id: 8, uniqueId: "imei-8", name: "Other tenant truck", status: "online" }
+              ]
+            : [
+                { deviceId: 7, latitude: -1.2, longitude: 36.8, speed: 4 },
+                { deviceId: 8, latitude: 0.3, longitude: 32.5, speed: 9 }
+              ]
       })),
       listSupportDeskAgents: () => []
     });
@@ -71,5 +81,7 @@ describe("VPS realtime WebSocket hub", () => {
     expect(live?.payload.live).toMatchObject([
       { deviceId: 7, imei: "imei-7", name: "Truck 7", position: { lat: -1.2, lng: 36.8 } }
     ]);
+    // Another tenant's device on the same Traccar server is never sent.
+    expect(live?.payload.live.some((row: any) => row.deviceId === 8)).toBe(false);
   });
 });

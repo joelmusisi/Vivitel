@@ -27,11 +27,12 @@ import {
   isDatabaseSupportLikeRoleName,
   isOwnSupportLikeRoleName,
   isStandardRoleName,
-  isSupportLikeRoleName,
-  standardRoleAllowsPage
+  isSupportLikeRoleName
 } from "./shared/standardRoles";
+import { mergeRolePermissionRows } from "./shared/buttonPermissions";
 import { filterHierarchyForActorScope, validateAssignmentForRoleScope, validateAssignmentWithinActorAccess, tenantIdsWithinActorAccess, sitesWithinActorAccessForTenant, isActorAdminScope, resolveRoleScopeRules, canManageHierarchyLevel, type HierarchyAction, type HierarchySegment } from "./shared/roleScopeRules";
 import { handleHomeDashboardRequest } from "./shared/homeDashboardService";
+import { planMissingAssetIds } from "./shared/assets";
 import { refreshCms808AssetPositions } from "./shared/cmsv6/assetRefresh";
 import { handleCmsv6Request, resolveLiveStreamFromCmsv6 } from "./shared/cmsv6/handleRequest";
 import { buildTraccarComputedAttributePayload as buildTraccarComputedAttributePayloadShared } from "./shared/traccarNotificationLibrarySync";
@@ -184,6 +185,8 @@ import {
   writeRealtimeStateToVps,
   writeHierarchyToVps
 } from "./shared/vpsOperationalProxy";
+import { parseForwardAllowlist, syncTraccarForwarding } from "./shared/traccarForwarding";
+import { buildRealtimeScope, sitesMatch } from "./realtime/realtimeScope";
 import {
   MITAC_SOFTWARE_R2_KEY,
   MITAC_SOFTWARE_CONTENT_TYPE,
@@ -202,6 +205,7 @@ import {
   TraccarSocketBridge,
   fetchTraccarLiveFromBridge,
   forwardTraccarPayloadToBridge,
+  keepTraccarBridgeAlive,
   readDeviceTelemetryFromBridge
 } from "./realtime/TraccarSocketBridge";
 import { normalizeTraccarForwardPayload } from "./realtime/traccarForward";
@@ -213,6 +217,7 @@ import {
   parseGpsIotForwardedLivePayload
 } from "./shared/gpsiot/forwarding";
 import { gpsIotLiveToTraccarLiveRow, type GpsIotLiveDevice } from "./shared/gpsiot/fleet";
+import { READ_SERVER_IP_ACTION_PATH, buildServerConfigCommand } from "./shared/deviceServerConfig";
 import {
   TraccarPositionAttr
 } from "./shared/traccarPositionKeys";
@@ -220,6 +225,10 @@ import {
 export { ViviRealtimeHub, TraccarSocketBridge };
 
 export interface Env {
+  /** System Monitoring (files.net/monitor-worker): off unless the URL and the matching token are set. */
+  MONITOR_URL?: string;
+  MONITOR_HEARTBEAT_TOKEN?: string;
+  MONITOR_INGEST_TOKEN?: string;
   APP_NAME?: string;
   API_KEY?: string;
   API_KEY_PERMANENT?: string;
@@ -252,6 +261,10 @@ export interface Env {
   TRACCAR_KICK_COMMAND?: string;
   // Shared secret required for incoming Traccar webhooks.
   TRACCAR_WEBHOOK_SECRET?: string;
+  /** Secret placed in each device's forward.url; checked by the VPS /ingest/traccar-position. */
+  TRACCAR_FORWARD_KEY?: string;
+  /** Devices that forward positions to the VPS: "" (none), "all", or "21,34". */
+  TRACCAR_FORWARD_DEVICE_IDS?: string;
   // Temporary escape hatch: allow unsigned /ingest/traccar webhooks.
   // Set only in controlled environments when webhook headers cannot be set.
   TRACCAR_ALLOW_UNSIGNED_WEBHOOKS?: string;
@@ -861,6 +874,10 @@ type HierarchyDatabase = {
   name: string;
   sites: HierarchySite[];
   ownerUserId?: string;
+  /** ISO time the database was created; missing on databases created before this was recorded. */
+  createdAt?: string;
+  /** Email of the account that created the database. */
+  createdBy?: string;
 };
 
 type HierarchyOrg = {
@@ -932,6 +949,8 @@ const normalizeHierarchyRoot = (value: unknown): HierarchyRoot => {
         id: normalizeId(db?.id) || uuid(),
         name: String(db?.name ?? "").trim(),
         ...ownerOf(db),
+        ...(normalizeId(db?.createdAt) ? { createdAt: normalizeId(db?.createdAt) } : {}),
+        ...(normalizeId(db?.createdBy) ? { createdBy: normalizeId(db?.createdBy) } : {}),
         sites: (Array.isArray(db?.sites) ? db.sites : []).map((site: any) => {
           const rawGroup = Number(site?.traccarGroupId);
           const traccarGroupId = Number.isFinite(rawGroup) && rawGroup > 0 ? Math.trunc(rawGroup) : undefined;
@@ -1012,8 +1031,10 @@ const mergeHierarchyRoots = (roots: HierarchyRoot[]): HierarchyRoot => {
           if (!targetDb) {
             targetDb = { ...db, sites: [] };
             targetOrg.databases.push(targetDb);
-          } else if (!targetDb.name && db.name) {
-            targetDb.name = db.name;
+          } else {
+            if (!targetDb.name && db.name) targetDb.name = db.name;
+            if (!targetDb.createdAt && db.createdAt) targetDb.createdAt = db.createdAt;
+            if (!targetDb.createdBy && db.createdBy) targetDb.createdBy = db.createdBy;
           }
 
           for (const site of db.sites) {
@@ -1056,6 +1077,8 @@ const collapseHierarchyNameDuplicates = (root: HierarchyRoot): HierarchyRoot => 
         const existingDb = findByIdOrName(targetOrg.databases, db.id, db.name, db.ownerUserId);
         const targetDb = existingDb ?? { ...db, sites: [] as HierarchySite[] };
         if (!existingDb) targetOrg.databases.push(targetDb);
+        if (!targetDb.createdAt && db.createdAt) targetDb.createdAt = db.createdAt;
+        if (!targetDb.createdBy && db.createdBy) targetDb.createdBy = db.createdBy;
 
         for (const site of db.sites ?? []) {
           const existingSite = findByIdOrName(targetDb.sites, site.id, site.name, site.ownerUserId);
@@ -1172,6 +1195,45 @@ const findOrgInHierarchy = (h: HierarchyRoot, id: string): { dealer: HierarchyDe
     if (org) return { dealer, org };
   }
   return null;
+};
+
+const readRbacUserEmails = async (env: Env, userIds: string[]): Promise<Map<string, string>> => {
+  const ids = uniqueNormalizedIds(userIds);
+  const out = new Map<string, string>();
+  if (!ids.length) return out;
+  try {
+    await ensureRbacSchema(env);
+    const placeholders = ids.map((_, index) => `?${index + 1}`).join(", ");
+    const rows = await env.VIVI_D1
+      .prepare(`SELECT id, email FROM rbac_users WHERE id IN (${placeholders})`)
+      .bind(...ids)
+      .all<{ id: string; email: string }>();
+    for (const row of rows.results ?? []) {
+      const email = String(row?.email ?? "").trim();
+      if (row?.id && email) out.set(String(row.id), email);
+    }
+  } catch (error) {
+    console.warn("[hierarchy] failed to read creator emails", error);
+  }
+  return out;
+};
+
+/** Older databases only carry ownerUserId; show that account's email as the creator. */
+const fillHierarchyDatabaseCreators = async (env: Env, hierarchy: HierarchyRoot) => {
+  const missing: HierarchyDatabase[] = [];
+  for (const dealer of hierarchy.dealers ?? []) {
+    for (const org of dealer.organisations ?? []) {
+      for (const db of org.databases ?? []) {
+        if (!db.createdBy && db.ownerUserId) missing.push(db);
+      }
+    }
+  }
+  if (!missing.length) return;
+  const emails = await readRbacUserEmails(env, missing.map((db) => db.ownerUserId ?? ""));
+  for (const db of missing) {
+    const email = emails.get(db.ownerUserId ?? "");
+    if (email) db.createdBy = email;
+  }
 };
 
 const findDbInHierarchy = (h: HierarchyRoot, id: string): { dealer: HierarchyDealer; org: HierarchyOrg; db: HierarchyDatabase } | null => {
@@ -4246,6 +4308,25 @@ async function readAllowedTenantIdsForUser(env: Env, userId: string): Promise<st
   return (rows.results ?? []).map((r: any) => String(r.tenantId ?? "").trim()).filter(Boolean);
 }
 
+/**
+ * Sessions last for weeks, so a returning user rarely posts /auth/login again. Record the
+ * session load as the last sign-in too (at most every 5 minutes; impersonation excluded).
+ * `updated_at` is left alone: it orders the Users list by edits, not by activity.
+ */
+async function touchUserLastLogin(env: Env, userId: string): Promise<void> {
+  const id = String(userId ?? "").trim();
+  if (!id) return;
+  const now = Date.now();
+  try {
+    await env.VIVI_D1
+      .prepare(`UPDATE rbac_users SET last_login_at = ?2 WHERE id = ?1 AND (last_login_at IS NULL OR last_login_at < ?3)`)
+      .bind(id, new Date(now).toISOString(), new Date(now - 5 * 60_000).toISOString())
+      .run();
+  } catch {
+    // Session load must succeed even if the activity stamp cannot be written.
+  }
+}
+
 async function readRbacUserIdentity(env: Env, userId: string): Promise<{ id: string; name: string; email: string; status: string } | null> {
   await ensureRbacSchema(env);
   const key = String(userId ?? "").trim();
@@ -4302,6 +4383,52 @@ function isRbacUserEmailUniqueConstraintError(error: unknown): boolean {
   return /unique constraint failed:\s*rbac_users\.email/i.test(message);
 }
 
+/** Rows granting a user tenants, sites and roles. Site grants imply database tenant access. */
+function rbacUserAssignmentStatements(
+  env: Env,
+  uid: string,
+  tenantIds: string[],
+  siteAssignments: Array<{ tenantId: string; siteId: string; siteName?: string | null }>,
+  roleAssignments: Array<{ tenantId: string; roleId: string }>,
+  now: string
+): D1PreparedStatement[] {
+  const statements: D1PreparedStatement[] = [];
+  const tenantGrants = uniqueNormalizedIds([...tenantIds, ...siteAssignments.map((row) => row.tenantId)]);
+  for (const scoped of tenantGrants) {
+    statements.push(
+      env.VIVI_D1.prepare(`INSERT OR IGNORE INTO rbac_user_tenants (tenant_id, user_id, created_at) VALUES (?1, ?2, ?3)`).bind(scoped, uid, now)
+    );
+  }
+  for (const siteAssignment of siteAssignments) {
+    const scoped = String(siteAssignment.tenantId ?? "").trim();
+    const siteId = String(siteAssignment.siteId ?? "").trim();
+    if (!scoped || !siteId) continue;
+    statements.push(
+      env.VIVI_D1
+        .prepare(
+          `INSERT OR REPLACE INTO rbac_user_sites (tenant_id, user_id, site_id, site_name, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)`
+        )
+        .bind(scoped, uid, siteId, siteAssignment.siteName || null, now)
+    );
+  }
+  for (const roleAssignment of roleAssignments) {
+    const scoped = String(roleAssignment.tenantId ?? "").trim();
+    const roleId = normalizeId(roleAssignment.roleId);
+    if (!scoped || !roleId) continue;
+    statements.push(
+      env.VIVI_D1.prepare(`INSERT OR REPLACE INTO rbac_user_roles (tenant_id, user_id, role_id) VALUES (?1, ?2, ?3)`).bind(scoped, uid, roleId)
+    );
+  }
+  return statements;
+}
+
+/** One round trip per 100 statements (the VPS batch limit) instead of one per statement. */
+async function runRbacStatementBatches(env: Env, statements: D1PreparedStatement[]): Promise<void> {
+  for (let offset = 0; offset < statements.length; offset += 100) {
+    await env.VIVI_D1.batch(statements.slice(offset, offset + 100));
+  }
+}
+
 async function applyRbacUserTenantAssignments(
   env: Env,
   userId: string,
@@ -4312,43 +4439,7 @@ async function applyRbacUserTenantAssignments(
 ): Promise<void> {
   const uid = normalizeId(userId);
   if (!uid) return;
-  for (const tenantId of tenantIds) {
-    const scoped = String(tenantId ?? "").trim();
-    if (!scoped) continue;
-    await env.VIVI_D1
-      .prepare(`INSERT OR IGNORE INTO rbac_user_tenants (tenant_id, user_id, created_at) VALUES (?1, ?2, ?3)`)
-      .bind(scoped, uid, now)
-      .run();
-  }
-  // Site grants imply database tenant access — never leave site rows without a tenant grant.
-  for (const siteAssignment of siteAssignments) {
-    const scoped = String(siteAssignment.tenantId ?? "").trim();
-    if (!scoped) continue;
-    await env.VIVI_D1
-      .prepare(`INSERT OR IGNORE INTO rbac_user_tenants (tenant_id, user_id, created_at) VALUES (?1, ?2, ?3)`)
-      .bind(scoped, uid, now)
-      .run();
-  }
-  for (const siteAssignment of siteAssignments) {
-    const scoped = String(siteAssignment.tenantId ?? "").trim();
-    const siteId = String(siteAssignment.siteId ?? "").trim();
-    if (!scoped || !siteId) continue;
-    await env.VIVI_D1
-      .prepare(
-        `INSERT OR REPLACE INTO rbac_user_sites (tenant_id, user_id, site_id, site_name, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)`
-      )
-      .bind(scoped, uid, siteId, siteAssignment.siteName || null, now)
-      .run();
-  }
-  for (const roleAssignment of roleAssignments) {
-    const scoped = String(roleAssignment.tenantId ?? "").trim();
-    const roleId = normalizeId(roleAssignment.roleId);
-    if (!scoped || !roleId) continue;
-    await env.VIVI_D1
-      .prepare(`INSERT OR REPLACE INTO rbac_user_roles (tenant_id, user_id, role_id) VALUES (?1, ?2, ?3)`)
-      .bind(scoped, uid, roleId)
-      .run();
-  }
+  await runRbacStatementBatches(env, rbacUserAssignmentStatements(env, uid, tenantIds, siteAssignments, roleAssignments, now));
 }
 
 async function replaceRbacUserTenantAssignments(
@@ -4357,7 +4448,9 @@ async function replaceRbacUserTenantAssignments(
   tenantIds: string[],
   siteAssignments: Array<{ tenantId: string; siteId: string; siteName?: string | null }>,
   roleAssignments: Array<{ tenantId: string; roleId: string }>,
-  now: string
+  now: string,
+  /** Existing tenants to leave untouched, e.g. databases the editor cannot see and so could not have removed. */
+  keepTenant?: (tenantId: string) => boolean
 ): Promise<void> {
   const uid = normalizeId(userId);
   if (!uid) return;
@@ -4366,47 +4459,23 @@ async function replaceRbacUserTenantAssignments(
     ...siteAssignments.map((row) => row.tenantId)
   ]);
   const existingTenants = await readAllowedTenantIdsForUser(env, uid);
+  const statements: D1PreparedStatement[] = [];
+  const clear = (table: string, scoped: string) =>
+    statements.push(env.VIVI_D1.prepare(`DELETE FROM ${table} WHERE tenant_id = ?1 AND user_id = ?2`).bind(scoped, uid));
   for (const oldTenant of existingTenants) {
     if (nextTenants.includes(oldTenant)) continue;
-    await env.VIVI_D1.prepare(`DELETE FROM rbac_user_roles WHERE tenant_id = ?1 AND user_id = ?2`).bind(oldTenant, uid).run();
-    await env.VIVI_D1.prepare(`DELETE FROM rbac_user_groups WHERE tenant_id = ?1 AND user_id = ?2`).bind(oldTenant, uid).run();
-    await env.VIVI_D1.prepare(`DELETE FROM rbac_user_sites WHERE tenant_id = ?1 AND user_id = ?2`).bind(oldTenant, uid).run();
-    await env.VIVI_D1.prepare(`DELETE FROM rbac_user_tenants WHERE tenant_id = ?1 AND user_id = ?2`).bind(oldTenant, uid).run();
+    if (keepTenant?.(oldTenant)) continue;
+    clear("rbac_user_roles", oldTenant);
+    clear("rbac_user_groups", oldTenant);
+    clear("rbac_user_sites", oldTenant);
+    clear("rbac_user_tenants", oldTenant);
   }
   for (const scoped of nextTenants) {
-    await env.VIVI_D1.prepare(`DELETE FROM rbac_user_sites WHERE tenant_id = ?1 AND user_id = ?2`).bind(scoped, uid).run();
-    await env.VIVI_D1.prepare(`DELETE FROM rbac_user_roles WHERE tenant_id = ?1 AND user_id = ?2`).bind(scoped, uid).run();
+    clear("rbac_user_sites", scoped);
+    clear("rbac_user_roles", scoped);
   }
-  await applyRbacUserTenantAssignments(env, uid, nextTenants, siteAssignments, roleAssignments, now);
-}
-
-/** Users inserted then rejected (role/scope) have no tenant row, so they 409 on create and vanish from the list. */
-async function healOrphanRbacUsersForTenant(env: Env, tenantId: string, actor: RbacActorContext): Promise<void> {
-  const scopedTenant = normalizeId(tenantId);
-  if (!scopedTenant || scopedTenant.split(":").filter(Boolean).length < 3) return;
-  const now = new Date().toISOString();
-  const unrestricted = actor.isAdmin || actor.isTenantAdmin || actor.isOwnSupport ? 1 : 0;
-  // Users are in D1 and their assignments on the VPS: find unlinked users in two reads.
-  const linked = await env.VIVI_D1
-    .prepare(
-      `SELECT user_id AS userId FROM rbac_user_tenants
-       UNION SELECT user_id FROM rbac_user_roles
-       UNION SELECT user_id FROM rbac_user_sites
-       UNION SELECT user_id FROM rbac_user_groups`
-    )
-    .all<{ userId: string }>();
-  const linkedIds = new Set((linked.results ?? []).map((row) => String(row?.userId ?? "")));
-  const orphans = (await listAllRbacUsers(env.VIVI_D1, { full: true })).filter(
-    (user) => !linkedIds.has(user.id) && (unrestricted === 1 || user.createdByUserId === (actor.userId || ""))
-  );
-  for (const row of orphans) {
-    const userId = normalizeId(row?.id);
-    if (!userId) continue;
-    await env.VIVI_D1
-      .prepare(`INSERT OR IGNORE INTO rbac_user_tenants (tenant_id, user_id, created_at) VALUES (?1, ?2, ?3)`)
-      .bind(scopedTenant, userId, now)
-      .run();
-  }
+  statements.push(...rbacUserAssignmentStatements(env, uid, nextTenants, siteAssignments, roleAssignments, now));
+  await runRbacStatementBatches(env, statements);
 }
 
 async function readEffectivePermissionsForUser(env: Env, tenantId: string, userId: string): Promise<RbacPermissionRow[]> {
@@ -4440,40 +4509,33 @@ async function readEffectivePermissionsForUser(env: Env, tenantId: string, userI
   const placeholders = roleIds.map(() => "?").join(",");
   const stmt = db.prepare(
     `
-    SELECT p.page_path AS pagePath,
+    SELECT p.role_id AS roleId,
+           p.page_path AS pagePath,
            p.can_view AS canView,
            p.can_edit AS canEdit,
-           p.can_delete AS canDelete,
-           COALESCE(r.standard_role_key, '') AS standardRoleKey,
-           COALESCE(r.name, '') AS roleName
+           p.can_delete AS canDelete
     FROM rbac_role_permissions p
-    LEFT JOIN rbac_roles r ON r.id = p.role_id AND r.tenant_id = p.tenant_id
     WHERE p.tenant_id = ?1 AND p.role_id IN (${placeholders})
     `
   );
   const bound = stmt.bind(tenantId, ...roleIds);
   const rows = await bound.all<{
+    roleId: string;
     pagePath: string;
     canView: number;
     canEdit: number;
     canDelete: number;
-    standardRoleKey?: string;
-    roleName?: string;
   }>();
-  const grouped = new Map<string, RbacPermissionRow>();
-  for (const row of rows.results ?? []) {
-    const pagePath = String((row as any).pagePath ?? "").trim();
-    if (!pagePath) continue;
-    if (!standardRoleAllowsPage(String((row as any).standardRoleKey ?? ""), pagePath, String((row as any).roleName ?? ""))) {
-      continue;
-    }
-    const current = grouped.get(pagePath) ?? { pagePath, view: false, edit: false, delete: false };
-    current.view = current.view || permissionFlagEnabled((row as any).canView ?? (row as any).can_view);
-    current.edit = current.edit || permissionFlagEnabled((row as any).canEdit ?? (row as any).can_edit);
-    current.delete = current.delete || permissionFlagEnabled((row as any).canDelete ?? (row as any).can_delete);
-    grouped.set(pagePath, current);
-  }
-  return Array.from(grouped.values()).filter((row) => row.view || row.edit || row.delete);
+  // Every page and button checked on an assigned role is granted; nothing is filtered by role name.
+  return mergeRolePermissionRows(
+    (rows.results ?? []).map((row: any) => ({
+      roleId: String(row?.roleId ?? row?.role_id ?? "").trim(),
+      pagePath: String(row?.pagePath ?? "").trim(),
+      view: permissionFlagEnabled(row?.canView ?? row?.can_view),
+      edit: permissionFlagEnabled(row?.canEdit ?? row?.can_edit),
+      delete: permissionFlagEnabled(row?.canDelete ?? row?.can_delete)
+    }))
+  ).filter((row) => row.view || row.edit || row.delete);
 }
 
 const permissionFlagEnabled = (value: unknown) => {
@@ -4807,6 +4869,39 @@ async function readAllAssignedSiteRefsForUser(
     .filter((row) => Boolean(row.tenantId && row.siteId));
 }
 
+/**
+ * Traccar device ids a caller may read for a tenant: the tenant's assets, narrowed to the
+ * user's assigned sites unless they hold a tenant-wide role. "all" for platform admins,
+ * null when the caller cannot use this tenant at all.
+ */
+let traccarDeviceListCache: { at: number; devices: Array<Record<string, any>> } | null = null;
+async function allowedTraccarDeviceIdsForCaller(
+  request: Request,
+  env: Env,
+  tenantId: string
+): Promise<Set<number> | "all" | null> {
+  const actor = await readRbacActorContext(request, env, tenantId);
+  if (!actor) return null;
+  if (actor.isAdmin) return "all";
+  if (!tenantId) return new Set();
+  let assets = ((await listEntitiesFromVps(env, "assets", tenantId)) ?? []) as Array<Record<string, any>>;
+  const tenantWide = actor.isTenantAdmin || actor.isOwnSupport || actor.isDealerSupport || actor.isDatabaseSupport;
+  if (!tenantWide && actor.userId) {
+    const siteNames = (await readAllAssignedSiteRefsForUser(env, actor.userId))
+      .filter((row) => row.tenantId === tenantId && row.siteName)
+      .map((row) => String(row.siteName));
+    if (siteNames.length) assets = assets.filter((asset) => siteNames.some((name) => sitesMatch(asset?.site, name)));
+  }
+  if (!traccarDeviceListCache || Date.now() - traccarDeviceListCache.at > 60_000) {
+    const list = await traccarFetch(env, "/api/devices?all=true");
+    traccarDeviceListCache = {
+      at: Date.now(),
+      devices: list.ok && Array.isArray(list.body) ? list.body : traccarDeviceListCache?.devices ?? []
+    };
+  }
+  return buildRealtimeScope(assets, traccarDeviceListCache.devices, "").deviceIds;
+}
+
 async function hydrateRbacUserAssignmentFields(
   env: Env,
   user: Record<string, unknown>,
@@ -4896,9 +4991,7 @@ async function resolveRoleAssignmentsForTenants(env: Env, tenantIds: string[], r
     return [] as Array<{ tenantId: string; roleId: string; roleName: string }>;
   }
 
-  for (const tenantId of normalizedTenantIds) {
-    await ensureStandardRolesForTenant(env.VIVI_D1, tenantId);
-  }
+  await Promise.all(normalizedTenantIds.map((tenantId) => ensureStandardRolesForTenant(env.VIVI_D1, tenantId)));
 
   let templateRoleName = roleNameHint;
   if (!templateRoleName && roleId) {
@@ -4921,8 +5014,7 @@ async function resolveRoleAssignmentsForTenants(env: Env, tenantIds: string[], r
     }
   }
 
-  const out: Array<{ tenantId: string; roleId: string; roleName: string }> = [];
-  for (const tenantId of normalizedTenantIds) {
+  return Promise.all(normalizedTenantIds.map(async (tenantId) => {
     let row = await env.VIVI_D1
       .prepare(`SELECT id, name FROM rbac_roles WHERE tenant_id = ?1 AND id = ?2 LIMIT 1`)
       .bind(tenantId, roleId)
@@ -4936,9 +5028,8 @@ async function resolveRoleAssignmentsForTenants(env: Env, tenantIds: string[], r
     if (!row?.id) {
       throw new Error(`Role \"${templateRoleName || roleId}\" is not available for every selected database.`);
     }
-    out.push({ tenantId, roleId: normalizeId(row.id), roleName: normalizeId(row.name) });
-  }
-  return out;
+    return { tenantId, roleId: normalizeId(row.id), roleName: normalizeId(row.name) };
+  }));
 }
 
 async function readCreatedByUserId(env: Env, userId: string): Promise<string> {
@@ -5073,14 +5164,13 @@ async function readRbacActorContext(request: Request, env: Env, tenantId: string
     isDatabaseSupport ||
     roleNames.some((name) => isAdvancedLikeRoleName(name));
 
-  // Impersonation sessions keep the target identity but must not 401 when the admin/support
-  // browser still has a previous tenant header that the target user does not own.
+  // Impersonation gets exactly the target user's databases: /auth/me moves the browser onto
+  // one of them, so a leftover tenant header from the investigator is refused, not honoured.
   if (
     tenantId &&
     !actorCanAccessTenantId(allowedTenants, tenantId) &&
     !isTenantAdmin &&
-    !isOwnSupport &&
-    !isImpersonating
+    !isOwnSupport
   ) {
     return null;
   }
@@ -5187,25 +5277,8 @@ async function backfillLegacyUserTenantMembership(env: Env, tenantId: string): P
       .run();
   }
 
-  // Also attach users whose role/site tenant_id ends with ":{databaseId}" (pre-modules variants).
-  if (dbId && scopedTenant.includes(":")) {
-    const likeSuffix = `%:${dbId}`;
-    await env.VIVI_D1
-      .prepare(
-        `INSERT OR IGNORE INTO rbac_user_tenants (tenant_id, user_id, created_at)
-         SELECT ?1, linked.user_id, ?2
-         FROM (
-           SELECT user_id FROM rbac_user_roles WHERE tenant_id = ?1 OR tenant_id = ?3 OR tenant_id LIKE ?4
-           UNION
-           SELECT user_id FROM rbac_user_sites WHERE tenant_id = ?1 OR tenant_id = ?3 OR tenant_id LIKE ?4
-           UNION
-           SELECT user_id FROM rbac_user_groups WHERE tenant_id = ?1 OR tenant_id = ?3 OR tenant_id LIKE ?4
-         ) AS linked
-         WHERE TRIM(COALESCE(linked.user_id, '')) != ''`
-      )
-      .bind(scopedTenant, now, dbId, likeSuffix)
-      .run();
-  }
+  // No ":{databaseId}" suffix matching: another dealer's database with the same id would hand
+  // its users this database. The exact legacy ids above are the only repair.
 }
 
 /** Everything that decides a user's rights: databases, sites, roles and security groups (with their roles). */
@@ -6366,7 +6439,16 @@ async function upsertAssetMerged(env: Env, tenantId: string, patch: Record<strin
   }
   // If we found an existing asset for this IMEI, always prefer updating that record.
   const id = baseId || explicitId || (imei ? `asset-${imei}` : uuid());
-  const merged = { ...(base ?? {}), ...patch, id };
+  // Asset IDs are permanent: keep the stored one; a new asset never takes a client-sent ID
+  // (normalizeAssetIdsForTenant assigns the next number in its site).
+  const existing = base ?? ((await readEntityById(env, "assets", tenantId, id)) as Record<string, unknown> | null);
+  const storedAssetId = Math.floor(Number((existing as any)?.assetId ?? 0));
+  const merged = {
+    ...(base ?? {}),
+    ...patch,
+    id,
+    assetId: Number.isFinite(storedAssetId) && storedAssetId > 0 ? storedAssetId : 0
+  };
   return upsertEntity(env, "assets", tenantId, merged);
 }
 
@@ -6824,14 +6906,13 @@ const normalizeComparable = (value: unknown) => String(value ?? "").trim().toLow
 async function normalizeAssetIdsForTenant(env: Env, tenantId: string) {
   await ensureD1Tables(env);
   const rows = await env.VIVI_D1.prepare(
-    "SELECT id, data, updated_at FROM assets WHERE tenant_id = ? ORDER BY updated_at ASC, id ASC"
+    "SELECT id, data, updated_at FROM assets WHERE tenant_id = ?"
   )
     .bind(tenantId)
     .all();
 
-  // Number assets per site from 1 so site A and site B never share a sequence.
-  const bySite = new Map<string, Array<{ id: string; data: Record<string, unknown>; updatedAt: string }>>();
-
+  // Asset IDs are permanent: only assets without one get the next number in their site (same rules as VPS).
+  const numberable: Array<{ id: string; data: Record<string, unknown>; updatedAt: string }> = [];
   for (const row of rows.results ?? []) {
     const rowId = normalizeId((row as any).id);
     if (!rowId) continue;
@@ -6841,32 +6922,14 @@ async function normalizeAssetIdsForTenant(env: Env, tenantId: string) {
     } catch {
       parsed = {};
     }
-    const siteKey = String((parsed as any)?.site ?? "").trim().toLowerCase() || "__unset__";
-    const list = bySite.get(siteKey) ?? [];
-    list.push({
+    numberable.push({
       id: rowId,
       data: { ...parsed, id: rowId },
       updatedAt: String((row as any).updated_at ?? "") || new Date().toISOString()
     });
-    bySite.set(siteKey, list);
   }
 
-  const updates: Array<{ id: string; data: Record<string, unknown>; updatedAt: string }> = [];
-  for (const list of bySite.values()) {
-    let next = 1;
-    for (const item of list) {
-      const current = Number((item.data as any)?.assetId ?? 0);
-      const desired = next;
-      next += 1;
-      if (!Number.isFinite(current) || Math.floor(current) !== desired) {
-        updates.push({
-          id: item.id,
-          data: { ...item.data, assetId: desired },
-          updatedAt: item.updatedAt
-        });
-      }
-    }
-  }
+  const { updates } = planMissingAssetIds(numberable);
 
   for (const u of updates) {
     await env.VIVI_D1.prepare(
@@ -7707,11 +7770,72 @@ function routeCloudflareStorage(env: Env) {
   env.ViviTEL = createVpsKvNamespace(env) as unknown as KVNamespace;
 }
 
+// ---------------------------------------------------------------------------
+// System Monitoring: cron heartbeat and sign-in activity. Failures are ignored so
+// the app never depends on the monitor.
+// ---------------------------------------------------------------------------
+
+function monitorBase(env: Env, token: string | undefined): { base: string; token: string } | null {
+  const base = String(env.MONITOR_URL ?? "").trim().replace(/\/+$/, "");
+  const t = String(token ?? "").trim();
+  return base && t ? { base, token: t } : null;
+}
+
+async function sendMonitorHeartbeat(env: Env, id: string): Promise<void> {
+  const cfg = monitorBase(env, env.MONITOR_HEARTBEAT_TOKEN);
+  if (!cfg) return;
+  await fetch(`${cfg.base}/heartbeat/${id}`, { method: "POST", headers: { Authorization: `Bearer ${cfg.token}` } }).catch(() => undefined);
+}
+
+/** "login" / "signup" for sign-in requests (any region prefix), else null. */
+function monitorAuthAction(request: Request): "login" | "signup" | null {
+  if (request.method !== "POST") return null;
+  const path = new URL(request.url).pathname;
+  if (path.endsWith("/auth/login")) return "login";
+  if (path.endsWith("/auth/demo-signup")) return "signup";
+  return null;
+}
+
+function monitorBodyEmail(request: Request): Promise<string> {
+  return request
+    .clone()
+    .json()
+    .then((b: any) => String(b?.email ?? "").trim().toLowerCase())
+    .catch(() => "");
+}
+
+async function logMonitorActivity(env: Env, request: Request, action: string, email: Promise<string>, status: number): Promise<void> {
+  const cfg = monitorBase(env, env.MONITOR_INGEST_TOKEN);
+  if (!cfg) return;
+  await fetch(`${cfg.base}/ingest/activity`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${cfg.token}` },
+    body: JSON.stringify({
+      app: "Vivi Telematics",
+      user_email: (await email) || null,
+      action,
+      method: request.method,
+      path: new URL(request.url).pathname,
+      status,
+      ip: request.headers.get("CF-Connecting-IP"),
+      country: (request as any).cf?.country ?? null,
+      user_agent: request.headers.get("User-Agent")
+    })
+  }).catch(() => undefined);
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     routeCloudflareStorage(env);
     try {
-      return ensureCorsHeaders(await handleWorkerFetch(request, env, ctx));
+      const monitorAction = monitorAuthAction(request);
+      const monitorEmail = monitorAction ? monitorBodyEmail(request) : null;
+      const response = await handleWorkerFetch(request, env, ctx);
+      if (monitorAction && monitorEmail) {
+        const action = monitorAction === "login" && response.status >= 400 ? "login.failed" : monitorAction;
+        ctx.waitUntil(logMonitorActivity(env, request, action, monitorEmail, response.status));
+      }
+      return ensureCorsHeaders(response);
     } catch (err: any) {
       // Ensure runtime errors still get CORS headers so the browser doesn't surface it as a CORS failure.
       return ensureCorsHeaders(
@@ -7728,6 +7852,7 @@ export default {
   },
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     routeCloudflareStorage(env);
+    ctx.waitUntil(sendMonitorHeartbeat(env, "vivi-cron"));
     // Traccar jobs stay on the US partition. 808 live positions refresh on the ZA partition.
     const usEnv: Env = {
       ...env,
@@ -7739,6 +7864,20 @@ export default {
     ctx.waitUntil(processDeviceSyncJobs(usEnv, { limit: 3 }));
     if (regionUsesTraccar(DEFAULT_REGION) && String(usEnv.TRACCAR_BASE_URL ?? "").trim()) {
       ctx.waitUntil(pollTraccarUserAlertsForAllTenants(usEnv, env.ViviTEL));
+      // History recording: keep the Traccar socket open so positions reach the VPS store.
+      ctx.waitUntil(keepTraccarBridgeAlive(env));
+      // Keep forward.url on allowed devices (about every 10 minutes; one Traccar list call).
+      if (new Date().getUTCMinutes() % 10 < 2 && String(env.TRACCAR_FORWARD_KEY ?? "").trim()) {
+        ctx.waitUntil(
+          syncTraccarForwarding((path, init) => traccarFetch(usEnv, path, init), {
+            vpsOrigin: resolveVpsOrigin(env),
+            key: String(env.TRACCAR_FORWARD_KEY ?? "").trim(),
+            allowlist: parseForwardAllowlist(env.TRACCAR_FORWARD_DEVICE_IDS)
+          })
+            .then((r) => { if (r.added || r.removed || r.failed) console.log("[traccar-forward]", JSON.stringify(r)); })
+            .catch((error) => console.warn("Traccar forwarding sync failed:", error))
+        );
+      }
       // Custom alert rules: latest positions from Traccar, evaluated here every 2 minutes.
       // No always-on Durable Object and no Cloudflare storage writes (state is on the VPS).
       ctx.waitUntil(
@@ -8005,6 +8144,49 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         return json(result.body, { status: result.status, headers: { "cache-control": "no-store" } });
       }
 
+      // Device Health Status → "Read server IP": asks the tracker for its configured server
+      // IP/port. Only roles with the explicit "Read server IP" button right (or admins).
+      if (url.pathname === "/api/device-health/server-config") {
+        if (request.method !== "POST") return badRequest("Use POST.", 405);
+        const auth = await requireApiKey(request, env);
+        if (auth) return auth;
+        const tenantId = await resolveTenantId(request, url, env);
+        const access = await requireRbacPermission(request, env, tenantId || "", READ_SERVER_IP_ACTION_PATH, "view");
+        if (access) return access;
+        let body: Record<string, unknown> = {};
+        try {
+          body = ((await request.json()) as Record<string, unknown>) ?? {};
+        } catch {
+          body = {};
+        }
+        const imei = String(body.imei ?? "").replace(/\D+/g, "");
+        if (!imei) return badRequest("imei is required.");
+        const devicesResp = await traccarFetch(env, `/api/devices?uniqueId=${encodeURIComponent(imei)}`);
+        const device = Array.isArray(devicesResp.body)
+          ? (devicesResp.body as any[]).find((row) => String(row?.uniqueId ?? "").replace(/\D+/g, "") === imei)
+          : null;
+        if (!device?.id) return json({ ok: false, error: "Device is not registered on the VIVI server." }, { status: 404 });
+        let protocol = String(body.protocol ?? "").trim();
+        if (!protocol && device.positionId) {
+          const positionResp = await traccarFetch(env, `/api/positions?id=${encodeURIComponent(String(device.positionId))}`);
+          protocol = String((Array.isArray(positionResp.body) ? (positionResp.body as any[])[0]?.protocol : "") ?? "");
+        }
+        const command = buildServerConfigCommand(protocol);
+        if (!command) {
+          return json({ ok: false, error: `Server IP readback is not available for protocol "${protocol || "unknown"}".` }, { status: 400 });
+        }
+        const sendResp = await traccarFetch(env, "/api/commands/send", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ deviceId: Number(device.id), type: "custom", attributes: { data: command } })
+        });
+        if (!sendResp.ok) {
+          return json({ ok: false, error: "The VIVI server did not accept the command.", upstreamStatus: sendResp.status }, { status: 502 });
+        }
+        // 202 = device offline; the server queues the command until it reconnects.
+        return json({ ok: true, queued: sendResp.status === 202, command, protocol, deviceId: device.id }, { headers: { "cache-control": "no-store" } });
+      }
+
       if (url.pathname.startsWith("/api/home/dashboard/")) {
         const auth = await requireApiKey(request, env);
         if (auth) return auth;
@@ -8234,6 +8416,81 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         await writeSupportAgentPresence(env, tenantId, agentId, now);
         ctx.waitUntil(notifyRealtimeSupport(env, tenantId));
         return json({ ok: true, id: agentId, lastSeenAt: now });
+      }
+
+      // Forwarded Traccar positions and trips live on the VPS; only signed-in callers may read them.
+      // Backfill the VPS history store from Traccar's route report, one device and window per
+      // call (one Traccar + one VPS request). Platform admins only; the caller drives the loop.
+      if (url.pathname === "/history/traccar/backfill") {
+        if (request.method !== "POST") return badRequest("Use POST", 405);
+        const tenantId = getTenantId(request, url);
+        const actor = await readRbacActorContext(request, env, tenantId || "");
+        if (!actor) return unauthorized();
+        if (!actor.isAdmin) return forbidden();
+        const deviceId = Math.trunc(Number(url.searchParams.get("deviceId")));
+        const fromMs = Date.parse(String(url.searchParams.get("from") ?? ""));
+        const toMs = Date.parse(String(url.searchParams.get("to") ?? ""));
+        if (!(deviceId > 0) || !Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs) {
+          return badRequest("deviceId, from and to are required.");
+        }
+        if (toMs - fromMs > 8 * 86_400_000) return badRequest("Window is limited to 8 days.");
+        const query = new URLSearchParams({ deviceId: String(deviceId), from: new Date(fromMs).toISOString(), to: new Date(toMs).toISOString() });
+        const route = await traccarFetch(env, `/api/reports/route?${query}`);
+        if (!route.ok || !Array.isArray(route.body)) {
+          return json({ ok: false, error: "Traccar route unavailable", upstreamStatus: route.status }, { status: 502 });
+        }
+        const positions = (route.body as any[]).map((p) => {
+          const attrs = (p?.attributes ?? {}) as Record<string, unknown>;
+          return {
+            deviceId: p?.deviceId,
+            fixTime: p?.fixTime ?? p?.deviceTime,
+            latitude: p?.latitude,
+            longitude: p?.longitude,
+            speed: p?.speed,
+            course: p?.course,
+            valid: p?.valid,
+            address: p?.address ?? null,
+            attributes: {
+              ...(attrs.motion !== undefined ? { motion: attrs.motion } : {}),
+              ...(attrs.ignition !== undefined ? { ignition: attrs.ignition } : {}),
+              ...(attrs.totalDistance !== undefined ? { totalDistance: attrs.totalDistance } : {})
+            }
+          };
+        });
+        if (!positions.length) return json({ ok: true, deviceId, received: 0, added: 0 });
+        const origin = resolveVpsOrigin(env);
+        const serviceKey = String(env.API_KEY ?? env.API_KEY_PERMANENT ?? "").trim();
+        if (!origin || !serviceKey) return json({ error: "VPS store is not configured" }, { status: 503 });
+        const stored = await fetch(`${origin}/ingest/traccar-positions`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-api-key": serviceKey, "x-vivi-forwarded-by": "traccar-backfill" },
+          body: JSON.stringify({ positions })
+        });
+        const result = (await stored.json().catch(() => ({}))) as Record<string, unknown>;
+        return json({ deviceId, ...result }, { status: stored.ok ? 200 : 502 });
+      }
+
+      if (url.pathname.startsWith("/history/traccar/")) {
+        const callerAuth = await requireApiKey(request, env);
+        if (callerAuth) return callerAuth;
+        if (request.method.toUpperCase() !== "GET") return badRequest("Use GET", 405);
+        // Positions are per tenant/site: every requested device must belong to the caller.
+        const historyTenant = getTenantId(request, url);
+        const allowedIds = await allowedTraccarDeviceIdsForCaller(request, env, historyTenant);
+        if (!allowedIds) return forbidden();
+        if (allowedIds !== "all") {
+          // Store-wide counters are for platform admins only.
+          if (url.pathname.endsWith("/status")) return forbidden();
+          const requested = url.searchParams.getAll("deviceId").map((value) => Math.trunc(Number(value)));
+          if (requested.some((id) => !allowedIds.has(id))) return forbidden();
+        }
+        try {
+          const proxied = await proxyOperationalRequestToVps(request, env, { useServiceKey: true });
+          if (proxied) return proxied;
+        } catch (err: any) {
+          return json({ error: "Origin server unavailable", message: String(err?.message ?? err ?? "") }, { status: 502 });
+        }
+        return json({ error: "Origin server is not configured" }, { status: 503 });
       }
 
       // Camera settings queue and device commands live on the VPS: MiTAC cameras poll the VPS
@@ -9055,6 +9312,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         if (principal.kind !== "user") return unauthorized();
 
         const sessionPayload = await getUserSessionPayload(env, principal.token);
+        if (!sessionPayload?.impersonatedBy) await touchUserLastLogin(env, principal.userId);
         let demoSync: DemoHierarchySync | null = null;
         try {
           demoSync = await syncDemoHierarchyAccess(env, principal.userId, region);
@@ -9135,15 +9393,19 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         // Platform-wide roles may resolve into a tenant outside their explicit allocation; do
         // not lock them out. Impersonation sessions also remapped tenant above — never 401 the
         // admin mid-investigation just because the previous browser tenant header lingered.
-        if (
-          !actorCanAccessTenantId(allowedTenants, tenantId) &&
-          !platformWideActor &&
-          !sessionPayload?.impersonatedBy
-        ) {
-          return unauthorized();
-        }
-        if (!actorCanAccessTenantId(allowedTenants, tenantId) && sessionPayload?.impersonatedBy && allowedTenants.length) {
-          tenantId = allowedTenants[0];
+        if (!actorCanAccessTenantId(allowedTenants, tenantId) && !platformWideActor) {
+          // tenantId already moved onto allowedTenants[0] above, so this user has no database grant.
+          // Impersonation shows that (no database), never the investigator's database.
+          if (!sessionPayload?.impersonatedBy) return unauthorized();
+          return json({
+            ok: true,
+            principal: principalPayload,
+            tenantId: "",
+            allowedTenants,
+            region,
+            ...(demo ? { demo } : {}),
+            permissions: { mode: "deny-by-default", rows: await readPermissionsForSession(env, "", principal.userId) }
+          });
         }
 
         const effectiveRows = await readPermissionsForSession(env, tenantId, principal.userId);
@@ -9514,11 +9776,8 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           if (access) return access;
           const actor = await readRbacActorContext(request, env, tenantId);
           if (!actor) return unauthorized();
-          try {
-            await healOrphanRbacUsersForTenant(env, tenantId, actor);
-          } catch {
-            // listing still proceeds
-          }
+          // Listing never grants access. (Attaching unassigned accounts to whichever database the
+          // admin was viewing gave users databases nobody allocated to them.)
           const requestedUserId = normalizeId(url.searchParams.get("userId") || url.searchParams.get("id"));
           if (requestedUserId) {
             if (!(await canActorSeeUserInTenant(env, tenantId, actor, requestedUserId))) return unauthorized();
@@ -9900,6 +10159,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             assignmentSiteAssignments = assignmentSiteAssignments.filter((row) => row.tenantId === tenantId);
           }
           const actorByTenant = new Map<string, RbacActorContext>([[tenantId, actor]]);
+          const otherTenantIds: string[] = [];
           for (const nextTenantId of nextTenantIds) {
             if (nextTenantId !== tenantId && !actor.isAdmin && !actor.isTenantAdmin) {
               if (!actorCanAccessTenantId(actor.allowedTenants, nextTenantId)) return unauthorized();
@@ -9909,10 +10169,13 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
               .map((v) => normalizeId(v))
               .filter(Boolean);
             if (assignmentParts.length < 3) return badRequest("assignment.tenantIds must include dealer:organisation:database");
-            if (nextTenantId === tenantId) continue;
-            const nextActor = await readRbacActorContext(request, env, nextTenantId);
+            if (nextTenantId !== tenantId) otherTenantIds.push(nextTenantId);
+          }
+          const otherActors = await Promise.all(otherTenantIds.map((nextTenantId) => readRbacActorContext(request, env, nextTenantId)));
+          for (let index = 0; index < otherTenantIds.length; index += 1) {
+            const nextActor = otherActors[index];
             if (!nextActor) return unauthorized();
-            actorByTenant.set(nextTenantId, nextActor);
+            actorByTenant.set(otherTenantIds[index], nextActor);
           }
 
           let assignmentRoleName = "";
@@ -9920,14 +10183,16 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           if (assignmentRoleId) {
             const roleTenantIds = nextTenantIds.length ? nextTenantIds : [tenantId];
             resolvedRoleAssignments = await resolveRoleAssignmentsForTenants(env, roleTenantIds, assignmentRoleId, assignmentRoleNameHint);
-            for (const roleAssignment of resolvedRoleAssignments) {
-              const actorForTenant = actorByTenant.get(roleAssignment.tenantId);
-              if (!actorForTenant) return unauthorized();
-              const visibleRoleIds = await readVisibleRoleIdsForActor(env, roleAssignment.tenantId, actorForTenant);
-              if (!visibleRoleIds.includes(roleAssignment.roleId) && !actorForTenant.isAdmin && !actorForTenant.isTenantAdmin) {
-                return unauthorized();
-              }
-            }
+            if (resolvedRoleAssignments.some((roleAssignment) => !actorByTenant.get(roleAssignment.tenantId))) return unauthorized();
+            const roleVisible = await Promise.all(
+              resolvedRoleAssignments.map(async (roleAssignment) => {
+                const actorForTenant = actorByTenant.get(roleAssignment.tenantId)!;
+                if (actorForTenant.isAdmin || actorForTenant.isTenantAdmin) return true;
+                const visibleRoleIds = await readVisibleRoleIdsForActor(env, roleAssignment.tenantId, actorForTenant);
+                return visibleRoleIds.includes(roleAssignment.roleId);
+              })
+            );
+            if (roleVisible.includes(false)) return unauthorized();
             assignmentRoleName = resolvedRoleAssignments[0]?.roleName ?? "";
           }
 
@@ -9972,7 +10237,10 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
               updateTenantIds,
               assignmentSiteAssignments,
               roleAssignmentsToApply,
-              now
+              now,
+              // A restricted editor only sees part of the user's access: keep the databases outside their view.
+              (oldTenant) =>
+                !isActorAdminScope(actor) && !actor.isOwnSupport && !actorCanAccessTenantId(actor.allowedTenants, oldTenant)
             );
             await stampChangedUserRights(env, rightsBefore);
             try {
@@ -10072,26 +10340,12 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             .all();
           const roleRows = Array.isArray(roles.results) ? roles.results : [];
           const permRows = Array.isArray(perms.results) ? perms.results : [];
-          const roleMeta = new Map(
-            roleRows.map((role: any) => [
-              String(role?.id ?? "").trim(),
-              {
-                key: String(role?.standardRoleKey ?? "").trim(),
-                name: String(role?.name ?? "").trim()
-              }
-            ])
-          );
-          const filteredPerms = permRows.filter((row: any) => {
-            const roleId = String(row?.roleId ?? "").trim();
-            const meta = roleMeta.get(roleId);
-            return standardRoleAllowsPage(meta?.key ?? "", String(row?.pagePath ?? ""), meta?.name ?? "");
-          });
-          return json({ roles: roleRows, permissions: filteredPerms, tenantId });
+          return json({ roles: roleRows, permissions: permRows, tenantId });
         }
         if (request.method === "POST") {
+          // Roles > Edit on the actor's own roles is the gate; role names do not add or remove it.
           const access = await requireRbacPermission(request, env, tenantId, "/Control/user-admin/roles", "edit");
           if (access) return access;
-          if (!actor.isAdmin && !actor.isSupport && !actor.isTenantAdmin) return unauthorized();
           const parsed = await readJsonBody<{ name?: string; description?: string; status?: string; roleLevel?: number; permissions?: RbacPermissionRow[] }>(request);
           if (!parsed.ok) return badRequest(parsed.error);
           const name = String(parsed.value?.name ?? "").trim();
@@ -10133,7 +10387,6 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         if (request.method === "PUT") {
           const access = await requireRbacPermission(request, env, tenantId, "/Control/user-admin/roles", "edit");
           if (access) return access;
-          if (!actor.isAdmin && !actor.isSupport) return unauthorized();
           const parsed = await readJsonBody<{ id?: string; name?: string; description?: string; status?: string; roleLevel?: number; permissions?: RbacPermissionRow[] }>(request);
           if (!parsed.ok) return badRequest(parsed.error);
           const id = normalizeId(parsed.value?.id);
@@ -10159,12 +10412,10 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           const permissionsBefore = await readRolePermissionFingerprint(env, tenantId, id).catch(() => null);
           await env.VIVI_D1.prepare(`DELETE FROM rbac_role_permissions WHERE tenant_id = ?1 AND role_id = ?2`).bind(tenantId, id).run();
           const permissions = Array.isArray(parsed.value?.permissions) ? parsed.value.permissions : [];
-          const roleKey = String((existingRole as any)?.standardRoleKey ?? "").trim();
-          const roleNameForPerms = String((existingRole as any)?.name ?? resolvedName ?? "").trim();
+          // Save every checked page and button exactly as ticked in the role editor.
           for (const row of permissions) {
             const pagePath = String((row as any).pagePath ?? "").trim();
             if (!pagePath || !(row.view || row.edit || row.delete)) continue;
-            if (!standardRoleAllowsPage(roleKey, pagePath, roleNameForPerms)) continue;
             await env.VIVI_D1
               .prepare(
                 `INSERT OR REPLACE INTO rbac_role_permissions (tenant_id, role_id, page_path, can_view, can_edit, can_delete) VALUES (?1, ?2, ?3, ?4, ?5, ?6)`
@@ -10378,8 +10629,10 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
 
           for (const targetTenantId of targetTenantIds) {
             await env.VIVI_D1.prepare(`DELETE FROM rbac_user_roles WHERE tenant_id = ?1 AND user_id = ?2`).bind(targetTenantId, userId).run();
-            await env.VIVI_D1.prepare(`DELETE FROM rbac_user_groups WHERE tenant_id = ?1 AND user_id = ?2`).bind(targetTenantId, userId).run();
           }
+          // Security groups belong to one database and are only re-added there below, so only
+          // clear them there; clearing every database dropped the user's groups everywhere else.
+          await env.VIVI_D1.prepare(`DELETE FROM rbac_user_groups WHERE tenant_id = ?1 AND user_id = ?2`).bind(tenantId, userId).run();
 
           const roleIds = Array.isArray(parsed.value?.roleIds) ? parsed.value.roleIds : [];
           for (const roleId of roleIds) {
@@ -10947,6 +11200,12 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           if (!proxyPath.startsWith("/")) proxyPath = `/${proxyPath}`;
 
           const traccarPath = proxyPath.startsWith("/api/") ? proxyPath : `/api${proxyPath}`;
+          // Device commands go through role-checked endpoints (e.g. /api/device-health/server-config),
+          // never through this generic proxy, unless the caller is a platform admin.
+          if (method !== "GET" && /^\/api\/commands(?:\/|\?|$)/i.test(traccarPath)) {
+            const principal = await getPrincipal(request, env);
+            if (principal.kind !== "admin") return forbidden();
+          }
           // Permissions, notifications, and computed attributes are non-blocking for library/compile UX.
           // Must match /notifications/{id} and /permissions (not only collection roots).
           const isSoftWritePath =
@@ -11008,7 +11267,9 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
               : /\/devices(?:\?|$)/.test(traccarPath) || /\/positions(?:\?|$)/.test(traccarPath)
                 ? []
                 : /\/reports\//.test(traccarPath)
-                  ? []
+                  // Empty `data` keeps parsers working; softFailed lets the client retry and flag
+                  // the report as incomplete instead of showing "no trips" for a timeout.
+                  ? { softFailed: true, data: [], error: "Traccar report unavailable", upstreamStatus: resp.status }
                   : { error: "Traccar upstream unavailable", details: resp.body, upstreamStatus: resp.status };
             return json(emptyBody, { status: 200 });
           }
@@ -11065,9 +11326,9 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
                   message: String(err?.message ?? err ?? ""),
                   path: traccarPath
                 }
-              : /\/devices(?:\?|$)/.test(traccarPath) ||
-                  /\/positions(?:\?|$)/.test(traccarPath) ||
-                  /\/reports\//.test(traccarPath)
+              : /\/reports\//.test(traccarPath)
+                ? { softFailed: true, data: [], error: "Traccar report failed", message: String(err?.message ?? err ?? "") }
+                : /\/devices(?:\?|$)/.test(traccarPath) || /\/positions(?:\?|$)/.test(traccarPath)
                 ? []
                 : {
                     error: "Traccar proxy failed",
@@ -13971,9 +14232,10 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
 
           if (!segment) {
             if (request.method !== "GET") return badRequest("Use GET for /b2/hierarchy");
-            const actorSeesFullHierarchy =
-              actor.isAdmin || actor.isTenantAdmin || actor.isOwnSupport || actor.isImpersonating;
+            // Impersonation shows exactly the target user's allocation, never the investigator's.
+            const actorSeesFullHierarchy = actor.isAdmin || actor.isTenantAdmin || actor.isOwnSupport;
             const hierarchy = filterHierarchyForRegion(await readHierarchy(env, tenantId), resolveRequestRegion(request));
+            await fillHierarchyDatabaseCreators(env, hierarchy);
             if (actorSeesFullHierarchy) return json(hierarchy);
             const siteRefs = actor.userId ? await readAllAssignedSiteRefsForUser(env, actor.userId) : [];
             const hierarchySiteIds = siteRefs.map((row) => row.siteId).filter(Boolean);
@@ -14208,7 +14470,14 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
               if (existingDb) {
                 return json({ ok: true, database: existingDb, hierarchy, tenantId, reused: true });
               }
-              const database: HierarchyDatabase = { id: newId, name, sites: [] };
+              const createdBy = actor.userId ? (await readRbacUserEmails(env, [actor.userId])).get(actor.userId) ?? "" : "";
+              const database: HierarchyDatabase = {
+                id: newId,
+                name,
+                sites: [],
+                createdAt: new Date().toISOString(),
+                ...(createdBy ? { createdBy } : {})
+              };
               found.org.databases.push(database);
               const saved = await saveHierarchy(env, tenantId, hierarchy, { mode: "merge" });
               try {

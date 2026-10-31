@@ -1,0 +1,17 @@
+# Keep live data, secrets and host-only folders out of the image (they are hostPath mounts in k8s).
+node_modules
+build
+data
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+.env
+.env.*
+reports-archive
+telemetry-archive
+device-artifacts
+camera-recordings
+observability
+*.log
+*.tgz

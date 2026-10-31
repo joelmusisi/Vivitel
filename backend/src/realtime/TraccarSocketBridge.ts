@@ -10,6 +10,7 @@ import {
 } from "./realtimeSources";
 import { normalizeTraccarForwardPayload } from "./traccarForward";
 import { buildTraccarLivePayload, type TraccarLivePayload } from "./traccarLivePayload";
+import { resolveVpsOrigin } from "../shared/vpsOperationalProxy";
 
 const BRIDGE_NAME = "__traccar_socket_bridge__";
 const RECONNECT_ALARM_MS = 15_000;
@@ -19,6 +20,11 @@ const EVENT_RING_MAX = 200;
 const HISTORY_MAX = 40;
 /** Forwarded positions arrive one at a time; push the fleet snapshot at most this often. */
 const FORWARD_FANOUT_MS = 2_000;
+/** History recording: socket positions go to the VPS store in batches (memory only here). */
+const HISTORY_FLUSH_AT = 500;
+const HISTORY_BATCH_MAX = 5_000;
+/** If the VPS is down, keep at most this many positions waiting (oldest dropped first). */
+const HISTORY_BUFFER_CAP = 20_000;
 
 type HistorySource = "socket" | "forward" | "http";
 type HistoryEntry = Record<string, any> & { __receivedAt: string; __source: HistorySource };
@@ -26,6 +32,20 @@ type HistoryEntry = Record<string, any> & { __receivedAt: string; __source: Hist
 type BridgeEnv = RealtimeEnv & {
   REALTIME_HUB?: DurableObjectNamespace;
   TRACCAR_SOCKET_BRIDGE?: DurableObjectNamespace;
+  /** "false" stops sending socket positions to the VPS history store. */
+  TRACCAR_HISTORY_RECORDING?: string;
+};
+
+type HistoryPoint = {
+  deviceId: number;
+  fixTime: string;
+  latitude: number;
+  longitude: number;
+  speed: number;
+  course: number;
+  valid?: boolean;
+  address?: string | null;
+  attributes: Record<string, unknown>;
 };
 
 type InterestMap = Record<string, number>;
@@ -49,6 +69,10 @@ const pickSetCookie = (headers: Headers): string => {
     .join("; ");
 };
 
+/** Errors are shown in Device Health; never echo Traccar tokens or passwords from URLs. */
+const redactSecrets = (text: string) =>
+  text.replace(/([?&](?:token|password|k)=)[^&\s"']+/gi, "$1***").replace(/(\/\/[^:/\s]+:)[^@/\s]+@/g, "$1***@");
+
 export class TraccarSocketBridge implements DurableObject {
   private devices = new Map<number, any>();
   private positions = new Map<number, any>();
@@ -62,6 +86,9 @@ export class TraccarSocketBridge implements DurableObject {
   private history = new Map<number, HistoryEntry[]>();
   private lastSocketAt = "";
   private lastForwardAt = "";
+  private historyBuffer: HistoryPoint[] = [];
+  private historyFlushing = false;
+  private historyStats = { sent: 0, dropped: 0, failedFlushes: 0, lastSentAt: "", lastError: "" };
   private fanOutTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
@@ -137,7 +164,7 @@ export class TraccarSocketBridge implements DurableObject {
         }
         this.lastError = `session HTTP ${resp.status}`;
       } catch (err: any) {
-        this.lastError = String(err?.message ?? err);
+        this.lastError = redactSecrets(String(err?.message ?? err));
       }
     }
     return Boolean(this.cookie);
@@ -271,12 +298,81 @@ export class TraccarSocketBridge implements DurableObject {
     }
     for (const position of positions) {
       if (this.recordPosition(position, "socket")) liveChanged = true;
+      this.bufferHistoryPoint(position);
     }
+    if (this.historyBuffer.length >= HISTORY_FLUSH_AT) void this.flushHistory();
     if (positions.length || devices.length) this.lastSocketAt = new Date().toISOString();
     if (events.length) {
       this.recentEvents = [...this.recentEvents, ...events].slice(-EVENT_RING_MAX);
     }
     return { liveChanged, events };
+  }
+
+  private historyEnabled(): boolean {
+    if (String(this.env.TRACCAR_HISTORY_RECORDING ?? "").trim().toLowerCase() === "false") return false;
+    const key = String(this.env.API_KEY ?? this.env.API_KEY_PERMANENT ?? "").trim();
+    return Boolean(key && resolveVpsOrigin(this.env));
+  }
+
+  private bufferHistoryPoint(position: any) {
+    if (!this.historyEnabled()) return;
+    const deviceId = Number(position?.deviceId);
+    const latitude = Number(position?.latitude);
+    const longitude = Number(position?.longitude);
+    const fixTime = String(position?.fixTime ?? position?.deviceTime ?? "");
+    if (!Number.isFinite(deviceId) || deviceId <= 0 || !fixTime) return;
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return;
+    const attrs = (position?.attributes ?? {}) as Record<string, unknown>;
+    // Only what trips need; keeps the in-memory buffer small.
+    this.historyBuffer.push({
+      deviceId,
+      fixTime,
+      latitude,
+      longitude,
+      speed: Number(position?.speed) || 0,
+      course: Number(position?.course) || 0,
+      valid: position?.valid,
+      address: position?.address ?? null,
+      attributes: {
+        ...(attrs.motion !== undefined ? { motion: attrs.motion } : {}),
+        ...(attrs.ignition !== undefined ? { ignition: attrs.ignition } : {}),
+        ...(attrs.totalDistance !== undefined ? { totalDistance: attrs.totalDistance } : {})
+      }
+    });
+    if (this.historyBuffer.length > HISTORY_BUFFER_CAP) {
+      const overflow = this.historyBuffer.length - HISTORY_BUFFER_CAP;
+      this.historyBuffer.splice(0, overflow);
+      this.historyStats.dropped += overflow;
+    }
+  }
+
+  /** POST buffered positions to the VPS store; on failure they stay queued for the next try. */
+  private async flushHistory() {
+    if (this.historyFlushing || !this.historyBuffer.length || !this.historyEnabled()) return;
+    this.historyFlushing = true;
+    const batch = this.historyBuffer.splice(0, HISTORY_BATCH_MAX);
+    try {
+      const resp = await fetch(`${resolveVpsOrigin(this.env)}/ingest/traccar-positions`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-api-key": String(this.env.API_KEY ?? this.env.API_KEY_PERMANENT ?? "").trim(),
+          "x-vivi-forwarded-by": "traccar-socket-bridge"
+        },
+        body: JSON.stringify({ positions: batch }),
+        signal: AbortSignal.timeout(20_000)
+      });
+      if (!resp.ok) throw new Error(`VPS store HTTP ${resp.status}`);
+      this.historyStats.sent += batch.length;
+      this.historyStats.lastSentAt = new Date().toISOString();
+      this.historyStats.lastError = "";
+    } catch (err: any) {
+      this.historyBuffer.unshift(...batch);
+      this.historyStats.failedFlushes += 1;
+      this.historyStats.lastError = redactSecrets(String(err?.message ?? err)).slice(0, 160);
+    } finally {
+      this.historyFlushing = false;
+    }
   }
 
   private interestedTenants(): string[] {
@@ -349,12 +445,12 @@ export class TraccarSocketBridge implements DurableObject {
       }
 
       const httpUrl = new URL(base.includes("://") ? base : `http://${base}`);
-      const wsProtocol = httpUrl.protocol === "https:" ? "wss:" : "ws:";
+      // Workers open WebSockets with fetch() + Upgrade on an http(s):// URL; ws:// is rejected.
       // AsyncSocketServlet accepts ?token= (preferred) or session cookie.
       const token = String(this.env.TRACCAR_TOKEN ?? "").trim();
       const wsUrl = token
-        ? `${wsProtocol}//${httpUrl.host}/api/socket?token=${encodeURIComponent(token)}`
-        : `${wsProtocol}//${httpUrl.host}/api/socket`;
+        ? `${httpUrl.protocol}//${httpUrl.host}/api/socket?token=${encodeURIComponent(token)}`
+        : `${httpUrl.protocol}//${httpUrl.host}/api/socket`;
 
       try {
         const headers: Record<string, string> = {
@@ -396,7 +492,7 @@ export class TraccarSocketBridge implements DurableObject {
         // Push current cache immediately after connect.
         void this.fanOutLive();
       } catch (err: any) {
-        this.lastError = String(err?.message ?? err);
+        this.lastError = redactSecrets(String(err?.message ?? err));
         this.socket = null;
       }
     })().finally(() => {
@@ -436,6 +532,19 @@ export class TraccarSocketBridge implements DurableObject {
       return new Response(JSON.stringify({ ok: true, tenantId, socket: Boolean(this.socket) }), {
         headers: { "content-type": "application/json" }
       });
+    }
+
+    // Cron wake-up: history recording keeps the socket open even with no Live viewers.
+    if (path.endsWith("/keepalive") || path === "/keepalive") {
+      if (this.historyEnabled()) {
+        await this.connectSocket();
+        await this.ensureAlarm();
+        void this.flushHistory();
+      }
+      return new Response(
+        JSON.stringify({ ok: true, socket: Boolean(this.socket), history: this.historyEnabled(), queued: this.historyBuffer.length }),
+        { headers: { "content-type": "application/json" } }
+      );
     }
 
     if (path.endsWith("/live") || path === "/live" || path === "/") {
@@ -509,7 +618,8 @@ export class TraccarSocketBridge implements DurableObject {
             socket: Boolean(this.socket),
             lastSocketAt: this.lastSocketAt || null,
             lastForwardAt: this.lastForwardAt || null,
-            error: this.lastError || undefined
+            error: this.lastError || undefined,
+            history: { enabled: this.historyEnabled(), queued: this.historyBuffer.length, ...this.historyStats }
           }
         }),
         { headers: { "content-type": "application/json", "cache-control": "no-store" } }
@@ -526,7 +636,8 @@ export class TraccarSocketBridge implements DurableObject {
           interested: Object.keys(this.interested).length,
           lastSocketAt: this.lastSocketAt || null,
           lastForwardAt: this.lastForwardAt || null,
-          error: this.lastError || undefined
+          error: this.lastError || undefined,
+          history: { enabled: this.historyEnabled(), queued: this.historyBuffer.length, ...this.historyStats }
         }),
         { headers: { "content-type": "application/json" } }
       );
@@ -541,7 +652,8 @@ export class TraccarSocketBridge implements DurableObject {
   async alarm(): Promise<void> {
     try {
       this.pruneInterest();
-      const hasInterest = Object.keys(this.interested).length > 0;
+      await this.flushHistory();
+      const hasInterest = Object.keys(this.interested).length > 0 || this.historyEnabled();
       if (!hasInterest) {
         try {
           this.socket?.close();
@@ -558,7 +670,7 @@ export class TraccarSocketBridge implements DurableObject {
         await this.fanOutLive();
       }
     } finally {
-      if (Object.keys(this.interested).length > 0) {
+      if (Object.keys(this.interested).length > 0 || this.historyEnabled()) {
         await this.state.storage.setAlarm(Date.now() + RECONNECT_ALARM_MS);
       }
     }
@@ -580,6 +692,17 @@ export async function registerTraccarLiveInterest(
     });
   } catch {
     // best-effort
+  }
+}
+
+/** Called from the cron so history recording reconnects after deploys and evictions. */
+export async function keepTraccarBridgeAlive(env: { TRACCAR_SOCKET_BRIDGE?: DurableObjectNamespace }): Promise<void> {
+  const ns = env.TRACCAR_SOCKET_BRIDGE;
+  if (!ns) return;
+  try {
+    await ns.get(ns.idFromName(BRIDGE_NAME)).fetch("https://traccar-bridge/keepalive", { method: "POST" });
+  } catch {
+    // best-effort; the next cron run tries again
   }
 }
 

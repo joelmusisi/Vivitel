@@ -307,7 +307,7 @@ const getTimeZoneChoiceLabel = (value: string) => {
 
 const hierarchyUiLabels = {
   dealer: { singular: "Organisation", plural: "Organisations" },
-  organisation: { singular: "Dealer", plural: "Dealers" },
+  organisation: { singular: "Dealer Group", plural: "Dealer Groups" },
   database: { singular: "Database", plural: "Databases" },
   site: { singular: "Site", plural: "Sites" },
   asset: { singular: "Asset", plural: "Assets" }
@@ -2221,7 +2221,7 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
     if (hier && Array.isArray(hier.dealers) && hier.dealers.length > 0) {
       const groupErr = String((apiResult as any)?.traccarGroupError ?? "").trim();
       const gpsErr = String((apiResult as any)?.gpsIotError ?? "").trim();
-      const warning = [groupErr ? `Traccar warning: ${groupErr}` : "", gpsErr ? `GPS IoT warning: ${gpsErr}` : ""].filter(Boolean).join("; ");
+      const warning = [groupErr ? `VIVI warning: ${groupErr}` : "", gpsErr ? `GPS IoT warning: ${gpsErr}` : ""].filter(Boolean).join("; ");
       applyServerHierarchy(hier, warning ? `${successMsg} (${warning})` : successMsg);
       const savedRows = filterDealerRowsForCurrentAccess(mapHierarchyToDealers(hier));
       // Re-read the shared tree, then put back any organisation the US read still omitted.
@@ -2876,7 +2876,7 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
                         const displayName =
                           parsed.siteFamily && parsed.site && parsed.site !== parsed.siteFamily
                             ? parsed.site
-                            : site.name;
+                            : parsed.site || site.name;
                         return (
                     <div key={site.id} className={`org-row ${site.id === activeSiteId ? "active" : ""}`}>
                       <button

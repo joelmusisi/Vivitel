@@ -36,10 +36,41 @@ function readDeviceBindingIdFromComputed(
   return String((attrs as Record<string, unknown>).viviDeviceBindingId ?? "").trim();
 }
 
-function findExistingFuelCapacityAttribute(
+/**
+ * Traccar drops the [vivi:…] description marker and the attributes map, so the binding id is
+ * kept in the visible description too; that is what finds the attribute again on the next save.
+ */
+export function deviceFuelAttributeDescription(bindingId: string, bindingName: string): string {
+  const id = String(bindingId ?? "").trim();
+  const name = String(bindingName ?? "").trim();
+  if (!id) return name ? `${FUEL_CAPACITY_DESCRIPTION} (${name})` : FUEL_CAPACITY_DESCRIPTION;
+  return name ? `${FUEL_CAPACITY_DESCRIPTION} (${name} | ${id})` : `${FUEL_CAPACITY_DESCRIPTION} (${id})`;
+}
+
+/** Description of a computed attribute, without any [vivi:…] marker. */
+function plainDescription(item: { description?: string } | null | undefined): string {
+  return String(item?.description ?? "")
+    .replace(/[vivi:[^]]*]/g, "")
+    .replace(/s{2,}/g, " ")
+    .trim();
+}
+
+/** A per-binding tank formula written by this module (any binding, any version). */
+export function isDeviceBindingFuelAttribute(item: {
+  attribute?: string;
+  description?: string;
+  attributes?: Record<string, unknown>;
+}): boolean {
+  if (String(item?.attribute ?? "").trim() !== FUEL_CAPACITY_ATTRIBUTE) return false;
+  if (readDeviceBindingIdFromComputed(item)) return true;
+  if (readViviLibraryIdFromComputedItem(item).startsWith("device-fuel:")) return true;
+  return plainDescription(item).startsWith(`${FUEL_CAPACITY_DESCRIPTION} (`);
+}
+
+export function findExistingFuelCapacityAttribute(
   items: TraccarComputedAttribute[],
   bindingId: string,
-  tenantId: string
+  bindingName: string
 ): TraccarComputedAttribute | null {
   const libraryId = deviceFuelLibraryId(bindingId);
   const byLibrary =
@@ -54,17 +85,69 @@ function findExistingFuelCapacityAttribute(
   });
   if (byBinding) return byBinding;
 
-  // Legacy single fuelLevel attribute from notification-library sync for this tenant.
+  // The description carries the binding id (the name part may have been renamed since). Never adopt
+  // a shared or legacy fuelLevel attribute (site library row, another binding, an old trial):
+  // every device linked to it would get this binding's formula.
+  const id = String(bindingId ?? "").trim();
+  if (!id) return null;
+  const exact = deviceFuelAttributeDescription(id, bindingName);
+  const withoutName = deviceFuelAttributeDescription(id, "");
   return (
     items.find((item) => {
-      const attr = String(item.attribute ?? "").trim();
-      if (attr !== FUEL_CAPACITY_ATTRIBUTE) return false;
-      const kind = String(item.attributes?.viviComputeKind ?? "").trim().toLowerCase();
-      if (kind !== "fuel-level") return false;
-      const itemTenant = String(item.attributes?.viviTenantId ?? "").trim();
-      return !itemTenant || itemTenant === tenantId;
+      if (String(item.attribute ?? "").trim() !== FUEL_CAPACITY_ATTRIBUTE) return false;
+      const description = plainDescription(item);
+      return description === exact || description === withoutName || description.endsWith(` | ${id})`);
     }) ?? null
   );
+}
+
+const FUEL_OUTPUT_KEYS = new Set(["fuel", "fuellevel", "fuel_level"]);
+
+type ComputedLike = { id?: number | string; attribute?: string; description?: string; attributes?: Record<string, unknown> };
+
+/**
+ * Whether a computed attribute must not run on a device compiled with this binding's fuel formula.
+ * With a binding formula: every other tank-fuel output (another binding's formula, the site
+ * library "Fuel level" row whose formula follows whichever group compiled last, old trials).
+ * Without one: only other bindings' formulas; hand-made fuel formulas are left alone.
+ */
+function isForeignFuelAttribute(item: ComputedLike, fuelId: number | null): boolean {
+  const id = positiveId(item?.id);
+  if (!id || id === fuelId) return false;
+  if (fuelId) return FUEL_OUTPUT_KEYS.has(String(item?.attribute ?? "").trim().toLowerCase());
+  return isDeviceBindingFuelAttribute(item);
+}
+
+/**
+ * Formulas linked to a device that also write tank fuel but are not the device binding's own.
+ * Only these get unlinked from the device on compile; the formulas themselves are never deleted.
+ */
+export function selectStaleFuelAttributeIds(
+  linkedAttributes: ComputedLike[],
+  fuelAttributeId: number | null | undefined
+): number[] {
+  const fuelId = positiveId(fuelAttributeId);
+  return linkedAttributes
+    .filter((item) => isForeignFuelAttribute(item, fuelId))
+    .map((item) => Math.trunc(Number(item.id)));
+}
+
+/** Drop other fuel formulas from the ids a compile links, so a device gets only its binding's. */
+export function excludeForeignFuelAttributeIds(
+  attributeIds: number[],
+  catalog: ComputedLike[],
+  fuelAttributeId: number | null | undefined
+): number[] {
+  const fuelId = positiveId(fuelAttributeId);
+  const byId = new Map<number, ComputedLike>();
+  for (const item of catalog) {
+    const id = positiveId(item?.id);
+    if (id) byId.set(Math.trunc(id), item);
+  }
+  return attributeIds.filter((id) => {
+    const item = byId.get(Math.trunc(id));
+    return !item || !isForeignFuelAttribute(item, fuelId);
+  });
 }
 
 export function buildFuelCapacityComputedAttributePayload(
@@ -82,9 +165,7 @@ export function buildFuelCapacityComputedAttributePayload(
   if (!expression || expression === "null") return null;
 
   const bindingName = String(binding.name ?? "").trim();
-  const description = bindingName
-    ? `${FUEL_CAPACITY_DESCRIPTION} (${bindingName})`
-    : FUEL_CAPACITY_DESCRIPTION;
+  const description = deviceFuelAttributeDescription(bindingId, bindingName);
   const libraryId = deviceFuelLibraryId(bindingId);
 
   return {
@@ -120,7 +201,7 @@ export type SyncFuelCapacityResult = {
 
 /**
  * When a device binding Fuel line is configured and saved, create/update the
- * Traccar "Fuel capacity" computed attribute (attribute key: fuelLevel).
+ * "Fuel capacity" computed attribute (attribute key: fuelLevel), one per binding.
  */
 export async function syncFuelCapacityComputedAttributeFromDeviceBinding(
   binding: DeviceBindingLike
@@ -143,7 +224,7 @@ export async function syncFuelCapacityComputedAttributeFromDeviceBinding(
   try {
     const items = await getTraccarComputedAttributes();
     const bindingId = String(binding.id ?? "").trim();
-    const existing = findExistingFuelCapacityAttribute(items, bindingId, tenantId);
+    const existing = findExistingFuelCapacityAttribute(items, bindingId, String(binding.name ?? ""));
     const existingId = positiveId(existing?.id);
 
     if (existingId) {

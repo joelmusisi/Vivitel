@@ -75,7 +75,11 @@ export function parseViviSiteLabel(raw: string): {
     if (siteFamily && site) return { siteFamily, site, siteFull };
   }
 
-  const codeMatch = siteFull.match(/^((?:CPP|EACOP|XN)(?:[_\-][A-Za-z0-9]+)?)\b(.*)$/i);
+  // Legacy "XN_Decommissioned" site: show as "Decommissioned", never as an "XN" family group.
+  const legacyDecommissioned = siteFull.match(/^XN[_\-\s]+(.*decommission.*)$/i);
+  if (legacyDecommissioned) return { siteFamily: "", site: legacyDecommissioned[1].trim(), siteFull };
+
+  const codeMatch = siteFull.match(/^((?:CPP|EACOP)(?:[_\-][A-Za-z0-9]+)?)\b(.*)$/i);
   if (codeMatch) {
     const siteFamily = String(codeMatch[1] || "").trim();
     const rest = String(codeMatch[2] || "")
@@ -163,10 +167,10 @@ export function buildViviCategoryTree(
       const orgName = String(org?.name ?? "").trim();
       if (!orgId && !orgName) continue;
 
-      // Operator-facing: organisation row is labelled "Dealer".
+      // Operator-facing: organisation row is labelled "Dealer Group".
       const dealerNode: ViviCategoryNode = {
         id: orgId || `dealer:${orgName}`,
-        label: orgName || "Dealer",
+        label: orgName || "Dealer Group",
         level: "dealer",
         entityId: orgId || undefined,
         children: []

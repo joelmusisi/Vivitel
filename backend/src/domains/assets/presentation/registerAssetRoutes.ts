@@ -23,7 +23,7 @@ interface RegisterAssetRoutesDeps {
   ) => { inUse: boolean; id?: string; tenantId?: string };
   listConfigGroups: (tenant: string) => any[];
   resolveByNameOrId: (groups: any[], value: string) => any;
-  listAssetIdsForTenant: (tenant: string, raw?: string) => number[];
+  listAssetIdsForTenant: (tenant: string, raw?: string, site?: unknown) => number[];
   nextAvailableNumericId: (usedIds: number[]) => number;
   cache: {
     get: (key: string) => Promise<string | null>;
@@ -335,9 +335,9 @@ export function registerAssetRoutes(deps: RegisterAssetRoutesDeps): void {
       // ignore
     }
 
-    const usedAssetIds = listAssetIdsForTenant(tenant, raw);
-    const isExistingIdUnique = existingNumericAssetId > 0 && usedAssetIds.filter((n) => n === existingNumericAssetId).length <= 1;
-    const assetId = isExistingIdUnique ? existingNumericAssetId : nextAvailableNumericId(usedAssetIds);
+    // Asset IDs are permanent: keep the stored ID; a new asset gets the next number in its site
+    // from normalizeAssetIdsForTenant (assign-only, never renumbers).
+    const assetId = existingNumericAssetId > 0 ? existingNumericAssetId : 0;
     upsertAsset(tenant, id, { ...body, id, assetId });
     normalizeAssetIdsForTenant(tenant);
     const saved = db.prepare("SELECT data FROM assets WHERE tenant_id = ? AND id = ? ORDER BY updated_at DESC LIMIT 1").get(tenant, id);

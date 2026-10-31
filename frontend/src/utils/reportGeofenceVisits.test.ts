@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 
 /** Mirror of UK getTraccarGeofences enter/exit pairing used by Routes Dwell / Locations Not Visited. */
 function pairGeofenceVisits(

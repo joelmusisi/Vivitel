@@ -1,18 +1,32 @@
-# Industry-standard defaults for Vivitel on a single VPS (k3s) or multi-node cluster.
-# Control plane = Kubernetes brain; worker nodes = muscle that run these pods.
+# Vivitel on the production VPS (k3s, single node). Defaults match the live systemd install
+# so a cutover keeps the same database, archives, device ports and secrets.
 
 global:
   image:
-    repository: ghcr.io/vivitel/vivitel-vps
+    # Built on the VPS by deploy/helm/build-image-on-vps.sh and imported into k3s containerd.
+    repository: vivitel-vps
     tag: latest
-    pullPolicy: IfNotPresent
+    pullPolicy: Never
   namespace: vivitel
 
-# Shared hostPath for single-node SQLite (WAL + busy_timeout enabled in app).
-persistence:
-  enabled: true
-  hostPath: /opt/vivitel/data
-  size: 40Gi
+# false = install everything with 0 app replicas (safe pre-stage while systemd still serves).
+# cutover-on-vps.sh flips this to true after stopping vivi-telematic.service.
+cutover: false
+
+# Same uid/gid as the systemd `node` user so files on the host keep their owner.
+podSecurityContext:
+  runAsUser: 999
+  runAsGroup: 983
+  fsGroup: 983
+
+# hostPath mounts — the live data the systemd service uses today.
+storage:
+  data: /opt/Vivitel/backend/data
+  reportsArchive: /opt/Vivitel/backend/reports-archive
+  telemetryArchive: /opt/Vivitel/backend/telemetry-archive
+  deviceArtifacts: /opt/Vivitel/backend/device-artifacts
+  cameraRecordings: /opt/Vivitel/backend/camera-recordings
+  dbFile: vivi.db
 
 valkey:
   enabled: true
@@ -25,18 +39,19 @@ valkey:
       cpu: "1"
       memory: 512Mi
 
-# Module split — each Deployment is independent so LB overload on one does not kill others.
+# Module split — same image, VIVI_SERVICE_ROLE selects routes.
 services:
   track:
     enabled: true
     role: track
+    # Single writer: owns device TCP ingest (hostPorts), the realtime WebSocket hub,
+    # the Traccar outbox and archive promotion timers. Never scale above 1.
     replicas: 1
-    # TCP ingest + SQLite writes: keep 1 writer replica on single-node.
+    strategy: Recreate
+    # Device TCP listeners (TELTONIKA/CONCOX/QUECLINK/JT808 ports in .env.vps), exposed on the host.
+    tcpPorts: [5013, 5015, 5021, 5027]
     autoscaling:
       enabled: false
-      minReplicas: 1
-      maxReplicas: 2
-      targetCPUUtilizationPercentage: 70
     resources:
       requests:
         cpu: 250m
@@ -51,7 +66,7 @@ services:
     autoscaling:
       enabled: true
       minReplicas: 2
-      maxReplicas: 6
+      maxReplicas: 4
       targetCPUUtilizationPercentage: 65
       targetMemoryUtilizationPercentage: 80
     resources:
@@ -68,7 +83,7 @@ services:
     autoscaling:
       enabled: true
       minReplicas: 2
-      maxReplicas: 8
+      maxReplicas: 4
       targetCPUUtilizationPercentage: 65
       targetMemoryUtilizationPercentage: 80
     resources:
@@ -81,20 +96,22 @@ services:
   deliver:
     enabled: true
     role: deliver
-    replicas: 2
+    replicas: 1
     autoscaling:
       enabled: true
-      minReplicas: 2
-      maxReplicas: 6
+      minReplicas: 1
+      maxReplicas: 3
       targetCPUUtilizationPercentage: 70
     resources:
       requests:
-        cpu: 150m
+        cpu: 100m
         memory: 256Mi
       limits:
         cpu: "1"
         memory: 1Gi
 
+# Non-secret defaults. Values in the live .env.vps secret override these, except the
+# keys under `forcedEnv`, which every pod must get regardless of .env.vps.
 env:
   NODE_ENV: production
   PORT: "8787"
@@ -103,33 +120,21 @@ env:
   VPS_RATE_LIMIT_ENABLED: "true"
   VPS_RATE_LIMIT_MAX: "600"
   VPS_RATE_LIMIT_WINDOW_MS: "60000"
+
+forcedEnv:
   VALKEY_URL: "redis://valkey:6379"
-  WORKER_TELEMETRY_FORWARD_URL: "https://api.vivitelematics.ca/ingest/telemetry"
 
 secrets:
-  ADMIN_EMAIL: "admin@example.com"
-  ADMIN_PASSWORD_HASH: "replace-me"
-  API_KEY: "replace-me"
-  # Backblaze B2 — set real values in a private values override (do not commit secrets).
-  B2_KEY_ID: ""
-  B2_APP_KEY: ""
-  B2_BUCKET: ""
-  B2_REGION: "ca-east-006"
-  B2_ENDPOINT: "https://s3.ca-east-006.backblazeb2.com"
-  B2_TRACK_KEY_ID: ""
-  B2_TRACK_APP_KEY: ""
-  B2_BUCKET_TRACK: "VIVI-TRACK"
-  B2_REPORTS_KEY_ID: ""
-  B2_REPORTS_APP_KEY: ""
-  B2_BUCKET_REPORTS: "Vivi-Reports"
-  REPORT_ARCHIVE_HOT_DAYS: "90"
+  # Created from /opt/Vivitel/backend/.env.vps by cutover scripts (kubectl create secret --from-env-file).
+  # Secrets are never stored in this chart.
+  existingSecret: vivitel-env
 
 ingress:
   enabled: true
   className: nginx
-  host: vps.vivitelematics.ca
+  host: vps-api.vivitelematics.ca
   additionalHosts:
-    - vps-api.vivitelematics.ca
+    - vps.vivitelematics.ca
   annotations:
     nginx.ingress.kubernetes.io/proxy-body-size: "64m"
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
@@ -138,14 +143,17 @@ ingress:
     # Retry next upstream when a pod is overloaded / restarting (self-heal at LB).
     nginx.ingress.kubernetes.io/proxy-next-upstream: "error timeout http_502 http_503 http_504"
     nginx.ingress.kubernetes.io/proxy-next-upstream-tries: "3"
-    nginx.ingress.kubernetes.io/affinity: "cookie"
-    nginx.ingress.kubernetes.io/session-cookie-name: "VIVI_AFFINITY"
     nginx.ingress.kubernetes.io/load-balance: "ewma"
+
+# Ingress-NGINX controller NodePorts; Caddy keeps TLS on :443 and proxies here.
+ingressController:
+  httpNodePort: 30080
+  httpsNodePort: 30443
 
 probes:
   startup:
     path: /health/live
-    failureThreshold: 30
+    failureThreshold: 60
     periodSeconds: 5
   liveness:
     path: /health/live
@@ -163,3 +171,36 @@ podDisruptionBudget:
   minAvailable: 1
 
 terminationGracePeriodSeconds: 45
+
+# Path prefix → module. Derived from the VIVI_SERVICE_ROLE gates in backend/src/vps_server.ts.
+# Longest prefix wins. Realtime (WebSocket hub + /operational/realtime notify) must stay on
+# track: the hub keeps sockets in memory, so notify and sockets have to share one pod.
+routes:
+  track:
+    - /ws
+    - /stream
+    - /realtime
+    - /operational/realtime
+    - /ingest
+    - /device
+    - /admin
+    - /downloads
+    - /camera
+    - /intercom
+    - /d1/assets
+    - /d1/cameras
+  analyse:
+    - /telemetry
+    - /reports
+  deliver:
+    - /deliver
+  control:
+    - /d1
+    - /kv
+    - /pat
+    - /rbac
+    - /support
+    - /auth
+    - /config
+    - /operational
+    - /

@@ -131,6 +131,11 @@ export const STREAM_LIVE_MAX_DEVICES_PER_POLL = 400;
 export const STREAM_LIVE_EVENTS_DEVICES_PER_REQUEST = 40;
 /** Overlap successive polls so boundary events are not skipped between ticks. */
 export const STREAM_LIVE_POLL_OVERLAP_MS = 3_000;
+/**
+ * HTTP catch-up cadence while the realtime socket is open. The socket's Traccar event
+ * window can arrive empty, so never rely on it alone or cards freeze at the last poll.
+ */
+export const STREAM_LIVE_WS_CATCHUP_MS = 60_000;
 
 const normalizeEventLabel = (value: string) =>
   String(value ?? "")
@@ -1161,29 +1166,63 @@ export function playStreamBell(): void {
     if (!AudioContextCtor) return;
     if (!audioContext) audioContext = new AudioContextCtor();
     const context = audioContext;
-    const startTone = (offsetSeconds: number, frequency: number, durationSeconds: number) => {
-      const oscillator = context.createOscillator();
-      const gain = context.createGain();
-      oscillator.type = "sine";
-      oscillator.frequency.value = frequency;
-      oscillator.connect(gain);
-      gain.connect(context.destination);
+    // Bell strike: a sine fundamental plus two quieter overtones, near-instant attack, quick ring-out.
+    const strike = (offsetSeconds: number, frequency: number, peak: number, decaySeconds: number) => {
       const startAt = context.currentTime + offsetSeconds;
-      gain.gain.setValueAtTime(0.0001, startAt);
-      gain.gain.exponentialRampToValueAtTime(0.25, startAt + 0.01);
-      gain.gain.exponentialRampToValueAtTime(0.0001, startAt + durationSeconds);
-      oscillator.start(startAt);
-      oscillator.stop(startAt + durationSeconds + 0.02);
+      const partials: Array<[ratio: number, level: number, decay: number]> = [
+        [1, 1, 1],
+        [2.01, 0.35, 0.6],
+        [3.98, 0.12, 0.35]
+      ];
+      for (const [ratio, level, decay] of partials) {
+        const oscillator = context.createOscillator();
+        const gain = context.createGain();
+        oscillator.type = "sine";
+        oscillator.frequency.value = frequency * ratio;
+        oscillator.connect(gain);
+        gain.connect(context.destination);
+        const ringOut = decaySeconds * decay;
+        gain.gain.setValueAtTime(0.0001, startAt);
+        gain.gain.exponentialRampToValueAtTime(peak * level, startAt + 0.004);
+        gain.gain.exponentialRampToValueAtTime(0.0001, startAt + ringOut);
+        oscillator.start(startAt);
+        oscillator.stop(startAt + ringOut + 0.02);
+      }
     };
+    // Bright, quick rising chime (C6 → G6 → C7), about half a second in all.
     const ring = () => {
-      startTone(0, 880, 0.22);
-      startTone(0.25, 1175, 0.3);
+      strike(0, 1046.5, 0.16, 0.32);
+      strike(0.085, 1568, 0.16, 0.34);
+      strike(0.17, 2093, 0.14, 0.5);
     };
     if (context.state === "running") ring();
     else void context.resume().then(ring).catch(() => undefined);
   } catch {
     // Browsers may block autoplay until user gesture.
   }
+}
+
+/**
+ * One bell when the Streams page opens, whether or not any stream is set up.
+ * Browsers mute sound until the user has clicked or pressed a key on the page,
+ * so on a fresh load the bell rings on that first click / key press instead.
+ * Returns a cleanup for the waiting listener.
+ */
+export function playStreamOpenBell(): () => void {
+  if (typeof window === "undefined") return () => undefined;
+  const activation = (navigator as Navigator & { userActivation?: { hasBeenActive?: boolean } }).userActivation;
+  if (activation?.hasBeenActive !== false) {
+    playStreamBell();
+    return () => undefined;
+  }
+  const gestures: Array<keyof WindowEventMap> = ["pointerdown", "keydown", "touchstart"];
+  const cleanup = () => gestures.forEach((name) => window.removeEventListener(name, onGesture));
+  function onGesture() {
+    cleanup();
+    playStreamBell();
+  }
+  gestures.forEach((name) => window.addEventListener(name, onGesture, { passive: true }));
+  return cleanup;
 }
 
 export function resumeStreamAudio(): void {

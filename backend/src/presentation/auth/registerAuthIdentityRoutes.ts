@@ -1,6 +1,6 @@
 import type { Express, Request, Response } from "express";
 import { forgetAdminSessionToken, rememberAdminSessionToken } from "../../shared/api-key";
-import { standardRoleAllowsPage } from "../../shared/standardRoles";
+import { mergeRolePermissionRows } from "../../shared/buttonPermissions";
 
 interface RegisterAuthIdentityRoutesDeps {
   app: Express;
@@ -14,6 +14,7 @@ interface RegisterAuthIdentityRoutesDeps {
   listRbacRolesForTenant?: (tenantId: string) => any[];
   listRoleAssignmentsForTenant?: (tenantId: string) => any[];
   listGroupRoleLinksForTenant?: (tenantId: string) => any[];
+  listGroupUserLinksForTenant?: (tenantId: string) => any[];
   persistBindingToDb: (type: string, record: any) => void;
   loadBindingsFromDb: (type: string) => any[];
   deleteBindingFromDb: (type: string, id: string) => void;
@@ -60,6 +61,7 @@ export function registerAuthIdentityRoutes(deps: RegisterAuthIdentityRoutesDeps)
     listRbacRolesForTenant,
     listRoleAssignmentsForTenant,
     listGroupRoleLinksForTenant,
+    listGroupUserLinksForTenant,
     persistBindingToDb,
     loadBindingsFromDb,
     deleteBindingFromDb,
@@ -105,6 +107,12 @@ export function registerAuthIdentityRoutes(deps: RegisterAuthIdentityRoutesDeps)
           .map((value: unknown) => String(value ?? "").trim())
           .filter(Boolean)
       );
+      // Members added from the security group editor are stored as group links, not on the assignment.
+      for (const link of listGroupUserLinksForTenant?.(tenantId) ?? []) {
+        if (String((link as any)?.userId ?? "").trim() !== userId) continue;
+        const groupId = String((link as any)?.groupId ?? "").trim();
+        if (groupId) groupIds.add(groupId);
+      }
       if (groupIds.size > 0) {
         for (const link of listGroupRoleLinksForTenant(tenantId) ?? []) {
           const groupId = String((link as any)?.groupId ?? "").trim();
@@ -116,26 +124,17 @@ export function registerAuthIdentityRoutes(deps: RegisterAuthIdentityRoutesDeps)
 
     if (roleIds.size === 0) return [];
 
-    const rolesById = new Map(
-      (listRbacRolesForTenant?.(tenantId) ?? []).map((role: any) => [String(role?.id ?? "").trim(), role])
-    );
-
-    const grouped = new Map<string, { pagePath: string; view: boolean; edit: boolean; delete: boolean }>();
-    for (const row of listRbacRolePermsForTenant(tenantId) ?? []) {
-      const roleId = String((row as any)?.roleId ?? "").trim();
-      const pagePath = String((row as any)?.pagePath ?? "").trim();
-      if (!roleIds.has(roleId) || !pagePath) continue;
-      const role = rolesById.get(roleId);
-      if (!standardRoleAllowsPage(String((role as any)?.standardRoleKey ?? ""), pagePath, String((role as any)?.name ?? ""))) {
-        continue;
-      }
-      const current = grouped.get(pagePath) ?? { pagePath, view: false, edit: false, delete: false };
-      current.view = current.view || toPermissionFlag((row as any)?.canView ?? (row as any)?.view);
-      current.edit = current.edit || toPermissionFlag((row as any)?.canEdit ?? (row as any)?.edit);
-      current.delete = current.delete || toPermissionFlag((row as any)?.canDelete ?? (row as any)?.delete);
-      grouped.set(pagePath, current);
-    }
-    return Array.from(grouped.values()).filter((row) => row.view || row.edit || row.delete);
+    // Every page and button checked on an assigned role is granted; nothing is filtered by role name.
+    const rows = (listRbacRolePermsForTenant(tenantId) ?? [])
+      .map((row: any) => ({
+        roleId: String(row?.roleId ?? "").trim(),
+        pagePath: String(row?.pagePath ?? "").trim(),
+        view: toPermissionFlag(row?.canView ?? row?.view),
+        edit: toPermissionFlag(row?.canEdit ?? row?.edit),
+        delete: toPermissionFlag(row?.canDelete ?? row?.delete)
+      }))
+      .filter((row) => row.pagePath && roleIds.has(row.roleId));
+    return mergeRolePermissionRows(rows).filter((row) => row.view || row.edit || row.delete);
   };
 
   const readCachedJson = async <T>(key: string): Promise<T | null> => {

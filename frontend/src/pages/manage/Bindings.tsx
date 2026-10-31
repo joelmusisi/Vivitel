@@ -63,6 +63,12 @@ import { showToast } from "../../utils/toast";
 import { runOptimisticUpdate } from "../../utils/optimisticUpdate";
 import { cleanupLocationLibraryTemplateBindings, loadLocationGeofences } from "../../utils/locationGeofences";
 import {
+  LEGACY_DEFAULT_OVERSPEED_KPH,
+  parseSpeedKph,
+  resolveLocationOverspeed,
+  type LocationSpeedSource
+} from "../../utils/locationOverspeed";
+import {
   beginSaving,
   endSavingDone,
   endSavingError,
@@ -119,6 +125,8 @@ type LocationConfig = {
 type LocationSettings = {
   overSpeedKph: number;
   bufferKph: number;
+  /** "library" follows the Location Library speed; "binding" = typed in Location settings. */
+  speedSource?: LocationSpeedSource;
   warningDelay: { minutes: number; seconds: number };
   recordingDelay: { minutes: number; seconds: number };
   activeMessage: {
@@ -1291,6 +1299,7 @@ export default function Bindings() {
   const [locationSettingsModalOpen, setLocationSettingsModalOpen] = useState(false);
   const [locationSettingsTarget, setLocationSettingsTarget] = useState<{ bindingId: string; locationId: string } | null>(null);
   const [locationSettingsDraft, setLocationSettingsDraft] = useState<LocationSettings | null>(null);
+  const locationSettingsOpenedKphRef = useRef(0);
 
   const frequencyOptions = [
     "Not connected",
@@ -1939,11 +1948,11 @@ export default function Bindings() {
       if (idx >= 0) {
         list.splice(idx, 1);
       } else {
-        const librarySpeed = Number(location.speed);
-        const overSpeedKph = Number.isFinite(librarySpeed) && librarySpeed > 0 ? librarySpeed : 20;
+        const overSpeedKph = parseSpeedKph(location.speed) || LEGACY_DEFAULT_OVERSPEED_KPH;
         list.push({ id: location.id, name: location.name, settings: {
           overSpeedKph,
           bufferKph: 0,
+          speedSource: "library",
           warningDelay: { minutes: 0, seconds: 0 },
           recordingDelay: { minutes: 0, seconds: 5 },
           activeMessage: { priority: 'Normal', basedOnDuration: false, duration: { minutes: 0, seconds: 0 }, basedOnSpeed: false, speedKph: overSpeedKph }
@@ -1959,13 +1968,18 @@ export default function Bindings() {
       locationDraftsById[bindingId]
       ?? (Array.isArray((row as any)?.locationsConfig) ? (row as any).locationsConfig : []);
     const cfg = configs.find((c) => c.id === locationId);
-    setLocationSettingsDraft(cfg?.settings ?? {
-      overSpeedKph: 20,
+    const library = allLocations.find((loc) => loc.id === locationId || loc.name === cfg?.name);
+    const stored: LocationSettings = cfg?.settings ?? {
+      overSpeedKph: LEGACY_DEFAULT_OVERSPEED_KPH,
       bufferKph: 0,
       warningDelay: { minutes: 0, seconds: 0 },
       recordingDelay: { minutes: 0, seconds: 5 },
-      activeMessage: { priority: 'Normal', basedOnDuration: false, duration: { minutes: 0, seconds: 0 }, basedOnSpeed: false, speedKph: 20 }
-    });
+      activeMessage: { priority: 'Normal', basedOnDuration: false, duration: { minutes: 0, seconds: 0 }, basedOnSpeed: false, speedKph: LEGACY_DEFAULT_OVERSPEED_KPH }
+    };
+    // Show the speed compile will actually use (Location Library speed unless overridden here).
+    const effectiveKph = resolveLocationOverspeed({ ...stored, bufferKph: 0 }, library?.speed).baseKph || stored.overSpeedKph;
+    locationSettingsOpenedKphRef.current = effectiveKph;
+    setLocationSettingsDraft({ ...stored, overSpeedKph: effectiveKph });
     setLocationSettingsTarget({ bindingId, locationId });
     setLocationSettingsModalOpen(true);
   };
@@ -2018,7 +2032,10 @@ export default function Bindings() {
       showToast("Selected location is no longer part of this binding.", "error");
       return;
     }
-    list[idx] = { ...list[idx], settings: locationSettingsDraft };
+    const speedEdited = locationSettingsDraft.overSpeedKph !== locationSettingsOpenedKphRef.current;
+    const speedSource: LocationSpeedSource =
+      speedEdited || locationSettingsDraft.speedSource === "binding" ? "binding" : "library";
+    list[idx] = { ...list[idx], settings: { ...locationSettingsDraft, speedSource } };
     setLocationDraftsById((cur) => ({ ...(cur ?? {}), [bindingId]: list }));
     setLocationSettingsModalOpen(false);
     setLocationSettingsTarget(null);
@@ -2630,7 +2647,7 @@ export default function Bindings() {
     <div className="page bindings-page">
       {!isDatabaseTenant(String(getTenantId() ?? "").trim()) ? (
         <div className="bindings-empty" style={{ marginBottom: 16 }}>
-          Select a database in the organisation ribbon before managing bindings. Each database keeps its own bindings.
+          Select a database in the organisation ribbon before managing bindings.
         </div>
       ) : null}
       <section className="bindings-card">

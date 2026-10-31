@@ -21,6 +21,8 @@ type AdminPageConfig = {
   columns: string[];
   rows: AdminRow[];
   statusOptions?: string[];
+  /** Show status as plain text instead of a coloured pill. */
+  plainStatus?: boolean;
   formFields?: { label: string; placeholder?: string; options?: string[] }[];
 };
 
@@ -33,6 +35,11 @@ const buildDealerRows = (hierarchy: HierarchyRoot): AdminRow[] =>
       status: "active"
     }));
 
+const formatCreatedDate = (value?: string) => {
+  const date = value ? new Date(value) : null;
+  return date && !Number.isNaN(date.getTime()) ? date.toLocaleDateString("en-GB") : "—";
+};
+
 const buildDatabaseRows = (hierarchy: HierarchyRoot): AdminRow[] => {
   const rows: AdminRow[] = [];
   for (const dealer of hierarchy.dealers ?? []) {
@@ -42,7 +49,14 @@ const buildDatabaseRows = (hierarchy: HierarchyRoot): AdminRow[] => {
         if (!name) continue;
         rows.push({
           id: db.id,
-          cells: [name, dealer.name, String(org.name ?? "").trim() || "—", "—", "Active"],
+          cells: [
+            name,
+            dealer.name,
+            String(org.name ?? "").trim() || "—",
+            formatCreatedDate(db.createdAt),
+            String(db.createdBy ?? "").trim() || "—",
+            "Active"
+          ],
           status: "healthy"
         });
       }
@@ -80,14 +94,14 @@ const pageConfigs: Record<string, AdminPageConfig> = {
   "/Control/operations/database-administration": {
     title: "Database administration",
     pathLabel: "Control / Operations / Database administration",
-    columns: ["Database Name", "Dealer", "Organisations", "Owner", "Status", "Actions"],
+    columns: ["Database Name", "Dealer", "Organisations", "Date created", "Created by", "Status", "Actions"],
     rows: [],
     statusOptions: ["healthy", "warning"],
+    plainStatus: true,
     formFields: [
       { label: "Database Name", placeholder: "Database name" },
       { label: "Dealer" },
-      { label: "Organisations", placeholder: "Organisation name" },
-      { label: "Owner", placeholder: "Platform" }
+      { label: "Organisations", placeholder: "Organisation name" }
     ]
   },
   "/Control/operations/dealer-administration": {
@@ -260,7 +274,10 @@ export default function OperationsAdmin() {
       const columns = page?.columns ?? [];
       const index = columns.indexOf(key);
       if (index < 0) return "";
-      return row.cells[index] ?? "";
+      const value = row.cells[index] ?? "";
+      // dd/mm/yyyy sorts by day; sort created dates as yyyy-mm-dd.
+      if (key === "Date created") return value.split("/").reverse().join("-");
+      return value;
     },
     [page]
   );
@@ -488,7 +505,7 @@ export default function OperationsAdmin() {
                     );
                   }
                   const cellValue = row.cells[index] ?? "";
-                  if (col === "Status") {
+                  if (col === "Status" && !page.plainStatus) {
                     const status = row.status ?? cellValue.toLowerCase();
                     return (
                       <span key={`${row.id}-${col}`} className={`admin-pill ${status}`}>

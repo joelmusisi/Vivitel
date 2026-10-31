@@ -1,8 +1,38 @@
-import { useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import {
+  clearAdaInsights,
+  getAdaInsights,
+  subscribeAdaInsights,
+  type AdaInsight
+} from "../utils/adaInsights";
+import { subscribeScopeChange } from "../utils/tenantContext";
+
+type AdaMessage = { role: "user" | "assistant"; content: string; insights?: AdaInsight[] };
+
+const DATA_QUESTION = /fuel|sensor|calibrat|data|graph|chart|refill|drain|io6|tank|wrong|issue|problem/i;
+
+let insightsSnapshot: AdaInsight[] = getAdaInsights();
+const subscribeSnapshot = (onChange: () => void) =>
+  subscribeAdaInsights(() => {
+    insightsSnapshot = getAdaInsights();
+    onChange();
+  });
+const readSnapshot = () => insightsSnapshot;
+
+const insightSummary = (insights: AdaInsight[]): AdaMessage =>
+  insights.length
+    ? {
+        role: "assistant",
+        content: `I found ${insights.length} data problem${insights.length === 1 ? "" : "s"} worth fixing:`,
+        insights
+      }
+    : { role: "assistant", content: "I have not spotted any data problems on the pages you opened so far." };
 
 export function AdaAssistant() {
   const [isOpen, setIsOpen] = useState(false);
-  const [messages, setMessages] = useState<Array<{ role: "user" | "assistant"; content: string }>>([
+  const insights = useSyncExternalStore(subscribeSnapshot, readSnapshot, readSnapshot);
+  const [seenKey, setSeenKey] = useState("");
+  const [messages, setMessages] = useState<AdaMessage[]>([
     {
       role: "assistant",
       content: "I'm Ada Assistant, your AI guide for the fleet management system. How can I help you today?"
@@ -10,22 +40,34 @@ export function AdaAssistant() {
   ]);
   const [inputValue, setInputValue] = useState("");
 
-  const handleSendMessage = () => {
-    if (!inputValue.trim()) return;
+  // Findings belong to one site; a site or organisation switch clears them.
+  useEffect(() => subscribeScopeChange(() => clearAdaInsights()), []);
 
-    setMessages((prev) => [
-      ...prev,
-      { role: "user", content: inputValue }
-    ]);
+  // Opening Ada with new findings shows them straight away.
+  const insightsKey = insights.map((insight) => `${insight.id}@${insight.atMs ?? 0}`).join("|");
+  useEffect(() => {
+    if (!isOpen || insightsKey === seenKey) return;
+    setSeenKey(insightsKey);
+    if (insights.length) setMessages((prev) => [...prev, insightSummary(insights)]);
+  }, [isOpen, insights, insightsKey, seenKey]);
 
-    // Simulate AI response
+  const badgeCount = !isOpen && insightsKey !== seenKey ? insights.length : 0;
+
+  const reply = (question: string) => {
+    setMessages((prev) => [...prev, { role: "user", content: question }]);
     setTimeout(() => {
       setMessages((prev) => [
         ...prev,
-        { role: "assistant", content: "I'm here to help! This is a sample response. For more detailed assistance, please visit the help section." }
+        DATA_QUESTION.test(question)
+          ? insightSummary(insights)
+          : { role: "assistant", content: "I'm here to help! This is a sample response. For more detailed assistance, please visit the help section." }
       ]);
-    }, 500);
+    }, 300);
+  };
 
+  const handleSendMessage = () => {
+    if (!inputValue.trim()) return;
+    reply(inputValue);
     setInputValue("");
   };
 
@@ -35,8 +77,8 @@ export function AdaAssistant() {
       <button
         onClick={() => setIsOpen(!isOpen)}
         className="ada-header-button"
-        title="Open Ada Assistant"
-        aria-label="Ada Assistant"
+        title={badgeCount ? `Ada has ${badgeCount} data finding${badgeCount === 1 ? "" : "s"}` : "Open Ada Assistant"}
+        aria-label={badgeCount ? `Ada Assistant, ${badgeCount} new findings` : "Ada Assistant"}
       >
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
           <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
@@ -44,6 +86,7 @@ export function AdaAssistant() {
           <circle cx="12" cy="10" r="1"></circle>
           <circle cx="15" cy="10" r="1"></circle>
         </svg>
+        {badgeCount > 0 && <span className="ada-header-badge">{badgeCount}</span>}
       </button>
 
       {/* Assistant Panel */}
@@ -72,6 +115,17 @@ export function AdaAssistant() {
                 {msg.role === "assistant" && <div className="ada-message-icon">A</div>}
                 <div className="ada-message-content">
                   {msg.content}
+                  {msg.insights && (
+                    <ul className="ada-insight-list">
+                      {msg.insights.map((insight) => (
+                        <li key={insight.id} className={`ada-insight is-${insight.severity}`}>
+                          <div className="ada-insight-title">{insight.title}</div>
+                          <div>{insight.reason}</div>
+                          <div className="ada-insight-fix"><strong>Suggested fix:</strong> {insight.fix}</div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
               </div>
             ))}
@@ -104,9 +158,11 @@ export function AdaAssistant() {
           <div className="ada-assistant-suggestions">
             <div className="ada-suggestions-label">Suggestions</div>
             <div className="ada-suggestions-grid">
+              <button className="ada-suggestion-pill" onClick={() => reply("What is wrong with the fuel data?")}>
+                Data issues{insights.length ? ` (${insights.length})` : ""}
+              </button>
               <button className="ada-suggestion-pill">Fleet Overview</button>
               <button className="ada-suggestion-pill">Asset Status</button>
-              <button className="ada-suggestion-pill">Reports</button>
             </div>
           </div>
         </div>

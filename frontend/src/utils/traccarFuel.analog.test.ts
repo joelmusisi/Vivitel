@@ -48,10 +48,23 @@ describe("device fuel config + analog fallback", () => {
     expect(extractFuelLitersFromTraccarLivePosition({ attributes: { io6: 0 } }, config)).toBe(0);
   });
 
-  it("prefers explicit fuelLevel over analog", () => {
-    expect(
-      extractFuelLitersFromAttributes({ fuelLevel: 211, io6: 500 }, {}, config)
-    ).toBe(211);
+  it("ignores a fuel value larger than the binding's tank (not a level)", () => {
+    const small = readDeviceFuelConfig({ viviFuelAnalogInput: "IO9", viviFuelTankCapacity: "75", viviFuelAnalogMvMax: "7000" });
+    // e.g. a cumulative fuel-used formula reporting 475
+    expect(extractFuelLitersFromAttributes({ fuel: 475 }, {}, small)).toBeUndefined();
+    expect(extractFuelLitersFromAttributes({ fuel: 475, fuelLevel: 40 }, {}, small)).toBe(40);
+  });
+
+  it("uses the asset binding formula over Traccar fuel/fuelLevel when the sender mV is present", () => {
+    // (420 * 500) / 3000 = 70 — a fuel formula linked from another binding must not win.
+    expect(extractFuelLitersFromAttributes({ fuelLevel: 211, io6: 500 }, {}, config)).toBeCloseTo(70, 5);
+    expect(extractFuelLitersFromAttributes({ fuel: 476, io6: 500 }, {}, config)).toBeCloseTo(70, 5);
+    expect(extractFuelLitersFromPayload({ fuel: 476, attributes: { io6: 500 }, fuelConfig: config })).toBeCloseTo(70, 5);
+    expect(formatFuelReadingFromBinding({ fuel: 476, io6: 500 }, config)).toBe("70.00");
+  });
+
+  it("falls back to Traccar fuelLevel when the binding sender mV is missing", () => {
+    expect(extractFuelLitersFromAttributes({ fuelLevel: 211 }, {}, config)).toBe(211);
   });
 
   it("skips a zero fuelLevel sentinel when analogue mV is present", () => {
@@ -241,5 +254,19 @@ describe("computePeriodConsumedFuelLitres", () => {
     const used24 = computePeriodConsumedFuelLitres({ trendPoints: full24h });
     expect(used12).toBeGreaterThan(40);
     expect(used24).toBeGreaterThanOrEqual(used12);
+  });
+});
+
+describe("FMB analogue inputs decoded by Traccar as adcN volts", () => {
+  const io9 = readDeviceFuelConfig({ viviFuelAnalogInput: "IO9", viviFuelTankCapacity: "75", viviFuelAnalogMvMax: "7000" });
+
+  it("reads adc1 volts as IO9 millivolts", () => {
+    // 3.5 V = 3500 mV → (75 * 3500) / 7000 = 37.5
+    expect(computeFuelLitersFromAnalog({ adc1: 3.5 }, io9)).toBeCloseTo(37.5, 5);
+    expect(extractFuelLitersFromAttributes({ adc1: 3.5, fuel: 476 }, {}, io9)).toBeCloseTo(37.5, 5);
+  });
+
+  it("prefers io9 millivolts when the device model leaves IO9 undecoded", () => {
+    expect(computeFuelLitersFromAnalog({ io9: 7000, adc1: 1 }, io9)).toBeCloseTo(75, 5);
   });
 });

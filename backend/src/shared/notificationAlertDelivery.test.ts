@@ -35,6 +35,17 @@ describe("notificationAlertDelivery (backend)", () => {
     ).toEqual({ email: true, inApp: true, sms: false });
   });
 
+  it("resolves library rows saved from Location Alerts (no recordingType)", () => {
+    const parameters = { record: { event: true, userAlerts: { email: true, inApp: false, sms: false } } };
+    expect(resolveUserAlertDeliveryFromParameters(parameters, { locationAlert: true })).toEqual({
+      email: true,
+      inApp: false,
+      sms: false
+    });
+    // Not a location alert: still needs "Send active message".
+    expect(resolveUserAlertDeliveryFromParameters(parameters)).toBeNull();
+  });
+
   it("resolves location alerts that keep channels at the top of viviConfig", () => {
     const viviConfig = JSON.stringify({
       userAlerts: { email: true, inApp: false, sms: false },

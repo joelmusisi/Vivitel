@@ -33,6 +33,31 @@ export function mapTeltonikaAnalogInputFieldToJexl(field: string): string | null
   return `io${channel}`;
 }
 
+/**
+ * Traccar decodes FMB analogue inputs into adcN in volts (AVL IO 9 = AIN1 → adc1, IO 6 = AIN2 → adc2)
+ * when the device model is set to an FMB; otherwise they stay ioN in millivolts.
+ */
+const TELTONIKA_ANALOG_ADC_KEYS: Record<number, string> = { 9: "adc1", 6: "adc2" };
+export const TELTONIKA_ADC_VOLTS_TO_MV = 1000;
+
+/** adcN key Traccar may use instead of ioN for this input (null when it never does). */
+export function teltonikaAnalogAdcKey(field: string): string | null {
+  const io = mapTeltonikaAnalogInputFieldToJexl(field);
+  if (!io) return null;
+  return TELTONIKA_ANALOG_ADC_KEYS[Number(io.slice(2))] ?? null;
+}
+
+/**
+ * Millivolt JEXL for a Teltonika analogue input: ioN, else adcN (volts) × 1000.
+ * `??` also covers an undefined variable, so a device reporting only one of them still computes.
+ */
+export function teltonikaAnalogMillivoltsJexl(field: string): string | null {
+  const io = mapTeltonikaAnalogInputFieldToJexl(field);
+  if (!io) return null;
+  const adc = teltonikaAnalogAdcKey(field);
+  return adc ? `(${io} ?? ${adc} * ${TELTONIKA_ADC_VOLTS_TO_MV})` : io;
+}
+
 /** Voltage read with device attribute fallbacks (for non-IO6 inputs or missing direct ioN). */
 export function mapTeltonikaAnalogInputFieldToJexlWithFallback(field: string): string {
   const direct = mapTeltonikaAnalogInputFieldToJexl(field);

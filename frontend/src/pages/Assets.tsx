@@ -5,6 +5,7 @@ import { useNavigate } from "react-router-dom";
 import { CompassIcon, DownloadIcon, EditIcon, PinsIcon, QueryIcon, ReportIcon, SettingsIcon, TimelineIcon, TrashIcon } from "../components/Icons";
 import {
   buildApiUrl,
+  canForAction,
   canForPath,
   getCachedPrincipal,
   commissionDeviceDetailed,
@@ -37,7 +38,10 @@ import {
   ensureNamedDriverOnServer,
   getGpsIotAssetInputStatus
 } from "../utils/api";
+import { actionKeyFromLabel } from "../utils/actionAccess";
 import { resolveRoleScopeRulesFromPrincipal } from "../utils/roleScopeRules";
+
+const ASSETS_PAGE_PATH = "/Track/fleet/assets";
 import { isGpsIotServer } from "../utils/regionServers";
 import AssetIoListModal from "../components/AssetIoListModal";
 import { resolveGpsIotFuelAssetId } from "../utils/gpsiotFuel";
@@ -67,6 +71,7 @@ import {
 } from "../utils/cms808";
 import { isCms808Server } from "../utils/regionServers";
 import { buildAssetDriverFields, readAssetDefaultDriverFormState } from "../utils/assetDriver";
+import { assetConfigUploadAt, type ConfigGroupCompileAcceptance } from "../utils/configGroupCompileStatus";
 import { configGroupsCacheKey, filterForSiteScope, filterRecordsForActiveSelection, siteScopesMatch } from "../utils/scopeStorage";
 import {
   filterOutMockConfigurationGroups,
@@ -546,52 +551,18 @@ const columns: { key: ColumnKey; label: string }[] = [
   { key: "faults", label: "Faults" }
 ];
 
-/** Sidebar identity filters — paste one or many values (VIN / ISP / REG / IMEI / engine). */
-type BulkIdentityFilter = "VIN" | "ISP" | "REG NUMBER" | "IMEIs" | "ENGINE NUMBER";
+/** Sidebar bulk search: paste one or many values; each is matched against every identity field. */
+const BULK_SEARCH_FILTER = "Bulk Search";
+type BulkIdentityFilter = typeof BULK_SEARCH_FILTER;
 
-const BULK_IDENTITY_FILTERS: Array<{
-  label: BulkIdentityFilter;
-  field: "vin" | "fleetNumber" | "registration" | "imei" | "engineNumber";
-  title: string;
-  hint: string;
-  placeholder: string;
-}> = [
-  {
-    label: "VIN",
-    field: "vin",
-    title: "Bulk search by VIN",
-    hint: "Paste one or more VIN numbers. Separate with new lines, commas, or semicolons.",
-    placeholder: "e.g.\nWVWZZZ1JZ3W386752\n1HGCM82633A004352"
-  },
-  {
-    label: "ISP",
-    field: "fleetNumber",
-    title: "Bulk search by ISP serial",
-    hint: "Paste one or more ISP / SIM serial numbers (SimSerial).",
-    placeholder: "e.g.\n8944111122223333444\n8944111122223333555"
-  },
-  {
-    label: "REG NUMBER",
-    field: "registration",
-    title: "Bulk search by registration",
-    hint: "Paste one or more registration / plate numbers.",
-    placeholder: "e.g.\nAB12 CDE\nXY99 ZZZ"
-  },
-  {
-    label: "IMEIs",
-    field: "imei",
-    title: "Bulk search by IMEI",
-    hint: "Paste one or more device IMEIs.",
-    placeholder: "e.g.\n866907050769800\n866907050769801"
-  },
-  {
-    label: "ENGINE NUMBER",
-    field: "engineNumber",
-    title: "Bulk search by engine number",
-    hint: "Paste one or more engine numbers.",
-    placeholder: "e.g.\nENG-1001\nENG-1002"
-  }
-];
+/** VIN, ISP / SIM serial, registration, IMEI, engine number. */
+const BULK_IDENTITY_FIELDS = ["vin", "fleetNumber", "registration", "imei", "engineNumber"] as const;
+
+const BULK_SEARCH_META = {
+  title: "Bulk search",
+  hint: "Paste VINs, ISP / SIM serials, registrations, IMEIs or engine numbers, mixed freely. Separate with new lines, commas, or semicolons.",
+  placeholder: "e.g.\nWVWZZZ1JZ3W386752\nAB12 CDE\n866907050769800"
+};
 
 const STATUS_FILTERS = [
   "Available",
@@ -634,8 +605,7 @@ const identityFieldMatches = (fieldValue: unknown, tokens: string[]) => {
   });
 };
 
-const isBulkIdentityFilter = (value: string): value is BulkIdentityFilter =>
-  BULK_IDENTITY_FILTERS.some((row) => row.label === value);
+const isBulkIdentityFilter = (value: string): value is BulkIdentityFilter => value === BULK_SEARCH_FILTER;
 
 const columnWidths: Record<ColumnKey, number> = {
   assetDescription: 200,
@@ -707,10 +677,10 @@ export default function Assets() {
   const assetRoleKey = resolveRoleScopeRulesFromPrincipal(assetPrincipal).key;
   const isPlatformAdminPrincipal = String(assetPrincipal?.kind ?? "").trim().toLowerCase() === "admin";
   const isFullAccessRole = isPlatformAdminPrincipal || assetRoleKey === "admin" || assetRoleKey === "own-support";
-  const isBasicAssetUser = !isFullAccessRole && assetRoleKey === "basic-user";
-  const isSupportLimitedRole = !isFullAccessRole && (assetRoleKey === "dealer-support" || assetRoleKey === "database-support");
-  const canEditAssets = !isBasicAssetUser && canForPath("/Track/fleet/assets", "edit");
-  const canDeleteAssets = isFullAccessRole && canForPath("/Track/fleet/assets", "delete");
+  // Rights come from the role editor (page and button ticks), never from the role's name.
+  const canEditAssets = canForPath(ASSETS_PAGE_PATH, "edit");
+  const canDeleteAssets = canForPath(ASSETS_PAGE_PATH, "delete");
+  const canAssetAction = (label: string) => canForAction(ASSETS_PAGE_PATH, actionKeyFromLabel(label));
   const DASH = "—";
   const normalizeKeyText = normalizeSelectionText;
   const readHierarchyLabelsFromRibbon = () => {
@@ -1099,6 +1069,8 @@ export default function Assets() {
       ...(typeof lat === "number" ? { lat } : {}),
       ...(typeof lng === "number" ? { lng } : {}),
       lastMoveAtMs,
+      // Faults: DTC codes / fault alarm from the latest fix (absent on older backends → keep current).
+      ...(typeof latest?.faults === "string" ? { faults: latest.faults } : {}),
       ...(nextPosition && Number.isFinite(toMsOrNaN(nextPosition))
         ? { telemetryAtMs: toMsOrNaN(nextPosition) }
         : canRefreshSeen && Number.isFinite(incomingMs)
@@ -1450,6 +1422,24 @@ export default function Assets() {
   const [isSaving, setIsSaving] = useState(false);
   const [missingRequiredFields, setMissingRequiredFields] = useState<Set<string>>(new Set());
   const [activeFilter, setActiveFilter] = useState("All");
+  const [filterCollapsed, setFilterCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("vivi.assets.filterCollapsed") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleFilterCollapsed = () => {
+    setFilterCollapsed((current) => {
+      const next = !current;
+      try {
+        window.localStorage.setItem("vivi.assets.filterCollapsed", next ? "1" : "0");
+      } catch {
+        // Storage blocked: the panel still toggles for this visit.
+      }
+      return next;
+    });
+  };
   const [bulkFilterTokens, setBulkFilterTokens] = useState<string[]>([]);
   const [bulkPasteDraft, setBulkPasteDraft] = useState("");
   const [bulkSearchKind, setBulkSearchKind] = useState<BulkIdentityFilter | null>(null);
@@ -1781,23 +1771,21 @@ export default function Assets() {
 
   const getDotStatus = (asset: Asset): "online" | "warning" | "stale" | "offline" => resolveAssetDotStatus(asset as any);
 
-  const readBulkIdentityValue = (asset: Asset, field: (typeof BULK_IDENTITY_FILTERS)[number]["field"]) => {
+  const readBulkIdentityValue = (asset: Asset, field: (typeof BULK_IDENTITY_FIELDS)[number]) => {
     if (field === "engineNumber") {
       return String((asset as any).engineNumber ?? (asset as any).engine_no ?? "").trim();
     }
     return String(asset[field] ?? "").trim();
   };
 
-  const matchesBulkIdentityFilter = (asset: Asset, filter: BulkIdentityFilter, tokens: string[]) => {
-    const meta = BULK_IDENTITY_FILTERS.find((row) => row.label === filter);
-    if (!meta) return true;
+  const matchesBulkIdentityFilter = (asset: Asset, tokens: string[]) => {
     if (!tokens.length) return false;
-    return identityFieldMatches(readBulkIdentityValue(asset, meta.field), tokens);
+    return BULK_IDENTITY_FIELDS.some((field) => identityFieldMatches(readBulkIdentityValue(asset, field), tokens));
   };
 
   const matchesFilter = (asset: Asset, filter: string, tokens = bulkFilterTokens) => {
     if (isBulkIdentityFilter(filter)) {
-      return matchesBulkIdentityFilter(asset, filter, tokens);
+      return matchesBulkIdentityFilter(asset, tokens);
     }
     const tripAge = daysSince(asset.lastTrip);
     const positionAge = daysSince(asset.lastPosition);
@@ -1844,7 +1832,7 @@ export default function Assets() {
     setActiveFilter(bulkSearchKind);
     setShowBulkSearchModal(false);
     setCurrentPage(1);
-    showToast(`Filtering ${tokens.length} ${bulkSearchKind} value${tokens.length === 1 ? "" : "s"}`, "info");
+    showToast(`Bulk search: ${tokens.length} value${tokens.length === 1 ? "" : "s"}`, "info");
   };
 
   const clearBulkSearch = () => {
@@ -1869,7 +1857,7 @@ export default function Assets() {
     [key: string]: unknown;
   };
 
-  type ConfigGroupOption = { value: string; label: string };
+  type ConfigGroupOption = { value: string; label: string; compileAcceptance?: ConfigGroupCompileAcceptance };
 
   const buildConfigGroupOptions = (source: unknown[]): ConfigGroupOption[] => {
     const options: ConfigGroupOption[] = [];
@@ -1896,7 +1884,8 @@ export default function Assets() {
       if (!value) continue;
       if (seen.has(value)) continue;
       seen.add(value);
-      options.push({ value, label });
+      const acceptance = (group as any).compileAcceptance as ConfigGroupCompileAcceptance | undefined;
+      options.push({ value, label, ...(acceptance && typeof acceptance === "object" ? { compileAcceptance: acceptance } : {}) });
     }
 
     return options;
@@ -1913,13 +1902,26 @@ export default function Assets() {
   const [configGroupOptions, setConfigGroupOptions] = useState<ConfigGroupOption[]>([]);
   const [siteOptions, setSiteOptions] = useState<string[]>([]);
 
+  const findConfigGroupOption = (raw: unknown) => {
+    const value = String(raw ?? "").trim();
+    if (!value || isDashPlaceholder(value)) return undefined;
+    return configGroupOptions.find(
+      (g) => g.value === value || g.label === value || g.value.toLowerCase() === value.toLowerCase()
+    );
+  };
+
   const resolveConfigGroupLabel = (raw: unknown) => {
     const value = String(raw ?? "").trim();
     if (!value || isDashPlaceholder(value)) return "";
-    const match = configGroupOptions.find(
-      (g) => g.value === value || g.label === value || g.value.toLowerCase() === value.toLowerCase()
-    );
-    return match?.label || value;
+    return findConfigGroupOption(value)?.label || value;
+  };
+
+  /** Config Upload Date: when the asset's device accepted its group's compiled configuration (site timezone). */
+  const resolveConfigUploadDate = (asset: Asset) => {
+    const option = findConfigGroupOption(asset.configGroup);
+    const compiledAt = assetConfigUploadAt(option?.compileAcceptance, asset);
+    const raw = compiledAt || String(asset.configUploadDate ?? "").trim();
+    return raw ? formatTimestampForSite(raw, asset.site, siteTimeZones) || "" : "";
   };
 
   const resolveMobileDeviceLabel = (asset: Asset) => {
@@ -2586,6 +2588,10 @@ export default function Assets() {
       if (key === "model") return resolveAssetDisplayModel(asset);
       if (key === "mobileDevice") return resolveMobileDeviceLabel(asset);
       if (key === "configGroup") return resolveConfigGroupLabel(asset.configGroup);
+      if (key === "configUploadDate") {
+        const option = findConfigGroupOption(asset.configGroup);
+        return assetConfigUploadAt(option?.compileAcceptance, asset) || asset.configUploadDate || "";
+      }
       return asset[key as keyof Asset] ?? "";
     },
     [siteTimeZones, configGroupOptions]
@@ -3036,6 +3042,7 @@ export default function Assets() {
     const rows = filteredAssets.map((a) =>
       activeCols.map((c) => {
         if (c.key === "infoIssued") return getInfoIssued(a) ? "Yes" : "No";
+        if (c.key === "configUploadDate") return resolveConfigUploadDate(a);
         return String((a as any)[c.key] ?? "");
       })
     );
@@ -3452,13 +3459,13 @@ export default function Assets() {
       setDecommissionAcknowledged(false);
       showSaveDone();
       const traccarNote = result.traccar?.removed
-        ? "Traccar device removed."
+        ? "VIVI device removed."
         : result.traccar?.skipped
-          ? "Traccar device was not found (already removed)."
+          ? "VIVI device was not found (already removed)."
           : result.traccarDeleteQueued
-            ? "Traccar delete queued for retry."
+            ? "VIVI device delete queued for retry."
             : result.traccar?.error
-              ? `Traccar: ${result.traccar.error}`
+              ? `VIVI device: ${result.traccar.error}`
               : "";
       const purgedTelemetry = Number(result.purged?.telemetry ?? 0);
       const purgeNote = purgedTelemetry > 0 ? ` Cleared ${purgedTelemetry} live telemetry row(s).` : "";
@@ -4565,8 +4572,22 @@ export default function Assets() {
         }}
       />
 
-      <div className="assets-layout assets-layout--full">
-      <aside className="assets-filter">
+      <div className={`assets-layout assets-layout--full${filterCollapsed ? " assets-layout--filter-collapsed" : ""}`}>
+      <aside className={`assets-filter${filterCollapsed ? " collapsed" : ""}`}>
+        <div className="assets-filter-topbar">
+          {!filterCollapsed && <span className="assets-filter-topbar-title">Filters</span>}
+          <button
+            type="button"
+            className="assets-filter-collapse"
+            onClick={toggleFilterCollapsed}
+            aria-label={filterCollapsed ? "Expand filter panel" : "Collapse filter panel"}
+            title={filterCollapsed ? "Expand filter panel" : "Collapse filter panel"}
+          >
+            {filterCollapsed ? "❯" : "❮"}
+          </button>
+        </div>
+        {!filterCollapsed && (
+        <>
         <button
           type="button"
           className={`assets-filter-header${activeFilter === "All" ? " active" : ""}`}
@@ -4577,27 +4598,22 @@ export default function Assets() {
             {countFor(activeFilter)}
           </span>
         </button>
-        <div className="assets-filter-section-label">Identity bulk search</div>
-        {BULK_IDENTITY_FILTERS.map((row) => {
-          const active = activeFilter === row.label && bulkFilterTokens.length > 0;
-          return (
-            <button
-              key={row.label}
-              type="button"
-              className={`filter-row${active ? " active" : ""}`}
-              onClick={() => openBulkSearchModal(row.label)}
-              title={`Paste multiple ${row.label} values`}
-            >
-              <span>
-                {row.label}
-                {active ? (
-                  <span className="assets-bulk-filter-meta"> · {bulkFilterTokens.length}</span>
-                ) : null}
-              </span>
-              <span className="count-pill">{active ? countFor(row.label) : "…"}</span>
-            </button>
-          );
-        })}
+        <button
+          type="button"
+          className={`filter-row${activeFilter === BULK_SEARCH_FILTER && bulkFilterTokens.length > 0 ? " active" : ""}`}
+          onClick={() => openBulkSearchModal(BULK_SEARCH_FILTER)}
+          title="Paste VINs, ISP serials, registrations, IMEIs or engine numbers"
+        >
+          <span>
+            {BULK_SEARCH_FILTER}
+            {activeFilter === BULK_SEARCH_FILTER && bulkFilterTokens.length > 0 ? (
+              <span className="assets-bulk-filter-meta"> · {bulkFilterTokens.length}</span>
+            ) : null}
+          </span>
+          <span className="count-pill">
+            {activeFilter === BULK_SEARCH_FILTER && bulkFilterTokens.length > 0 ? countFor(BULK_SEARCH_FILTER) : "…"}
+          </span>
+        </button>
         <div className="assets-filter-section-label">Status</div>
         {STATUS_FILTERS.map((label) => (
           <button
@@ -4610,6 +4626,8 @@ export default function Assets() {
             <span className="count-pill">{countFor(label)}</span>
           </button>
         ))}
+        </>
+        )}
       </aside>
 
       <section className="assets-table-wrap">
@@ -4724,6 +4742,8 @@ export default function Assets() {
                         displayValue(resolveAssetDisplayModel(a))
                       ) : col.key === "mobileDevice" ? (
                         displayValue(resolveMobileDeviceLabel(a))
+                      ) : col.key === "configUploadDate" ? (
+                        resolveConfigUploadDate(a)
                       ) : col.key === "configGroup" ? (
                         (() => {
                           const raw = String(a.configGroup ?? "").trim();
@@ -4762,19 +4782,17 @@ export default function Assets() {
                     {openRowMenu === a.id && (
                       <div className="assets-row-menu" role="menu">
                         {[
-                          ...(canEditAssets && !isBasicAssetUser ? [{ label: "Edit", icon: <EditIcon /> }] : []),
-                          ...(canEditAssets && !isBasicAssetUser ? [{ label: "Duplicate", icon: <ReportIcon /> }] : []),
-                          ...(canEditAssets && !isBasicAssetUser ? [{ label: "Commission asset", icon: <SettingsIcon /> }] : []),
-                          ...(isFullAccessRole || (canEditAssets && !isSupportLimitedRole && !isBasicAssetUser)
-                            ? [{ label: "Confirm data received", icon: <QueryIcon /> }]
-                            : []),
+                          { label: "Edit", icon: <EditIcon /> },
+                          { label: "Duplicate", icon: <ReportIcon /> },
+                          { label: "Commission asset", icon: <SettingsIcon /> },
+                          { label: "Confirm data received", icon: <QueryIcon /> },
                           { label: "Show on historical tracking", icon: <PinsIcon /> },
                           { label: "Show on trip timeline", icon: <TimelineIcon /> },
-                          ...(isBasicAssetUser ? [] : [{ label: "Diagnostics", icon: <QueryIcon /> }]),
-                          ...(isCms808Server() || isBasicAssetUser || isSupportLimitedRole ? [] : [{ label: "IOs List", icon: <QueryIcon /> }]),
-                          ...(isBasicAssetUser || isSupportLimitedRole ? [] : [{ label: "Resend commissioning SMS", icon: <CompassIcon /> }]),
-                          ...(canDeleteAssets ? [{ label: "Delete", icon: <TrashIcon /> }] : [])
-                        ].map((item) => (
+                          { label: "Diagnostics", icon: <QueryIcon /> },
+                          ...(isCms808Server() ? [] : [{ label: "IOs List", icon: <QueryIcon /> }]),
+                          { label: "Resend commissioning SMS", icon: <CompassIcon /> },
+                          { label: "Delete", icon: <TrashIcon /> }
+                        ].filter((item) => canAssetAction(item.label)).map((item) => (
                           <button
                             key={item.label}
                             type="button"
@@ -5032,17 +5050,17 @@ export default function Assets() {
           className="assets-add-modal"
           role="dialog"
           aria-modal="true"
-          aria-label={BULK_IDENTITY_FILTERS.find((row) => row.label === bulkSearchKind)?.title || "Bulk search"}
+          aria-label={BULK_SEARCH_META.title}
           onClick={() => setShowBulkSearchModal(false)}
         >
           <div className="assets-add-card assets-bulk-search-card" onClick={(event) => event.stopPropagation()}>
             <div className="assets-add-header">
               <div>
                 <div className="assets-add-title">
-                  {BULK_IDENTITY_FILTERS.find((row) => row.label === bulkSearchKind)?.title}
+                  {BULK_SEARCH_META.title}
                 </div>
                 <p className="assets-bulk-search-hint">
-                  {BULK_IDENTITY_FILTERS.find((row) => row.label === bulkSearchKind)?.hint}
+                  {BULK_SEARCH_META.hint}
                 </p>
               </div>
               <div className="assets-add-actions">
@@ -5066,7 +5084,7 @@ export default function Assets() {
                   className="assets-bulk-search-textarea"
                   value={bulkPasteDraft}
                   onChange={(event) => setBulkPasteDraft(event.target.value)}
-                  placeholder={BULK_IDENTITY_FILTERS.find((row) => row.label === bulkSearchKind)?.placeholder}
+                  placeholder={BULK_SEARCH_META.placeholder}
                   rows={12}
                   autoFocus
                 />

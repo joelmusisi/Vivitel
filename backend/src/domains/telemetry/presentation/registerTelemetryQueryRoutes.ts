@@ -1,4 +1,5 @@
 import type { Express, Request, Response } from "express";
+import { summarizeTelemetryFaults } from "../../../shared/telemetry-summary";
 
 interface RegisterTelemetryQueryRoutesDeps {
   app: Express;
@@ -235,7 +236,8 @@ export function registerTelemetryQueryRoutes(deps: RegisterTelemetryQueryRoutesD
             lng: typeof lng === "number" ? lng : (latest as any)?.lng,
             speed: typeof speed === "number" ? speed : (latest as any)?.speed,
             heading: typeof heading === "number" ? heading : (latest as any)?.heading,
-            movement: movement || (latest as any)?.movement || "unknown"
+            movement: movement || (latest as any)?.movement || "unknown",
+            faults: summarizeTelemetryFaults(attrs.dtcs, attrs.alarm)
           } as any;
         }
       }

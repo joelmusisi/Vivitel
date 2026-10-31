@@ -494,7 +494,7 @@ export default function NotificationsAdmin() {
         traccarWarning = String(syncResult.warning ?? "").trim();
       } catch (syncError: any) {
         traccarWarning = toBrandDisplay(
-          String(syncError?.message ?? syncError ?? "Traccar sync skipped.")
+          String(syncError?.message ?? syncError ?? "VIVI sync skipped.")
         );
       }
 

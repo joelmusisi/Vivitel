@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import SortableColumnHeader from "../../../components/SortableColumnHeader";
 import { useColumnSort } from "../../../hooks/useColumnSort";
 import { Link, useNavigate } from "react-router-dom";
-import { activateDemoAccount, canForPath, getTenantId, isOwnSupportPrincipal } from "../../../utils/api";
+import { activateDemoAccount, canForAction, canForPath, getTenantId, isOwnSupportPrincipal } from "../../../utils/api";
 import { showToast } from "../../../utils/toast";
 import { SECURITY_GROUPS_PATH, USERS_PATH, ROLES_PATH } from "./paths";
 import { formatLastLogin, rbacApiJson, recoverUserAdminTenantId } from "./rbacApi";
@@ -14,7 +14,7 @@ export default function UsersListPage() {
   const navigate = useNavigate();
   const tenantId = recoverUserAdminTenantId();
   const canEdit = canForPath(USERS_PATH, "edit");
-  const canActivateDemo = canEdit && isOwnSupportPrincipal();
+  const canActivateDemo = canEdit && (isOwnSupportPrincipal() || canForAction(USERS_PATH, "activate demo"));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
@@ -84,7 +84,8 @@ export default function UsersListPage() {
 
   const getUserSortValue = useCallback(
     (user: RbacUser, key: string) => {
-      if (key === "user") return `${user.name} ${user.assignedRoleName ?? ""}`;
+      if (key === "user") return user.name;
+      if (key === "allocation") return user.assignedRoleName ?? "";
       if (key === "email") return user.email;
       if (key === "groups") return (groupNameByUserId.get(user.id) ?? []).join(", ");
       // ISO timestamps sort chronologically as text.
@@ -95,6 +96,8 @@ export default function UsersListPage() {
     [groupNameByUserId]
   );
   const userSort = useColumnSort({ rows: filteredUsers, getValue: getUserSortValue });
+
+  const openUser = (user: RbacUser) => navigate(`${USERS_PATH}/edit/${encodeURIComponent(user.id)}`, { state: { user } });
 
   const activate = async (user: RbacUser) => {
     if (!canActivateDemo || !user.demo || user.demo.activated) return;
@@ -221,9 +224,6 @@ export default function UsersListPage() {
         <div className="admin-panel-header">
           <div>
             <div className="admin-panel-title">Users{!busy ? ` (${filteredUsers.length})` : ""}</div>
-            <div className="admin-modal-sub">
-              You only see users in this database with equal or lower rights than your account.
-            </div>
           </div>
           <div className="admin-filter-row">
             <input className="admin-search" placeholder="Search users, roles, groups" value={search} onChange={(e) => setSearch(e.target.value)} />
@@ -232,9 +232,10 @@ export default function UsersListPage() {
 
         {error && <div className="admin-empty">{error}</div>}
 
-        <div className="admin-table" style={{ "--admin-cols": 6 } as React.CSSProperties}>
+        <div className="admin-table" style={{ "--admin-cols": 7 } as React.CSSProperties}>
           <div className="admin-row admin-row-head">
             <SortableColumnHeader as="span" label="User" {...userSort.getHeaderProps("user")} />
+            <SortableColumnHeader as="span" label="Allocation" {...userSort.getHeaderProps("allocation")} />
             <SortableColumnHeader as="span" label="Email" {...userSort.getHeaderProps("email")} />
             <SortableColumnHeader as="span" label="Security groups" {...userSort.getHeaderProps("groups")} />
             <SortableColumnHeader as="span" label="Last Updated Date" {...userSort.getHeaderProps("rightsUpdated")} />
@@ -244,8 +245,16 @@ export default function UsersListPage() {
           {userSort.sortedRows.map((u) => (
             <div key={u.id} className="admin-row">
               <span>
-                {u.name}
-                {u.assignedRoleName ? <span className="admin-pill">{u.assignedRoleName}</span> : null}
+                <a
+                  className="rbac-link"
+                  href={`${USERS_PATH}/edit/${encodeURIComponent(u.id)}`}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    openUser(u);
+                  }}
+                >
+                  {u.name || u.email}
+                </a>
                 {u.demo && !u.demo.activated ? (
                   <label className="trial-switch" title={u.demo.expired ? "Trial ended" : `${u.demo.daysRemaining ?? 0} days left`}>
                     <input
@@ -260,6 +269,7 @@ export default function UsersListPage() {
                   <span className="admin-pill">Active</span>
                 ) : null}
               </span>
+              <span>{u.assignedRoleName || "—"}</span>
               <span>{u.email}</span>
               <span>{(groupNameByUserId.get(u.id) ?? []).join(", ") || "—"}</span>
               <span title="When this user's roles, security groups, databases or sites last changed">
@@ -267,16 +277,8 @@ export default function UsersListPage() {
               </span>
               <span>{formatLastLogin(u.lastLoginAt ?? u.lastLogin)}</span>
               <span className="admin-actions-col">
-                <button type="button" className="admin-action" onClick={() => navigate(`${USERS_PATH}/edit/${encodeURIComponent(u.id)}`, { state: { user: u } })}>
+                <button type="button" className="admin-action" onClick={() => openUser(u)}>
                   Edit
-                </button>
-                <button
-                  type="button"
-                  className="admin-action ghost"
-                  onClick={() => navigate(`${USERS_PATH}/access/${encodeURIComponent(u.id)}`)}
-                  disabled={!tenantId}
-                >
-                  Access
                 </button>
                 <button type="button" className="admin-action ghost" onClick={() => void sendResetLink(u)} disabled={busy}>
                   Send reset link

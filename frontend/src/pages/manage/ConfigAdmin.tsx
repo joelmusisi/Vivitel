@@ -502,22 +502,6 @@ const pageConfigs: Record<string, AdminPageConfig> = {
       { label: "Devices binding", placeholder: "Select device binding" }
     ]
   },
-  "/Control/config/Vivi-d-Track-configuration": {
-    title: "Vivi D-Track configuration",
-    pathLabel: "Control / Config admin / Vivi D-Track configuration",
-    columns: ["Profile", "Vehicles", "Firmware", "Status", "Actions"],
-    rows: [
-      { id: "dm-1", cells: ["Standard tracking", "78", "v3.2.1", "Active"], status: "active" },
-      { id: "dm-2", cells: ["High risk", "24", "v3.1.9", "Active"], status: "active" },
-      { id: "dm-3", cells: ["Pilot", "12", "v3.3.0", "Draft"], status: "draft" }
-    ],
-    statusOptions: ["active", "draft"],
-    formFields: [
-      { label: "Profile name", placeholder: "Standard tracking" },
-      { label: "Firmware version", placeholder: "v3.2.1" },
-      { label: "Target vehicles", placeholder: "78" }
-    ]
-  },
   "/Control/config/task-Controlment-configuration": {
     title: "Task Controlment configuration",
     pathLabel: "Control / Config admin / Task Controlment configuration",

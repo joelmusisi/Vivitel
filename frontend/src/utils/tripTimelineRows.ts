@@ -190,3 +190,70 @@ export function buildVisibleTimelineRows(
     ...customRows
   ];
 }
+
+/** The trip timeline is labelled EAT (UTC+3) for every viewer, whatever the browser's zone. */
+const EAT_OFFSET_MINUTES = 180;
+
+/** A time picked as local wall-clock (date picker / Date math) re-read as the same wall-clock in EAT. */
+export function localWallClockToEat(ms: number): number {
+  const localOffsetMinutes = -new Date(ms).getTimezoneOffset();
+  return ms + (localOffsetMinutes - EAT_OFFSET_MINUTES) * 60_000;
+}
+
+/** EAT wall-clock parts of an instant. */
+export function eatParts(ms: number): { year: number; month: number; day: number; hour: number; minute: number; second: number } {
+  const d = new Date(ms + EAT_OFFSET_MINUTES * 60_000);
+  return {
+    year: d.getUTCFullYear(),
+    month: d.getUTCMonth() + 1,
+    day: d.getUTCDate(),
+    hour: d.getUTCHours(),
+    minute: d.getUTCMinutes(),
+    second: d.getUTCSeconds()
+  };
+}
+
+/**
+ * Group header for a notification row ("* Panic Alert", "* Ignition", …), so the
+ * timeline lists notifications under named groups like the reference layout.
+ */
+export function timelineRowGroup(row: Pick<TimelineRowDefinition, "key" | "label">): string {
+  const text = normalize(row.label);
+  if (row.key === "ignition-on" || row.key === "ignition-off" || /\bignition\b/.test(text)) return "Ignition";
+  if (/panic|sos|distress|emergency/.test(text)) return "Panic Alert";
+  if (row.key === "overspeed" || /speed/.test(text)) return "Speeding";
+  if (
+    row.key === "harsh-braking"
+    || row.key === "harsh-acceleration"
+    || row.key === "over-rev"
+    || row.key === "green-band"
+    || row.key === "idle-excessive"
+    || /harsh|rev|green band|idle|cornering|fatigue|seat ?belt|phone|distract/.test(text)
+  ) {
+    return "Driver Behaviour";
+  }
+  if (/power|battery|tamper/.test(text)) return "Power";
+  if (/entry|exit|geofence|location|zone/.test(text)) return "Locations";
+  if (/fuel/.test(text)) return "Fuel";
+  if (/camera|video|dvr|^ai\b/.test(text)) return "Camera";
+  return "Other";
+}
+
+/** Row label without the legacy "* " prefix (the group header carries it now). */
+export function timelineRowDisplayLabel(label: string): string {
+  return String(label ?? "").replace(/^\*\s*/, "").trim();
+}
+
+/** Rows in group order: groups appear in the order their first row appears. */
+export function groupTimelineRows<T extends Pick<TimelineRowDefinition, "key" | "label">>(
+  rows: T[]
+): Array<{ group: string; rows: T[] }> {
+  const groups = new Map<string, T[]>();
+  for (const row of rows) {
+    const group = timelineRowGroup(row);
+    const list = groups.get(group);
+    if (list) list.push(row);
+    else groups.set(group, [row]);
+  }
+  return Array.from(groups.entries()).map(([group, list]) => ({ group, rows: list }));
+}

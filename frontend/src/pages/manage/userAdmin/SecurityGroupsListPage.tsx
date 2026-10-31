@@ -156,7 +156,16 @@ export default function SecurityGroupsListPage() {
             return (
               <div key={g.id} className="admin-row">
                 <span>
-                  {g.name}
+                  <a
+                    className="rbac-link"
+                    href={`${SECURITY_GROUPS_PATH}/edit/${encodeURIComponent(g.id)}`}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigate(`${SECURITY_GROUPS_PATH}/edit/${encodeURIComponent(g.id)}`);
+                    }}
+                  >
+                    {g.name}
+                  </a>
                   {g.description ? <div className="admin-modal-sub">{g.description}</div> : null}
                 </span>
                 <span>{roleLabels.join(", ") || "—"}</span>

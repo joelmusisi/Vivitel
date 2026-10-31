@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { deviceBindingHasCanAttached, readCanProtocolFromBinding } from "./gpsiotCan.ts";
 
 test("device binding reports CAN attached only when C1/C2 has protocol", () => {

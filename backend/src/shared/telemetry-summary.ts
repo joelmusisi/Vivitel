@@ -1,6 +1,17 @@
 import { pick } from "./objectPath";
 import { coerceBool, coerceNumber } from "./coercion";
 
+/** Faults column text: Traccar/OBD DTC codes plus a "Fault" alarm, or "" when the device reports none. */
+export const summarizeTelemetryFaults = (dtcsRaw: unknown, alarmRaw: unknown): string => {
+  const parts = String(dtcsRaw ?? "")
+    .split(/[\s,;]+/)
+    .map((code) => code.trim())
+    .filter(Boolean);
+  const alarms = String(alarmRaw ?? "").split(",").map((a) => a.trim().toLowerCase());
+  if (alarms.includes("fault")) parts.push("Fault");
+  return Array.from(new Set(parts)).join(", ");
+};
+
 export const buildLatestTelemetrySummary = (event: any, createdAt: string) => {
   const ignitionRaw = pick(event, [
     "data.data.ignition",
@@ -114,6 +125,11 @@ export const buildLatestTelemetrySummary = (event: any, createdAt: string) => {
     return "unknown" as const;
   })();
 
+  const faults = summarizeTelemetryFaults(
+    pick(event, ["data.data.dtcs", "data.dtcs", "dtcs", "attributes.dtcs"]),
+    pick(event, ["data.data.alarm", "data.alarm", "alarm", "attributes.alarm"])
+  );
+
   return {
     at: createdAt,
     ignition: ignition === null ? undefined : ignition,
@@ -125,6 +141,7 @@ export const buildLatestTelemetrySummary = (event: any, createdAt: string) => {
     lng: lng === null ? undefined : lng,
     speed: speed === null ? undefined : speed,
     heading: heading === null ? undefined : heading,
-    movement
+    movement,
+    faults
   };
 };

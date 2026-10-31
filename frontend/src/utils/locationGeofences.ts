@@ -10,6 +10,7 @@ import {
   updateTraccarGeofence
 } from "./api";
 import { isLocationLibraryTemplateBinding } from "./bindingRecordUtils";
+import { kphToKnots, parseSpeedKph } from "./locationOverspeed";
 import { isGpsIotServer } from "./regionServers";
 import { loadScopedFromApi, saveScopedToApi } from "./scopeStorage";
 import { readActiveSiteName, readActiveTenantId } from "./tenantContext";
@@ -372,7 +373,12 @@ export async function loadLocationGeofences(): Promise<LocationGeofence[]> {
 
 export async function saveLocationGeofence(
   location: LocationGeofence,
-  options?: { libraryOnly?: boolean; forceRemote?: boolean }
+  options?: {
+    libraryOnly?: boolean;
+    forceRemote?: boolean;
+    /** Traccar speedLimit (km/h) when it differs from the library speed, e.g. binding buffer included. */
+    speedLimitKph?: number;
+  }
 ): Promise<LocationGeofence> {
   const activeSite = readActiveSiteName();
   if (!activeSite) throw new Error("Select a site in the organisation ribbon before creating a location.");
@@ -387,8 +393,9 @@ export async function saveLocationGeofence(
   if (!shape && !normalized.area) throw new Error("Draw the geofence before saving.");
   const area = shape ? locationShapeToTraccarArea(shape) : String(normalized.area ?? "").trim();
   if (!area) throw new Error("Draw the geofence before saving.");
-  const speedKph = Number(normalized.speed);
-  const speedLimitKnots = Number.isFinite(speedKph) && speedKph > 0 ? speedKph / 1.852 : undefined;
+  // Traccar geofence speedLimit is in knots; the library speed is km/h ("80", "80 KPH").
+  const speedKph = parseSpeedKph(options?.speedLimitKph) || parseSpeedKph(normalized.speed);
+  const speedLimitKnots = speedKph > 0 ? kphToKnots(speedKph) : undefined;
 
   if (isGpsIotServer()) {
     if (!shape) throw new Error("Draw the geofence before saving.");

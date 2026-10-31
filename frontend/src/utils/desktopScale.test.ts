@@ -6,18 +6,15 @@ describe("computeDesktopScale", () => {
     expect(computeDesktopScale(390, true)).toBe(1);
   });
 
-  it("leaves large desktops at 1 so their layout stays unchanged", () => {
+  it("lets desktop and tablet pages re-flow at their real width", () => {
     expect(computeDesktopScale(1920, false)).toBe(1);
+    expect(computeDesktopScale(1280, false)).toBe(1);
+    expect(computeDesktopScale(1024, false, true)).toBe(1);
     expect(computeDesktopScale(DESKTOP_DESIGN_WIDTH_PX, false)).toBe(1);
   });
 
-  it("scales smaller desktop windows to the same 1440 layout", () => {
-    expect(computeDesktopScale(720, false)).toBe(0.5);
-    expect(computeDesktopScale(1080, false)).toBe(0.75);
-  });
-
-  it("scales iPad and other tablets to the same 1440 layout", () => {
-    expect(computeDesktopScale(1024, false, true)).toBeCloseTo(1024 / 1440, 4);
-    expect(computeDesktopScale(1180, false, true)).toBeCloseTo(1180 / 1440, 4);
+  it("scales only desktop windows narrower than the smallest layout", () => {
+    expect(computeDesktopScale(384, false)).toBe(0.5);
+    expect(computeDesktopScale(576, false)).toBe(0.75);
   });
 });
