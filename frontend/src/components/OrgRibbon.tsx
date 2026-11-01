@@ -91,39 +91,14 @@ type Dealer = {
   organisations: Organisation[];
 };
 
-function uniqueSiteNames(names: Array<string | undefined | null>): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of names) {
-    const name = String(raw ?? "").trim();
-    if (!name) continue;
-    const key = name.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(name);
-  }
-  return out;
-}
-
+/** Pages load exactly one site, whatever the account's role: the selected site, or nothing. */
 function collectSitesForRibbonScope(
   scope: "dealer" | "org" | "db" | "site" | "asset",
-  dealer: Dealer | null | undefined,
-  org: Organisation | null | undefined,
-  db: Database | null | undefined
+  site: Site | null | undefined
 ): string[] {
-  const fromDatabases = (databases: Database[] | undefined) =>
-    uniqueSiteNames((databases ?? []).flatMap((item) => (item.sites ?? []).map((site) => site.name)));
-
-  if (scope === "db" || scope === "site" || scope === "asset") {
-    const sites = fromDatabases(db ? [db] : []);
-    if (!sites.some((name) => name.toLowerCase() === "default")) sites.unshift("Default");
-    return sites;
-  }
-  if (scope === "org") return fromDatabases(org?.databases);
-  if (scope === "dealer") {
-    return fromDatabases((dealer?.organisations ?? []).flatMap((item) => item.databases ?? []));
-  }
-  return [];
+  if (scope !== "site" && scope !== "asset") return [];
+  const name = String(site?.name ?? "").trim();
+  return name ? [name] : [];
 }
 
 type RibbonAction = {
@@ -868,18 +843,8 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
       return { scope: "dealer" as const, dealer: null, org: null, db: null, site: null, asset: "", path: "", tenant: storedTenant, dbSites: [] as string[] };
     }
 
-    const scope =
-      rawScope === "dealer" || rawScope === "org" || rawScope === "db" || rawScope === "site" || rawScope === "asset"
-        ? (rawScope as "dealer" | "org" | "db" | "site" | "asset")
-        : storedSiteId || storedSiteName
-          ? "site"
-          : storedDbId
-            ? "db"
-            : storedOrgId
-              ? "org"
-              : storedDealerId
-                ? "dealer"
-                : "dealer";
+    // One site per page: a stored dealer/org/database pick narrows to its first site.
+    const scope = (rawScope === "asset" ? "asset" : "site") as "dealer" | "org" | "db" | "site" | "asset";
 
     if (readActiveRegion() === "za") {
       for (const dealer of rows) {
@@ -896,7 +861,7 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
               asset: "",
               path: [dealer.name, org.name, db.name, site.name].filter(Boolean).join(" / "),
               tenant: [dealer.id, org.id, db.id].filter(Boolean).join(":"),
-              dbSites: collectSitesForRibbonScope("site", dealer, org, db)
+              dbSites: collectSitesForRibbonScope("site", site)
             };
           }
         }
@@ -979,7 +944,7 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
       asset: scope === "asset" ? storedAsset : "",
       path: pathParts.join(" / "),
       tenant: db ? [dealer?.id, org?.id, db?.id].filter(Boolean).join(":") : storedTenant,
-      dbSites: collectSitesForRibbonScope(scope, dealer, org, db)
+      dbSites: collectSitesForRibbonScope(scope, site)
     };
   };
 
@@ -1667,9 +1632,8 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
   }, [orgModalOpen]);
 
   const canSelect = useMemo(() => {
-    if (activeScope === "dealer") return Boolean(activeDealerId);
-    if (activeScope === "org") return Boolean(activeOrgId);
-    if (activeScope === "db") return Boolean(activeDbId);
+    // Pages load one site only, so a dealer/org/database pick cannot be applied on its own.
+    if (activeScope === "dealer" || activeScope === "org" || activeScope === "db") return false;
     if (activeScope === "site") return Boolean(activeSiteId);
     return Boolean(activeAsset);
   }, [activeDealerId, activeOrgId, activeDbId, activeSiteId, activeAsset, activeScope]);
@@ -3089,7 +3053,7 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
                         ? assetLabel.split(" - ").slice(-1)[0]
                         : assetLabel);
                     const imei = matchedRecord?.imei ?? "";
-                    const dbSites = collectSitesForRibbonScope(activeScope, activeDealer, activeOrg, activeDb);
+                    const dbSites = collectSitesForRibbonScope(activeScope, activeSite);
                     const tenantId = [activeDealer?.id, activeOrg?.id, activeDb?.id]
                       .filter(Boolean)
                       .join(":");

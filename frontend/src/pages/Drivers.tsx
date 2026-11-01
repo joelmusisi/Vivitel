@@ -12,6 +12,7 @@ import { filterRecordsForActiveSelection, siteScopesMatch } from "../utils/scope
 import { readActiveSiteName, subscribeScopeChange } from "../utils/tenantContext";
 import { readCachedDrivers, type SharedDriverRecord } from "../utils/driverStore";
 import { createHierarchyArranger } from "../utils/viviCategories";
+import { readStoredSelectionScope } from "../utils/selectionScope";
 import "../index.css";
 
 type DriverRow = {
@@ -207,14 +208,9 @@ export default function Drivers() {
 
   useEffect(() => {
     const readDbSites = () => {
-      const stored = localStorage.getItem("vivi.activeDbSites");
-      if (!stored) {
-        setDbSites([]);
-        return;
-      }
+      // One site per page whatever the role (never the whole database's site list).
       try {
-        const parsed = JSON.parse(stored);
-        setDbSites(Array.isArray(parsed) ? parsed : []);
+        setDbSites(readStoredSelectionScope().activeDbSites);
       } catch {
         setDbSites([]);
       }

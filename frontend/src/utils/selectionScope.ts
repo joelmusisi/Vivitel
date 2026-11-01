@@ -68,6 +68,9 @@ export const readStoredSelectionScope = (): StoredSelectionScope => {
   }
 
   const activeSite = recoverActiveSiteName();
+  // Pages load exactly one site whatever the role: never hand out a multi-site list,
+  // even one left in storage by an older database-level selection.
+  activeDbSites = activeSite ? [activeSite] : [];
 
   return {
     scope,
@@ -292,5 +295,6 @@ export const matchesStoredSiteSelection = (site: unknown, selection: StoredSelec
       normalizedSite === normalizeSelectionText(selection.activeSite)
     );
   }
-  return true;
+  // No site picked: show nothing rather than every site.
+  return false;
 };

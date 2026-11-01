@@ -326,7 +326,8 @@ const writeMobileContext = (
   const resolvedScope = site?.id ? "site" : database?.id ? "db" : org?.id ? "org" : dealer?.id ? "dealer" : "";
   const selectedPath = [dealer?.name, org?.name, database?.name, site?.name].filter(Boolean).join(" / ");
   const tenantId = dealer?.id && org?.id && database?.id ? `${dealer.id}:${org.id}:${database.id}` : "";
-  const dbSites = database?.sites.map((item) => item.name).filter(Boolean) ?? [];
+  // One site per page: only the picked site is ever in scope.
+  const dbSites = site?.name ? [site.name] : [];
   const contextType = site?.id ? "site" : database?.id ? "database" : org?.id ? "organisation" : dealer?.id ? "dealer" : "";
   const contextName = site?.name ?? database?.name ?? org?.name ?? dealer?.name ?? "";
 

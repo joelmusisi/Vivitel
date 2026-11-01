@@ -128,5 +128,6 @@ export function filterRecordsForActiveSelection<T extends { site?: unknown }>(re
     return filterForSiteScope(records, activeSite);
   }
 
-  return records.filter((row) => Boolean(String(row.site ?? "").trim()));
+  // No site picked: never fall back to every site's rows.
+  return [];
 }

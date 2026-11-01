@@ -32,15 +32,16 @@ describe("filterRecordsForActiveSelection", () => {
     { name: "Unscoped", site: "" }
   ];
 
-  it("keeps only the listed site when the stored list is Default", () => {
-    memory.set("vivi.selectedScope", "org");
-    memory.set("vivi.activeDbSites", JSON.stringify(["Default"]));
-    expect(filterRecordsForActiveSelection(records).map((row) => row.name)).toEqual(["UA 165EF"]);
+  it("shows nothing for a database-level selection with no site picked", () => {
+    memory.set("vivi.selectedScope", "db");
+    memory.set("vivi.activeDbSites", JSON.stringify(["Default", "Kampala"]));
+    expect(filterRecordsForActiveSelection(records)).toEqual([]);
   });
 
-  it("keeps database site isolation when real sites are listed", () => {
-    memory.set("vivi.selectedScope", "db");
-    memory.set("vivi.activeDbSites", JSON.stringify(["Kampala"]));
+  it("keeps a database-level selection on its one active site", () => {
+    memory.set("vivi.selectedScope", "org");
+    memory.set("vivi.activeSite", "Kampala");
+    memory.set("vivi.activeDbSites", JSON.stringify(["Default", "Kampala"]));
     expect(filterRecordsForActiveSelection(records).map((row) => row.name)).toEqual(["Kampala Driver"]);
   });
 

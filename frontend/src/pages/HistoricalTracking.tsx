@@ -4367,10 +4367,8 @@ export default function HistoricalTracking() {
       .filter(Boolean)
       .join("/");
     const tenantId = [dealer?.id, organisation?.id, database?.id].filter(Boolean).join(":");
-    const dbSites = (database?.sites ?? []).map((item) => String(item?.name ?? "").trim()).filter(Boolean);
-    if (!dbSites.some((name) => name.toLowerCase() === "default")) {
-      dbSites.unshift("Default");
-    }
+    // One site per page: only the picked site is ever in scope.
+    const dbSites = site?.name ? [String(site.name).trim()] : [];
 
     localStorage.setItem("vivi.selectedScope", scope);
     if (dealer?.id) localStorage.setItem("vivi.activeDealerId", dealer.id); else localStorage.removeItem("vivi.activeDealerId");

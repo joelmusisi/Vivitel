@@ -14,6 +14,7 @@ import {
 } from "../../../utils/userAppPrefs";
 import { useFleetFilterOptional } from "../../../contexts/FleetFilterContext";
 import { FleetFilterBar } from "../../../components/FleetFilterBar";
+import { readStoredSelectionScope } from "../../../utils/selectionScope";
 import "../../../index.css";
 
 type DotStatus = "online" | "warning" | "stale" | "offline";
@@ -252,14 +253,8 @@ const readScopeFilter = (): ScopeFilter => {
   if (typeof window === "undefined") return { scope: "", activeSite: "", activeDbSites: new Set() };
   const scope = String(window.localStorage.getItem("vivi.selectedScope") ?? "").trim() as ScopeFilter["scope"];
   const activeSite = normalizeScopeText(window.localStorage.getItem("vivi.activeSite") ?? "");
-  let activeDbSites = new Set<string>();
-  try {
-    const raw = String(window.localStorage.getItem("vivi.activeDbSites") ?? "").trim();
-    const parsed = raw ? (JSON.parse(raw) as string[]) : [];
-    activeDbSites = new Set(parsed.map((v) => normalizeScopeText(v)).filter(Boolean));
-  } catch {
-    activeDbSites = new Set();
-  }
+  // One site per page whatever the role (never the whole database's site list).
+  const activeDbSites = new Set(readStoredSelectionScope().activeDbSites.map((v) => normalizeScopeText(v)).filter(Boolean));
   return { scope, activeSite, activeDbSites };
 };
 
@@ -639,7 +634,6 @@ export default function EasyTrack() {
   }, [selectedSiteFilters, siteFilterStorageKey]);
 
   const visibleAssets = useMemo(() => {
-    const scope = scopeFilter.scope;
     const activeSite = scopeFilter.activeSite;
     const dbSites = scopeFilter.activeDbSites;
     const query = String(assetSearch ?? "").trim().toLowerCase();
@@ -650,11 +644,9 @@ export default function EasyTrack() {
       const siteText = String(a.site ?? "").trim();
       const siteNorm = normalizeScopeText(siteText);
 
-      if (scope === "db") {
-        if (dbSites.size > 0 && !dbSites.has(siteNorm)) return false;
-      } else if (scope === "site" || scope === "asset") {
-        if (activeSite && siteNorm !== activeSite) return false;
-      }
+      // One site per page whatever the role: no picked site means no assets, never all sites.
+      const onlySite = activeSite || [...dbSites][0] || "";
+      if (!onlySite || siteNorm !== onlySite) return false;
 
       // Prefer shared Mix-style FleetFilter; fall back to local EasyTrack site chips.
       if (fleetFilter && (fleetFilter.selectedSites.length > 0 || fleetFilter.selectedAssets.length > 0)) {

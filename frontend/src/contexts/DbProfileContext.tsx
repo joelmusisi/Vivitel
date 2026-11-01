@@ -89,18 +89,20 @@ function activateDatabaseOption(option: DbProfileOption) {
   if (option.dealerId) window.localStorage.setItem("vivi.activeDealerId", option.dealerId);
   if (option.orgId) window.localStorage.setItem("vivi.activeOrgId", option.orgId);
   if (option.dbId) window.localStorage.setItem("vivi.activeDbId", option.dbId);
-  window.localStorage.setItem("vivi.selectedScope", "db");
-  window.localStorage.setItem("vivi.activeDbSites", JSON.stringify(option.sites.length ? option.sites : ["Default"]));
-  window.localStorage.removeItem("vivi.activeSite");
+  // Pages load one site only: switching database lands on its first site, never all of them.
+  const nextSite = String(option.sites[0] ?? "").trim() || "Default";
+  window.localStorage.setItem("vivi.selectedScope", "site");
+  window.localStorage.setItem("vivi.activeDbSites", JSON.stringify([nextSite]));
   window.localStorage.removeItem("vivi.activeSiteId");
 
   if (option.tenantId) {
     activateTenantContext(option.tenantId);
     window.localStorage.setItem("vivi.tenantId", option.tenantId);
   }
-  activateSiteContext(previousSite, "");
+  activateSiteContext(previousSite, nextSite);
+  window.localStorage.setItem("vivi.activeSite", nextSite);
 
-  const nextPath = [option.dealerName, option.orgName, option.dbName].filter(Boolean).join(" / ");
+  const nextPath = [option.dealerName, option.orgName, option.dbName, nextSite].filter(Boolean).join(" / ");
   if (nextPath) window.localStorage.setItem("vivi.selectedPath", nextPath);
 
   window.dispatchEvent(new Event("vivi:orgchange"));

@@ -105,22 +105,25 @@ describe("readStoredSelectionScope", () => {
     expect(matchesStoredSiteSelection("Kampala", selection)).toBe(false);
   });
 
-  it("keeps database selections on listed sites only", () => {
+  it("never opens a stored multi-site list for a database selection", () => {
     memory.set("vivi.selectedScope", "db");
     memory.set("vivi.activeDbSites", JSON.stringify(["Kampala", "Default"]));
     memory.set("vivi.selectedPath", "EAST AFRICA / AFRICA / TRANSFLEET");
     const selection = readStoredSelectionScope();
-    expect(matchesStoredSiteSelection("Kampala", selection)).toBe(true);
-    expect(matchesStoredSiteSelection("Default", selection)).toBe(true);
-    expect(matchesStoredSiteSelection("Karongo", selection)).toBe(false);
+    expect(selection.activeDbSites).toEqual([]);
+    expect(matchesStoredSiteSelection("Kampala", selection)).toBe(false);
+    expect(matchesStoredSiteSelection("Default", selection)).toBe(false);
     expect(matchesStoredSiteSelection("", selection)).toBe(false);
   });
 
-  it("keeps organisation selections on the active database site list", () => {
+  it("keeps organisation selections on the one active site", () => {
     memory.set("vivi.selectedScope", "org");
+    memory.set("vivi.activeSite", "WJL");
     memory.set("vivi.activeDbSites", JSON.stringify(["WJL", "Default"]));
     const selection = readStoredSelectionScope();
+    expect(selection.activeDbSites).toEqual(["WJL"]);
     expect(matchesStoredSiteSelection("WJL", selection)).toBe(true);
+    expect(matchesStoredSiteSelection("Default", selection)).toBe(false);
     expect(matchesStoredSiteSelection("Karongo", selection)).toBe(false);
   });
 });

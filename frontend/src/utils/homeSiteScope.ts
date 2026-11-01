@@ -58,16 +58,7 @@ export const readHomeSiteScope = (): HomeSiteScope => {
     return { scopedSites: sites, siteLabel: activeSite, ready: sites.length > 0 };
   }
 
-  if (selection.scope === "db" && selection.activeDbSites.length > 0) {
-    const scopedSites = selection.activeDbSites.filter((site) => siteAllowedForPrincipal(site, allowed));
-    const sites = scopedSites.length ? scopedSites : activeSite ? [activeSite] : [];
-    return {
-      scopedSites: sites,
-      siteLabel: activeSite || sites.join(" / "),
-      ready: sites.length > 0
-    };
-  }
-
+  // One site per page: a database-level selection still shows only its active site.
   if (selection.scope === "db" && activeSite) {
     return { scopedSites: [activeSite], siteLabel: activeSite, ready: true };
   }

@@ -13,6 +13,7 @@ import {
   siteScopesMatch
 } from "../utils/scopeStorage";
 import { readActiveSiteName, subscribeScopeChange } from "../utils/tenantContext";
+import { readStoredSelectionScope } from "../utils/selectionScope";
 import { showToast } from "../utils/toast";
 import { runOptimisticUpdate } from "../utils/optimisticUpdate";
 
@@ -355,14 +356,9 @@ export default function Passengers() {
 
   useEffect(() => {
     const readDbSites = () => {
-      const stored = localStorage.getItem("vivi.activeDbSites");
-      if (!stored) {
-        setDbSites([]);
-        return;
-      }
+      // One site per page whatever the role (never the whole database's site list).
       try {
-        const parsed = JSON.parse(stored);
-        setDbSites(Array.isArray(parsed) ? parsed : []);
+        setDbSites(readStoredSelectionScope().activeDbSites);
       } catch {
         setDbSites([]);
       }

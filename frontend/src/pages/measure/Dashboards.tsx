@@ -90,16 +90,8 @@ const readAccessScope = () => {
   }
   const activeDbId = String(window.localStorage.getItem("vivi.activeDbId") ?? "").trim();
   const activeSite = String(window.localStorage.getItem("vivi.activeSite") ?? "").trim();
-  const rawSites = window.localStorage.getItem("vivi.activeDbSites") ?? "";
-  let allowedSites: string[] = [];
-  try {
-    const parsed = rawSites ? JSON.parse(rawSites) : [];
-    allowedSites = Array.isArray(parsed)
-      ? parsed.map((site) => String(site ?? "").trim()).filter(Boolean)
-      : [];
-  } catch {
-    allowedSites = [];
-  }
+  // One site per page whatever the role (never the whole database's site list).
+  const allowedSites = readStoredSelectionScope().activeDbSites;
   return { activeDbId, activeSite, allowedSites };
 };
 
