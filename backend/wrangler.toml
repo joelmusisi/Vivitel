@@ -151,6 +151,11 @@ VPS_ORIGIN = "https://vps-api.vivitelematics.ca"
 VPS_HOSTNAME = "vps-api.vivitelematics.ca"
 VPS_PORT = "443"
 VPS_PROTOCOL = "https"
+# Live WebSocket (/ws, /stream/ws, /realtime/ws) hub per region. The Worker forwards the upgrade
+# to the VPS hub for the listed regions; the rest use the ViviRealtimeHub Durable Object.
+#   "*" = every region on VPS (production since 2026-10-22) | "za,uk" = only those | "none" = all on the DO
+# A failed VPS upgrade always falls back to the Durable Object. See docs/realtime-vps-rollout.md.
+REALTIME_WS_VPS_REGIONS = "*"
 # Used when TRACCAR_TOKEN is sent as Basic auth password (Traccar default pattern).
 TRACCAR_USERNAME = "admin"
 # Emergency-only switch to allow /auth/admin/bootstrap (still requires x-api-key).

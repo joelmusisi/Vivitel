@@ -201,6 +201,7 @@ import {
   readRouteLibraryFromDurableStore,
   readScopedKvFromDurableStore
 } from "./realtime/ViviRealtimeHub";
+import { realtimeHubForRegion } from "./realtime/realtimeRouting";
 import {
   TraccarSocketBridge,
   fetchTraccarLiveFromBridge,
@@ -280,6 +281,8 @@ export interface Env {
   ViviTEL: KVNamespace;
   VIVI_D1: D1Database;
   REALTIME_HUB: DurableObjectNamespace;
+  /** Regions whose live WebSocket goes to the VPS hub: "*" (default), "za,uk", or "none" for the Durable Object. */
+  REALTIME_WS_VPS_REGIONS?: string;
   TRACCAR_SOCKET_BRIDGE?: DurableObjectNamespace;
   STORAGE_BUCKET?: R2Bucket;
   TASK_QUEUE?: Queue;
@@ -8004,8 +8007,22 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         forwardUrl.searchParams.set("tenant", doTenant);
         if (userId) forwardUrl.searchParams.set("userId", userId);
         forwardUrl.searchParams.delete("token");
+
+        // Fallback hub: the tenant's Durable Object (kept bound until the VPS hub is proven everywhere).
+        const serveFromDurableObject = () => {
+          if (!env.REALTIME_HUB) return json({ error: "Realtime hub is unavailable" }, { status: 503 });
+          const doHeaders = new Headers(request.headers);
+          doHeaders.delete("x-api-key");
+          doHeaders.delete("authorization");
+          doHeaders.set("x-tenant-id", doTenant);
+          doHeaders.set("x-user-id", userId);
+          const stub = env.REALTIME_HUB.get(env.REALTIME_HUB.idFromName(doTenant));
+          return stub.fetch(new Request(forwardUrl.toString(), { method: "GET", headers: doHeaders }));
+        };
+
+        if (realtimeHubForRegion(env.REALTIME_WS_VPS_REGIONS, region) === "do") return serveFromDurableObject();
         const vpsOrigin = resolveVpsOrigin(env);
-        if (!vpsOrigin) return json({ error: "Realtime VPS origin is not configured" }, { status: 503 });
+        if (!vpsOrigin) return serveFromDurableObject();
         const target = new URL(forwardUrl.pathname + forwardUrl.search, vpsOrigin);
         const headers = new Headers(request.headers);
         headers.delete("x-api-key");
@@ -8016,23 +8033,25 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         const apiKey = String(env.API_KEY ?? env.API_KEY_PERMANENT ?? "").trim();
         if (apiKey) headers.set("x-api-key", apiKey);
         try {
-          return await fetch(target, {
+          const upgraded = await fetch(target, {
             method: "GET",
             headers,
             redirect: "manual"
           });
+          if (upgraded.status === 101) return upgraded;
+          console.warn(`[realtime] VPS hub refused the upgrade (${upgraded.status}); serving ${region} from the Durable Object`);
         } catch (error: any) {
-          return json(
-            { error: "Realtime VPS is unavailable", message: String(error?.message ?? error) },
-            { status: 502 }
-          );
+          console.warn(`[realtime] VPS hub unreachable (${String(error?.message ?? error)}); serving ${region} from the Durable Object`);
         }
+        return serveFromDurableObject();
       }
 
       if (wsPath === "/realtime/ping") {
         return json({
           ok: true,
           realtime: true,
+          region,
+          wsHub: realtimeHubForRegion(env.REALTIME_WS_VPS_REGIONS, region),
           hub: Boolean(resolveVpsOrigin(env)),
           traccarSocketBridge: Boolean(env.TRACCAR_BASE_URL),
           path: url.pathname

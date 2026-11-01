@@ -181,6 +181,30 @@ export async function fetchTelemetryEventsSince(
   }
 }
 
+/** The tenant's assets (VPS), used to scope the shared Traccar server down to its devices. */
+export async function fetchTenantAssets(env: RealtimeEnv, tenantId: string): Promise<Array<Record<string, any>>> {
+  const tid = String(tenantId ?? "").trim();
+  if (!tid) return [];
+  try {
+    const result = await storageEnv(env).VIVI_D1.prepare("SELECT data FROM assets WHERE tenant_id = ?").bind(tid).all();
+    return (result.results ?? []).flatMap((row) => {
+      try {
+        const data = (row as any).data;
+        return [typeof data === "string" ? JSON.parse(data) : data];
+      } catch {
+        return [];
+      }
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchTraccarDevices(env: RealtimeEnv): Promise<Array<Record<string, any>>> {
+  const resp = await traccarFetch(env, "/api/devices?all=true");
+  return resp.ok && Array.isArray(resp.body) ? resp.body : [];
+}
+
 export async function fetchTraccarEventsWindow(env: RealtimeEnv, lookbackMs = 12_000) {
   const to = new Date();
   const from = new Date(to.getTime() - Math.max(3_000, lookbackMs));
@@ -217,14 +241,21 @@ type ChatConversation = {
   assignedAgent?: unknown;
 };
 
+/** The Worker writes chat to VPS realtime state (like the VPS hub reads it); KV is the older copy. */
+async function readChatState(env: RealtimeEnv, tenantId: string, key: string): Promise<string | null> {
+  const stored = await readRealtimeStateFromVps(env, tenantId, key).catch(() => null);
+  if (stored) return stored;
+  return storageEnv(env, tenantId).ViviTEL.get(key);
+}
+
 async function readConversation(env: RealtimeEnv, tenantId: string, id: string): Promise<ChatConversation | null> {
-  const raw = await storageEnv(env, tenantId).ViviTEL.get(`chat:${tenantId}:${id}`);
+  const raw = await readChatState(env, tenantId, `chat:${tenantId}:${id}`);
   return raw ? (JSON.parse(raw) as ChatConversation) : null;
 }
 
 export async function listOpenConversations(env: RealtimeEnv, tenantId: string, limit = 50) {
   const key = `chat:index:${tenantId}`;
-  const raw = await storageEnv(env, tenantId).ViviTEL.get(key);
+  const raw = await readChatState(env, tenantId, key);
   let ids: string[] = [];
   try {
     ids = raw ? (JSON.parse(raw) as string[]) : [];

@@ -4,9 +4,23 @@ import type { Express } from "express";
 import { WebSocketServer, WebSocket } from "ws";
 import { buildTraccarLivePayload, type TraccarLivePayload } from "./traccarLivePayload";
 import { alertInSite, buildRealtimeScope, inScope, type RealtimeScope } from "./realtimeScope";
+import { isVerifiedRealtimeUser } from "./realtimeRouting";
 
 type RealtimeChannel = "live" | "streams" | "support";
-type RealtimeSocket = WebSocket & { tenantId?: string; userId?: string; channels?: RealtimeChannel[]; site?: string; since?: string; watchId?: string };
+type RealtimeSocket = WebSocket & {
+  tenantId?: string;
+  userId?: string;
+  /** Set when the Worker verified the user: the socket then never takes another user id. */
+  userLocked?: boolean;
+  channels?: RealtimeChannel[];
+  site?: string;
+  since?: string;
+  watchId?: string;
+  lastLiveHash?: string;
+  lastStreamsHash?: string;
+  lastSupportHash?: string;
+  lastConversationHash?: string;
+};
 
 interface VpsRealtimeHubDeps {
   apiKey: string;
@@ -18,13 +32,58 @@ interface VpsRealtimeHubDeps {
 const INTERVAL_MS = 5_000;
 const ALLOWED_CHANNELS = new Set<RealtimeChannel>(["live", "streams", "support"]);
 const SCOPE_CACHE_MS = 60_000;
+// One Traccar read per tick shared by every socket, not one per socket (500+ users).
+const SHARED_FETCH_MS = INTERVAL_MS - 1_000;
 
 // Traccar is shared by every tenant: each socket only receives its tenant's (and site's) devices.
 let traccarDevicesCache: { at: number; devices: Array<Record<string, any>> } | null = null;
 const scopeCache = new Map<string, { at: number; scope: RealtimeScope }>();
+let livePayloadCache: { at: number; payload: Promise<TraccarLivePayload> } | null = null;
+const streamsEventsCache = new Map<string, { at: number; events: Promise<any[]> }>();
+
+const scopeKeyFor = (tenantId: string, site: string) => `${tenantId}|${String(site ?? "").trim().toLowerCase()}`;
+
+/** Unscoped Traccar live payload; callers always pass it through scopeLivePayload before sending. */
+function sharedLivePayload(deps: VpsRealtimeHubDeps): Promise<TraccarLivePayload> {
+  if (livePayloadCache && Date.now() - livePayloadCache.at < SHARED_FETCH_MS) return livePayloadCache.payload;
+  const payload = Promise.all([
+    deps.traccarFetch("/api/devices?all=true"),
+    deps.traccarFetch("/api/positions")
+  ]).then(([devices, positions]) =>
+    buildTraccarLivePayload(
+      devices.ok && Array.isArray(devices.body) ? devices.body : [],
+      positions.ok && Array.isArray(positions.body) ? positions.body : [],
+      { degraded: !devices.ok || !positions.ok, source: "http" }
+    )
+  );
+  livePayloadCache = { at: Date.now(), payload };
+  payload.catch(() => {
+    if (livePayloadCache?.payload === payload) livePayloadCache = null;
+  });
+  return payload;
+}
+
+/** Traccar events of the last 15 s for one tenant/site's devices, shared by the sockets on that scope. */
+function sharedStreamsEvents(deps: VpsRealtimeHubDeps, scopeKey: string, scope: RealtimeScope): Promise<any[]> {
+  const hit = streamsEventsCache.get(scopeKey);
+  if (hit && Date.now() - hit.at < SHARED_FETCH_MS) return hit.events;
+  const ids = [...scope.deviceIds];
+  const events = (async () => {
+    if (!ids.length) return [];
+    const to = new Date();
+    const from = new Date(to.getTime() - 15_000);
+    const query = new URLSearchParams({ from: from.toISOString(), to: to.toISOString() });
+    for (const id of ids) query.append("deviceId", String(id));
+    const resp = await deps.traccarFetch(`/api/reports/events?${query.toString()}`);
+    return resp.ok && Array.isArray(resp.body) ? resp.body.filter((event: any) => inScope(scope, event?.deviceId)) : [];
+  })().catch(() => [] as any[]);
+  if (streamsEventsCache.size > 500) streamsEventsCache.clear();
+  streamsEventsCache.set(scopeKey, { at: Date.now(), events });
+  return events;
+}
 
 async function scopeFor(deps: VpsRealtimeHubDeps, tenantId: string, site: string): Promise<RealtimeScope> {
-  const key = `${tenantId}|${String(site ?? "").trim().toLowerCase()}`;
+  const key = scopeKeyFor(tenantId, site);
   const hit = scopeCache.get(key);
   if (hit && Date.now() - hit.at < SCOPE_CACHE_MS) return hit.scope;
   if (!traccarDevicesCache || Date.now() - traccarDevicesCache.at >= SCOPE_CACHE_MS) {
@@ -138,6 +197,7 @@ export function attachVpsRealtimeHub(
       const client = webSocket as RealtimeSocket;
       client.tenantId = tenantId;
       client.userId = userId;
+      client.userLocked = isVerifiedRealtimeUser(userId);
       client.channels = [];
       client.since = new Date().toISOString();
       sockets.add(client);
@@ -185,7 +245,7 @@ async function handleMessage(socket: RealtimeSocket, raw: string, deps: VpsRealt
       : [];
     socket.channels = channels;
     socket.site = String(message.site ?? "").trim();
-    if (message.userId) socket.userId = String(message.userId).trim();
+    if (message.userId && !socket.userLocked) socket.userId = String(message.userId).trim();
     if (channels.includes("support") && socket.userId && socket.tenantId) {
       persistPresence(deps.db, socket.tenantId, socket.userId);
     }
@@ -194,7 +254,10 @@ async function handleMessage(socket: RealtimeSocket, raw: string, deps: VpsRealt
     return;
   }
   if (type === "support.heartbeat") {
-    const agentId = String(message.agentId ?? socket.userId ?? "").trim();
+    // A verified user only heartbeats as themself: never marks another agent online.
+    const agentId = socket.userLocked
+      ? String(socket.userId ?? "").trim()
+      : String(message.agentId ?? socket.userId ?? "").trim();
     if (agentId && socket.tenantId) {
       persistPresence(deps.db, socket.tenantId, agentId);
       socket.userId ||= agentId;
@@ -227,21 +290,10 @@ async function sendUpdates(socket: RealtimeSocket, deps: VpsRealtimeHubDeps, for
   const scope = needsScope ? await scopeFor(deps, tenantId, site) : null;
 
   if (socket.channels.includes("live") && scope) {
-    const [devices, positions] = await Promise.all([
-      deps.traccarFetch("/api/devices?all=true"),
-      deps.traccarFetch("/api/positions")
-    ]);
-    const payload = scopeLivePayload(
-      buildTraccarLivePayload(
-        devices.ok && Array.isArray(devices.body) ? devices.body : [],
-        positions.ok && Array.isArray(positions.body) ? positions.body : [],
-        { degraded: !devices.ok || !positions.ok, source: "http" }
-      ),
-      scope
-    );
+    const payload = scopeLivePayload(await sharedLivePayload(deps), scope);
     const hash = JSON.stringify(payload.live);
-    if (force || hash !== (socket as any).lastLiveHash) {
-      (socket as any).lastLiveHash = hash;
+    if (force || hash !== socket.lastLiveHash) {
+      socket.lastLiveHash = hash;
       sendJson(socket, "live.positions", payload);
       pushed = true;
     }
@@ -253,36 +305,54 @@ async function sendUpdates(socket: RealtimeSocket, deps: VpsRealtimeHubDeps, for
       const events = site
         ? telemetry.events.filter((event: any) => inScope(scope, event?.deviceId, event?.imei ?? event?.data?.imei))
         : telemetry.events;
-      if (events.length) sendJson(socket, "live.telemetry", events);
-      pushed = true;
+      if (events.length) {
+        sendJson(socket, "live.telemetry", events);
+        pushed = true;
+      }
     }
   }
 
   if (socket.channels.includes("streams") && scope) {
-    const to = new Date();
-    const from = new Date(to.getTime() - 15_000);
     // Only this tenant/site's devices: never the whole shared Traccar server.
-    const ids = [...scope.deviceIds];
-    let events: any[] = [];
-    if (ids.length) {
-      const query = new URLSearchParams({ from: from.toISOString(), to: to.toISOString() });
-      for (const id of ids) query.append("deviceId", String(id));
-      const resp = await deps.traccarFetch(`/api/reports/events?${query.toString()}`);
-      events = resp.ok && Array.isArray(resp.body) ? resp.body.filter((event: any) => inScope(scope, event?.deviceId)) : [];
-    }
+    const events = await sharedStreamsEvents(deps, scopeKeyFor(tenantId, site), scope);
     const alerts = readUserAlerts(deps.db, tenantId, socket.userId ?? "").filter((alert) => alertInSite(alert, site));
-    sendJson(socket, "streams.events", { events, alerts, tenantId });
-    pushed = true;
+    // Like the Durable Object hub: send only on change; "tick" keeps an idle socket awake.
+    const hash = JSON.stringify({
+      events: events.map((event) => event?.id ?? event),
+      alerts: alerts.map((alert) => alert?.id ?? alert)
+    });
+    if (force || hash !== socket.lastStreamsHash) {
+      socket.lastStreamsHash = hash;
+      sendJson(socket, "streams.events", { events, alerts, tenantId });
+      pushed = true;
+    }
   }
 
   if (socket.channels.includes("support")) {
     const snapshot = buildSupportSnapshot(deps, tenantId);
-    sendJson(socket, "support.snapshot", snapshot);
+    // lastSeenAt moves every heartbeat; who is online and the inbox are what change the view.
+    const hash = JSON.stringify({
+      online: Object.values(snapshot.categories).flat().map((agent: any) => `${agent.id}:${agent.online ? 1 : 0}`),
+      inbox: snapshot.conversations.map((conversation: any) => ({
+        id: conversation?.id,
+        n: Array.isArray(conversation?.messages) ? conversation.messages.length : 0,
+        agent: conversation?.assignedAgent?.id ?? conversation?.assignedAgent ?? ""
+      }))
+    });
+    if (force || hash !== socket.lastSupportHash) {
+      socket.lastSupportHash = hash;
+      sendJson(socket, "support.snapshot", snapshot);
+      pushed = true;
+    }
     if (socket.watchId) {
       const conversation = readConversation(deps.db, tenantId, socket.watchId);
-      if (conversation) sendJson(socket, "support.conversation", conversation);
+      const conversationHash = conversation ? JSON.stringify(conversation) : "";
+      if (conversation && (force || conversationHash !== socket.lastConversationHash)) {
+        socket.lastConversationHash = conversationHash;
+        sendJson(socket, "support.conversation", conversation);
+        pushed = true;
+      }
     }
-    pushed = true;
   }
   if (!pushed) sendJson(socket, "tick", { at: new Date().toISOString() });
 }

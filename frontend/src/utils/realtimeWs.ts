@@ -34,6 +34,17 @@ const MAX_BACKOFF_MS = 30_000;
 const PING_INTERVAL_MS = 20_000;
 const PONG_TIMEOUT_MS = 45_000;
 const HOST_ROTATE_AFTER_FAILURES = 3;
+/** A socket open this long counts as a good connection; shorter ones keep backing off. */
+export const STABLE_OPEN_MS = 15_000;
+
+/**
+ * Half fixed, half random: when the hub restarts, hundreds of tabs lose their socket at once
+ * and must not all reconnect in the same second.
+ */
+export function jitteredReconnectDelay(backoffMs: number, random: () => number = Math.random): number {
+  const base = Math.max(0, backoffMs);
+  return Math.round(base / 2 + random() * (base / 2));
+}
 const WS_HOST_CANDIDATES = [
   "https://api.vivitelematics.ca",
   "https://vivi-telematics-api.bwena.workers.dev"
@@ -97,6 +108,8 @@ export class RealtimeWsClient {
   private watchConversationId = "";
   private hostIndex = 0;
   private consecutiveFailures = 0;
+  private openedAt = 0;
+  private baseCount = 1;
   private connectGeneration = 0;
   private lifecycleBound = false;
 
@@ -223,6 +236,8 @@ export class RealtimeWsClient {
   private disposeSocket() {
     this.clearKeepalive();
     const socket = this.socket;
+    // Missed-pong reconnects read openedAt in noteSocketEnded before the next socket opens.
+    if (!socket || socket.readyState !== WebSocket.OPEN) this.openedAt = 0;
     this.socket = null;
     if (!socket) return;
     try {
@@ -281,6 +296,7 @@ export class RealtimeWsClient {
         // Missed pong — force reconnect so proxies/idle closes recover quickly.
         this.disposeSocket();
         this.setStatus("closed");
+        this.noteSocketEnded();
         this.scheduleReconnect();
       }, PONG_TIMEOUT_MS);
     }, PING_INTERVAL_MS);
@@ -324,6 +340,7 @@ export class RealtimeWsClient {
       this.scheduleReconnect();
       return;
     }
+    this.baseCount = bases.length;
     if (this.hostIndex >= bases.length) this.hostIndex = 0;
     const httpBase = bases[this.hostIndex] ?? bases[0];
     const generation = ++this.connectGeneration;
@@ -350,8 +367,9 @@ export class RealtimeWsClient {
         }
         return;
       }
-      this.backoffMs = 1_000;
-      this.consecutiveFailures = 0;
+      // Backoff resets only once the socket proves stable (see noteSocketEnded): a hub that
+      // accepts and then drops every socket must not be retried every second.
+      this.openedAt = Date.now();
       this.setStatus("open");
       this.sendSubscribe();
       this.startKeepalive();
@@ -388,9 +406,21 @@ export class RealtimeWsClient {
       this.clearKeepalive();
       this.setStatus("closed");
       if (this.stopped) return;
-      this.noteConnectFailure(bases.length);
+      this.noteSocketEnded();
       this.scheduleReconnect();
     };
+  }
+
+  /** A long-lived socket that closed (hub restart, proxy idle) reconnects fast on the same host. */
+  private noteSocketEnded() {
+    const openFor = this.openedAt ? Date.now() - this.openedAt : 0;
+    this.openedAt = 0;
+    if (openFor >= STABLE_OPEN_MS) {
+      this.backoffMs = 1_000;
+      this.consecutiveFailures = 0;
+      return;
+    }
+    this.noteConnectFailure(this.baseCount);
   }
 
   private noteConnectFailure(baseCount: number) {
@@ -404,7 +434,7 @@ export class RealtimeWsClient {
   private scheduleReconnect() {
     if (this.stopped || this.reconnectTimer != null) return;
     if (this.subscribers.size === 0) return;
-    const delay = this.backoffMs;
+    const delay = jitteredReconnectDelay(this.backoffMs);
     this.backoffMs = Math.min(MAX_BACKOFF_MS, Math.round(this.backoffMs * 1.7));
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
