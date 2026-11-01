@@ -26,8 +26,12 @@ class MemoryStorage {
 }
 vi.stubGlobal("window", { localStorage: new MemoryStorage(), dispatchEvent: () => true });
 
+// Same shape refreshAuthMe stores: the account sits under `principal`.
 const signIn = (userId: string) =>
-  window.localStorage.setItem("vivi.auth.principal", JSON.stringify({ userId, email: `${userId}@example.com` }));
+  window.localStorage.setItem(
+    "vivi.auth.principal",
+    JSON.stringify({ principal: { userId, email: `${userId}@example.com` }, tenantId: "t1", allowedTenants: [] })
+  );
 
 const pickSite = () => {
   window.localStorage.setItem("vivi.selectedPath", "Dealer / Org / DB / Site A");
@@ -60,6 +64,15 @@ describe("session resume after logout", () => {
     restoreSessionResume(false, "u2");
     expect(window.localStorage.getItem("vivi.selectedPath")).toBeNull();
     expect(window.localStorage.getItem(POST_LOGIN_PATH_KEY)).toBeNull();
+  });
+
+  it("still reads an older flat principal cache", () => {
+    window.localStorage.setItem("vivi.auth.principal", JSON.stringify({ userId: "u1", email: "u1@example.com" }));
+    pickSite();
+    clearSessionClientState("t1");
+
+    restoreSessionResume(true, "u1");
+    expect(window.localStorage.getItem("vivi.selectedPath")).toBe("Dealer / Org / DB / Site A");
   });
 
   it("never overwrites a saved selection with an empty one", () => {

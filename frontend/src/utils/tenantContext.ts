@@ -95,7 +95,13 @@ export function readActiveUserId(): string {
   try {
     const raw = window.localStorage.getItem("vivi.auth.principal");
     if (!raw) return "";
-    const principal = JSON.parse(raw) as { userId?: string; email?: string; kind?: string };
+    // Stored as `{ principal: { userId, email, kind }, tenantId, ... }` by /auth/me; older caches were flat.
+    const cached = JSON.parse(raw) as { principal?: { userId?: string; email?: string; kind?: string } } & {
+      userId?: string;
+      email?: string;
+      kind?: string;
+    };
+    const principal = cached?.principal ?? cached;
     const userId = String(principal?.userId ?? "").trim();
     if (userId) return userId;
     const email = String(principal?.email ?? "").trim().toLowerCase();

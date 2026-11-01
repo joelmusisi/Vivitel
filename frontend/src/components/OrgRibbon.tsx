@@ -1485,7 +1485,8 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
     }
     const storedTenant = String(window.localStorage.getItem("vivi.tenantId") ?? "").trim();
     if (storedTenant === PUBLISHED_MMULU_TENANT_ID && resolved.tenant !== storedTenant) {
-      if (String(window.localStorage.getItem("vivi.selectedPath") ?? "").trim() !== PUBLISHED_MMULU_PATH) {
+      // Fill the MMULU path only into an empty slot; never overwrite a saved or restored pick.
+      if (!String(window.localStorage.getItem("vivi.selectedPath") ?? "").trim()) {
         window.localStorage.setItem("vivi.selectedPath", PUBLISHED_MMULU_PATH);
         setSelectedPath(PUBLISHED_MMULU_PATH);
       }
@@ -1592,12 +1593,26 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
 
   useEffect(() => {
     if (!selectedPath) return;
-    const [dealerName] = selectedPath
+    // Only judge the saved path against the real server tree: before it loads
+    // (empty or cached rows) this used to wipe the path on every refresh/login.
+    if (!hierarchyHydratedRef.current || dealerRows.length === 0) return;
+    const [leadName] = selectedPath
       .split("/")
       .map((part) => part.trim())
       .filter(Boolean);
-    if (!dealerName) return;
-    const exists = dealerRows.some((dealer) => dealer.name === dealerName);
+    if (!leadName) return;
+    // Roles that hide the dealer (or org/db) level start the path at that lower level.
+    const exists = dealerRows.some(
+      (dealer) =>
+        dealer.name === leadName ||
+        (dealer.organisations ?? []).some(
+          (org) =>
+            org.name === leadName ||
+            (org.databases ?? []).some(
+              (db) => db.name === leadName || (db.sites ?? []).some((site) => site.name === leadName)
+            )
+        )
+    );
     if (!exists) {
       setSelectedPath("");
       try {
