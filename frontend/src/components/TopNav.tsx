@@ -5,6 +5,9 @@ import DropdownMenu from "./DropdownMenu";
 import { AdaAssistant } from "./AdaAssistant";
 import ViviLogo from "./ViviLogo";
 import ThemeToggleButton from "./ThemeToggleButton";
+import LanguageSelect from "./LanguageSelect";
+import { t as translateNow } from "../i18n/i18n";
+import { useI18n } from "../i18n/useI18n";
 import { ChatConversation, endChatConversation, getChatConversation, getCurrentAccountLabel, getSupportAgents, isImpersonating, isOwnSupportPrincipal, postSupportAgentHeartbeat, readPrincipalIdentity, sendChatMessage, sendSupportChatReply, setStoredApiKey, stopImpersonationSession, SupportAgent } from "../utils/api";
 import { rememberPostLoginPath } from "../utils/phoneMode";
 import { getSharedRealtimeClient } from "../utils/realtimeWs";
@@ -24,6 +27,7 @@ export function TopNav() {
   const [quickMenuOpen, setQuickMenuOpen] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
+  const { t } = useI18n();
   const [showChat, setShowChat] = useState(false);
   const [chatInput, setChatInput] = useState("");
   const [chatConversation, setChatConversation] = useState<ChatConversation | null>(null);
@@ -338,7 +342,7 @@ export function TopNav() {
     }
     const result = await stopImpersonationSession();
     if (!result.ok) {
-      showToast(result.error ?? "Could not restore the original session. You are still signed in.", "error");
+      showToast(result.error ?? translateNow("Could not restore the original session. You are still signed in."), "error");
       return;
     }
     navigate("/", { replace: true });
@@ -352,7 +356,7 @@ export function TopNav() {
 
       <div className="topnav-links">
         <DropdownMenu
-          label="TRACK"
+          label={t("TRACK")}
           groups={TrackNav}
           isOpen={openMenu === "Track"}
           isCurrent={currentSection === "Track"}
@@ -361,7 +365,7 @@ export function TopNav() {
         />
 
         <DropdownMenu
-          label="CONTROL"
+          label={t("CONTROL")}
           groups={ControlNav}
           isOpen={openMenu === "Control"}
           isCurrent={currentSection === "Control"}
@@ -370,7 +374,7 @@ export function TopNav() {
         />
 
         <DropdownMenu
-          label="ANALYZE"
+          label={t("ANALYZE")}
           groups={AnalyzeNav}
           isOpen={openMenu === "Analyze"}
           isCurrent={currentSection === "Analyze"}
@@ -379,7 +383,7 @@ export function TopNav() {
         />
 
         <DropdownMenu
-          label="DELIVER"
+          label={t("DELIVER")}
           groups={DeliverNav}
           isOpen={openMenu === "Deliver"}
           isCurrent={currentSection === "Deliver"}
@@ -391,7 +395,7 @@ export function TopNav() {
       <div className="topnav-actions">
         {impersonating && (
           <button type="button" className="topnav-stop-impersonation" onClick={() => void handleStopImpersonation()}>
-            Stop impersonating
+            {t("Stop impersonating")}
           </button>
         )}
         <div className="topnav-icons-group" ref={quickMenuRef}>
@@ -400,8 +404,8 @@ export function TopNav() {
             className="topnav-quick-toggle"
             aria-haspopup="true"
             aria-expanded={quickMenuOpen}
-            aria-label="Quick actions"
-            title="Quick actions"
+            aria-label={t("Quick actions")}
+            title={t("Quick actions")}
             onClick={() => setQuickMenuOpen((open) => !open)}
           >
             <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true">
@@ -411,24 +415,24 @@ export function TopNav() {
               <rect x="14.2" y="2.2" width="7" height="7" rx="1.5" transform="rotate(45 17.7 5.7)" />
             </svg>
           </button>
-          <div className="topnav-user">Welcome {accountLabel || "User"}</div>
+          <div className="topnav-user">{t("Welcome {name}", { name: accountLabel || t("User") })}</div>
           {quickMenuOpen && (
           <div className="topnav-icons-row topnav-quick-menu">
             <button
               type="button"
               className="topnav-chat"
               onClick={() => setShowChat(true)}
-              title="Chat with live agent"
+              title={t("Chat with live agent")}
             >
               <ChatIcon />
             </button>
             <AdaAssistant />
-            <div className="icon-button" title="Favorite">
+            <div className="icon-button" title={t("Favorite")}>
               <StarIcon />
             </div>
             <div
               className={`icon-button${location.pathname === "/" ? " is-current" : ""}`}
-              title="Home"
+              title={t("Home")}
               aria-current={location.pathname === "/" ? "page" : undefined}
               role="button"
               tabIndex={0}
@@ -442,13 +446,15 @@ export function TopNav() {
             >
               <HomeIcon />
             </div>
-            <div className="icon-button" title="Info">
+            <div className="icon-button" title={t("Info")}>
               <InfoIcon />
             </div>
             <ThemeToggleButton compact className="topnav-theme-toggle" />
+            <LanguageSelect compact className="topnav-language-select" />
             <div
               className="icon-button"
-              title="Power"
+              title={t("Sign out")}
+              aria-label={t("Sign out")}
               role="button"
               tabIndex={0}
               onClick={handleLogout}
@@ -466,16 +472,18 @@ export function TopNav() {
         </div>
       </div>
       {showChat && (
-        <div className="chat-modal" role="dialog" aria-modal="true" aria-label="Live chat">
+        <div className="chat-modal" role="dialog" aria-modal="true" aria-label={t("Live chat")}>
           <div className="chat-card">
             <div className="chat-header">
               <div>
-                <div className="chat-title">Live support</div>
+                <div className="chat-title">{t("Live support")}</div>
                 <div className="chat-sub">
-                  {chatAgent?.name ? `Agent: ${chatAgent.name}${chatAgent.category ? ` • ${chatAgent.category}` : ""}` : "We respond in a few minutes"}
+                  {chatAgent?.name
+                    ? `${t("Agent: {name}", { name: chatAgent.name })}${chatAgent.category ? ` • ${chatAgent.category}` : ""}`
+                    : t("We respond in a few minutes")}
                 </div>
               </div>
-              <button type="button" className="chat-close" onClick={() => setShowChat(false)}>
+              <button type="button" className="chat-close" onClick={() => setShowChat(false)} aria-label={t("Close")}>
                 ×
               </button>
             </div>
@@ -483,14 +491,14 @@ export function TopNav() {
               {!isSupportAgent && (
                 <div className="chat-meta">
                   <label>
-                    Support agent
+                    {t("Support agent")}
                     <select
                       value={chatAgent?.id ?? ""}
                       onChange={(event) => handleSelectAgent(event.target.value)}
                       disabled={agentsLoading || chatEnded}
                     >
                       <option value="">
-                        {agentsLoading ? "Loading online agents..." : "Select an online support agent"}
+                        {agentsLoading ? t("Loading online agents...") : t("Select an online support agent")}
                       </option>
                       {onlineAgents.map((agent) => (
                         <option key={agent.id} value={agent.id}>
@@ -500,16 +508,16 @@ export function TopNav() {
                     </select>
                   </label>
                   <label>
-                    Name
+                    {t("Name")}
                     <input
                       type="text"
                       value={chatName}
                       onChange={(event) => setChatName(event.target.value)}
-                      placeholder="Your name"
+                      placeholder={t("Your name")}
                     />
                   </label>
                   <label>
-                    Email
+                    {t("Email")}
                     <input
                       type="email"
                       value={chatEmail}
@@ -521,13 +529,13 @@ export function TopNav() {
               )}
               {isSupportAgent && (
                 <div className="chat-meta chat-meta--support">
-                  <span>Replying as {principalIdentity.name || "Support agent"}</span>
+                  <span>{t("Replying as {name}", { name: principalIdentity.name || t("Support agent") })}</span>
                 </div>
               )}
               <div className="chat-thread">
-                {chatLoading && <div className="chat-status">Loading...</div>}
+                {chatLoading && <div className="chat-status">{t("Loading...")}</div>}
                 {!chatLoading && (!chatConversation || chatConversation.messages.length === 0) && (
-                  <div className="chat-status">Start a conversation with support.</div>
+                  <div className="chat-status">{t("Start a conversation with support.")}</div>
                 )}
                 {chatConversation?.messages.map((message) => (
                   <div
@@ -545,7 +553,7 @@ export function TopNav() {
             <div className="chat-footer">
               <input
                 type="text"
-                placeholder={chatEnded ? "Chat ended" : isSupportAgent ? "Reply to customer" : "Type your message"}
+                placeholder={chatEnded ? t("Chat ended") : isSupportAgent ? t("Reply to customer") : t("Type your message")}
                 value={chatInput}
                 disabled={chatEnded || (!isSupportAgent && onlineAgents.length > 0 && !chatAgent?.id)}
                 onChange={(event) => setChatInput(event.target.value)}
@@ -563,7 +571,7 @@ export function TopNav() {
                   onClick={handleEndChat}
                   disabled={!chatConversationId || chatEnded}
                 >
-                  End chat
+                  {t("End chat")}
                 </button>
                 <button
                   type="button"
@@ -571,7 +579,7 @@ export function TopNav() {
                   onClick={handleSendMessage}
                   disabled={chatEnded || chatLoading}
                 >
-                  Send
+                  {t("Send")}
                 </button>
               </div>
             </div>

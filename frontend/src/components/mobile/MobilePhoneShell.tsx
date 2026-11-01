@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import ViviLogo from "../ViviLogo";
 import ThemeToggleButton from "../ThemeToggleButton";
+import LanguageSelect from "../LanguageSelect";
+import { useI18n } from "../../i18n/useI18n";
 import { activeMobileTabId, mobileTabsForUser, type MobileNavLink } from "../../utils/mobileNav";
 import { downloadAuthenticatedFile } from "../../utils/api";
 import { showToast } from "../../utils/toast";
@@ -28,6 +30,7 @@ function BellIcon() {
 
 export function MobilePhoneHeader({ alertCount = 0 }: MobilePhoneHeaderProps) {
   const navigate = useNavigate();
+  const { t } = useI18n();
   const [scopeLabel, setScopeLabel] = useState(scopeSummary);
 
   useEffect(() => {
@@ -49,10 +52,11 @@ export function MobilePhoneHeader({ alertCount = 0 }: MobilePhoneHeaderProps) {
       </div>
       <div className="mobile-phone-header__actions">
         <ThemeToggleButton compact />
+        <LanguageSelect compact className="mobile-phone-header__language" />
         <button
           type="button"
           className="mobile-phone-header__icon"
-          aria-label="Alerts"
+          aria-label={t("Alerts")}
           onClick={() => navigate("/mobile/alerts")}
         >
           <BellIcon />
@@ -112,6 +116,7 @@ function TabIcon({ icon }: { icon: string }) {
 
 export function MobilePhoneBottomNav() {
   const navigate = useNavigate();
+  const { t } = useI18n();
   const location = useLocation();
   const tabs = mobileTabsForUser();
   const activeId = activeMobileTabId(location.pathname, tabs);
@@ -119,7 +124,7 @@ export function MobilePhoneBottomNav() {
   if (tabs.length === 0) return null;
 
   return (
-    <nav className="mobile-phone-nav" aria-label="Primary">
+    <nav className="mobile-phone-nav" aria-label={t("Primary")}>
       {tabs.map((tab) => (
         <button
           key={tab.id}
@@ -129,7 +134,7 @@ export function MobilePhoneBottomNav() {
           onClick={() => navigate(tab.path)}
         >
           <TabIcon icon={tab.icon} />
-          <span>{tab.label}</span>
+          <span>{t(tab.label)}</span>
         </button>
       ))}
     </nav>
@@ -144,6 +149,7 @@ type MobilePhoneDrawerProps = {
 
 export function MobilePhoneDrawer({ open, onClose, links }: MobilePhoneDrawerProps) {
   const navigate = useNavigate();
+  const { t } = useI18n();
   const grouped = links.reduce<Record<string, typeof links>>((acc, link) => {
     acc[link.group] = acc[link.group] ?? [];
     acc[link.group].push(link);
@@ -153,19 +159,19 @@ export function MobilePhoneDrawer({ open, onClose, links }: MobilePhoneDrawerPro
   if (!open) return null;
 
   return (
-    <div className="mobile-phone-drawer" role="dialog" aria-modal="true" aria-label="Application menu">
-      <button type="button" className="mobile-phone-drawer__backdrop" aria-label="Close menu" onClick={onClose} />
+    <div className="mobile-phone-drawer" role="dialog" aria-modal="true" aria-label={t("Application menu")}>
+      <button type="button" className="mobile-phone-drawer__backdrop" aria-label={t("Close menu")} onClick={onClose} />
       <aside className="mobile-phone-drawer__panel">
         <div className="mobile-phone-drawer__head">
           <ViviLogo className="mobile-phone-drawer__logo" />
-          <button type="button" className="mobile-phone-header__icon" aria-label="Close menu" onClick={onClose}>
+          <button type="button" className="mobile-phone-header__icon" aria-label={t("Close menu")} onClick={onClose}>
             ✕
           </button>
         </div>
         <div className="mobile-phone-drawer__body">
           {Object.entries(grouped).map(([group, items]) => (
             <section key={group} className="mobile-phone-drawer__section">
-              <h3>{group}</h3>
+              <h3>{t(group)}</h3>
               <ul>
                 {items.map((item) => (
                   <li key={item.downloadPath ?? item.path}>
@@ -175,21 +181,21 @@ export function MobilePhoneDrawer({ open, onClose, links }: MobilePhoneDrawerPro
                         onClose();
                         if (item.downloadPath) {
                           void downloadAuthenticatedFile(item.downloadPath, item.downloadFilename).then((result) => {
-                            if (!result.ok) showToast(result.error ?? "Download failed.", "error");
+                            if (!result.ok) showToast(result.error ?? t("Download failed."), "error");
                           });
                           return;
                         }
                         navigate(item.path);
                       }}
                     >
-                      {item.label}
+                      {t(item.label)}
                     </button>
                   </li>
                 ))}
               </ul>
             </section>
           ))}
-          {links.length === 0 && <p className="mobile-phone-drawer__empty">No pages available for your access level.</p>}
+          {links.length === 0 && <p className="mobile-phone-drawer__empty">{t("No pages available for your access level.")}</p>}
         </div>
       </aside>
     </div>
