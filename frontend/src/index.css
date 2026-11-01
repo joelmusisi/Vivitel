@@ -33507,3 +33507,87 @@ table td,
     display: none;
   }
 }
+
+/* ---------- Language picker ---------- */
+.language-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: inherit;
+  font-size: 0.85rem;
+}
+
+.language-select svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+
+.language-select select {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  border-radius: 8px;
+  padding: 4px 8px;
+  max-width: 13rem;
+  cursor: pointer;
+}
+
+.language-select select option {
+  color: #111827;
+  background: #ffffff;
+}
+
+.language-select--compact select {
+  max-width: 7.5rem;
+  padding: 4px 6px;
+}
+
+.auth-card-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: -12px;
+}
+
+.auth-language-select {
+  color: var(--auth-muted);
+}
+
+.auth-language-select select {
+  color: var(--auth-text);
+  background: var(--auth-input-bg);
+  border-color: var(--auth-border);
+}
+
+.topnav-language-select {
+  color: #e5e7eb;
+}
+
+/* ---------- Right-to-left (Arabic) ---------- */
+/* Maps and their controls are laid out left-to-right by their libraries. */
+[dir="rtl"] .leaflet-container,
+[dir="rtl"] .gm-style {
+  direction: ltr;
+}
+
+[dir="rtl"] .auth-input-icon {
+  left: auto;
+  right: 12px;
+}
+
+[dir="rtl"] .auth-input-toggle {
+  right: auto;
+  left: 8px;
+}
+
+[dir="rtl"] .auth-input.auth-select,
+[dir="rtl"] .auth-field > .auth-input {
+  padding-left: 14px;
+  padding-right: 14px;
+}
+
+[dir="rtl"] .topnav-quick-menu {
+  right: auto;
+  left: 0;
+}

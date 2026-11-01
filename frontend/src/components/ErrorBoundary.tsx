@@ -1,6 +1,7 @@
 import React from "react";
 import { isChunkLoadError, reloadForStaleChunk } from "../utils/chunkRecovery";
 import VTLoader from "./VTLoader";
+import { t } from "../i18n/i18n";
 
 export class ErrorBoundary extends React.Component<
   { title?: string; resetKey?: string; children: React.ReactNode },
@@ -45,26 +46,26 @@ export class ErrorBoundary extends React.Component<
       return <VTLoader />;
     }
 
-    const pageLabel = this.props.title ?? "Something went wrong";
+    const pageLabel = t(this.props.title ?? "Something went wrong");
 
     return (
       <div className="page">
         <section className="token-card">
           <div className="token-header">
             <div>
-              <p className="eyebrow">Temporarily unavailable</p>
+              <p className="eyebrow">{t("Temporarily unavailable")}</p>
               <h2>{pageLabel}</h2>
               <p className="token-sub">
-                This page hit a temporary loading issue. Try again — your work is not lost.
+                {t("This page hit a temporary loading issue. Try again — your work is not lost.")}
               </p>
             </div>
           </div>
           <div className="token-empty" style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap" }}>
             <button type="button" className="btn primary" onClick={this.retry}>
-              Try again
+              {t("Try again")}
             </button>
             <button type="button" className="btn" onClick={() => window.location.reload()}>
-              Refresh page
+              {t("Refresh page")}
             </button>
           </div>
         </section>

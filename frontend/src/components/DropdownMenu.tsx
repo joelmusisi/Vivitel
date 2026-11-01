@@ -3,6 +3,8 @@ import { NavItem } from "../navData";
 import { canForPath, downloadAuthenticatedFile } from "../utils/api";
 import { prefetchNavRoute } from "../utils/navPrefetch";
 import { showToast } from "../utils/toast";
+import { t as translateNow } from "../i18n/i18n";
+import { useI18n } from "../i18n/useI18n";
 
 interface DropdownMenuProps {
   label: string;
@@ -37,6 +39,7 @@ function navItemIsCurrent(pathname: string, itemPath: string, allPaths: string[]
 
 export function DropdownMenu({ label, groups, isOpen, isCurrent = false, onToggle, onItemSelect }: DropdownMenuProps) {
   const { pathname } = useLocation();
+  const { t } = useI18n();
   const visibleGroups = navGroupsWithViewAccess(groups);
   if (visibleGroups.length === 0) return null;
   const visiblePaths = visibleGroups.flatMap((group) => group.items.map((item) => item.path));
@@ -61,7 +64,7 @@ export function DropdownMenu({ label, groups, isOpen, isCurrent = false, onToggl
         <div className="dropdown" role="menu">
           {visibleGroups.map((group) => (
             <div key={group.title} className="dropdown-col">
-              <p className="dropdown-title">{group.title}</p>
+              <p className="dropdown-title">{t(group.title)}</p>
               <ul>
                 {group.items.map((item) => (
                   <li key={item.downloadPath ?? item.path}>
@@ -72,14 +75,14 @@ export function DropdownMenu({ label, groups, isOpen, isCurrent = false, onToggl
                         onClick={() => {
                           void downloadAuthenticatedFile(item.downloadPath!, item.downloadFilename).then((result) => {
                             if (!result.ok) {
-                              showToast(result.error ?? "Download failed.", "error");
+                              showToast(result.error ?? translateNow("Download failed."), "error");
                               return;
                             }
                             onItemSelect?.();
                           });
                         }}
                       >
-                        {item.label}
+                        {t(item.label)}
                       </button>
                     ) : (
                       <NavLink
@@ -92,7 +95,7 @@ export function DropdownMenu({ label, groups, isOpen, isCurrent = false, onToggl
                           onItemSelect?.();
                         }}
                       >
-                        {item.label}
+                        {t(item.label)}
                       </NavLink>
                     )}
                   </li>

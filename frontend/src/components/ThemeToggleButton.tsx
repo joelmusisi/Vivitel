@@ -1,5 +1,6 @@
 import { getThemePreference, toggleThemePreference, THEME_CHANGE_EVENT, type ThemePreference } from "../utils/themeMode";
 import { useEffect, useState } from "react";
+import { useI18n } from "../i18n/useI18n";
 
 type ThemeToggleButtonProps = {
   compact?: boolean;
@@ -25,6 +26,7 @@ function MoonIcon() {
 
 export default function ThemeToggleButton({ compact = false, className = "" }: ThemeToggleButtonProps) {
   const [theme, setTheme] = useState<ThemePreference>(() => getThemePreference());
+  const { t } = useI18n();
 
   useEffect(() => {
     const sync = () => setTheme(getThemePreference());
@@ -36,18 +38,18 @@ export default function ThemeToggleButton({ compact = false, className = "" }: T
     };
   }, []);
 
-  const nextLabel = theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
+  const nextLabel = theme === "dark" ? t("Switch to light mode") : t("Switch to dark mode");
 
   return (
     <button
       type="button"
       className={`theme-toggle${compact ? " theme-toggle--compact" : ""} ${className}`.trim()}
       aria-label={nextLabel}
-      title={`${nextLabel} (saved for your account)`}
+      title={`${nextLabel} ${t("(saved for your account)")}`}
       onClick={() => setTheme(toggleThemePreference())}
     >
       {theme === "dark" ? <SunIcon /> : <MoonIcon />}
-      {!compact && <span>{theme === "dark" ? "Light mode" : "Dark mode"}</span>}
+      {!compact && <span>{theme === "dark" ? t("Light mode") : t("Dark mode")}</span>}
     </button>
   );
 }

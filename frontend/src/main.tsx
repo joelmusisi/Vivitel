@@ -4,6 +4,7 @@ import { BrowserRouter } from "react-router-dom";
 import "./index.css";
 import "./theme.css";
 import { App } from "./App";
+import { initI18n } from "./i18n/i18n";
 import { isChunkLoadError, reloadForStaleChunk } from "./utils/chunkRecovery";
 import { isLoopbackHost, readRememberedRegion } from "./utils/regionServers";
 
@@ -74,10 +75,16 @@ if (!root) {
   throw new Error("Root container missing in index.html");
 }
 
-ReactDOM.createRoot(root).render(
-  <React.StrictMode>
-    <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-      <App />
-    </BrowserRouter>
-  </React.StrictMode>
-);
+const renderApp = () =>
+  ReactDOM.createRoot(root).render(
+    <React.StrictMode>
+      <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <App />
+      </BrowserRouter>
+    </React.StrictMode>
+  );
+
+// Load the saved language before the first paint so pages do not flash English.
+// Cap the wait: a slow or failed language chunk must never block the app.
+const LANGUAGE_BOOT_WAIT_MS = 1500;
+void Promise.race([initI18n(), new Promise((resolve) => window.setTimeout(resolve, LANGUAGE_BOOT_WAIT_MS))]).finally(renderApp);

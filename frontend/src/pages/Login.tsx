@@ -5,6 +5,8 @@ import { canForPath, getApiKey, login, registerDemoAccount, requestPasswordReset
 import { phonePostLoginPath, POST_LOGIN_PATH_KEY, requiresMandatoryLogin, shouldUsePhoneMode } from "../utils/phoneMode";
 import { isRegionId, readActiveRegion, rememberActiveRegion, REGION_IDS, REGION_SERVERS, type RegionId } from "../utils/regionServers";
 import { APP_VERSION } from "../appVersion";
+import LanguageSelect from "../components/LanguageSelect";
+import { useI18n } from "../i18n/useI18n";
 
 function InputIcon({ children }: { children: React.ReactNode }) {
   return <span className="auth-input-icon" aria-hidden="true">{children}</span>;
@@ -54,6 +56,7 @@ const stayOnThisHost = (region: RegionId) => {
 
 export default function Login() {
   const navigate = useNavigate();
+  const { t } = useI18n();
   const [searchParams] = useSearchParams();
   const requestedServer = searchParams.get("server");
   const year = new Date().getFullYear();
@@ -115,7 +118,6 @@ export default function Login() {
     rememberActiveRegion(requestedServer);
   }, [requestedServer]);
 
-  const modeLabel = mode === "ground" ? "Ground" : "Aerial";
   const regionServer = isRegionId(serverId) ? REGION_SERVERS[serverId] : null;
 
   const onSelectServer = (value: string) => {
@@ -146,11 +148,11 @@ export default function Login() {
         site: siteName.trim()
       };
       if (!displayName || !e || !p || !hierarchy.organisation || !hierarchy.dealer || !hierarchy.database || !hierarchy.site) {
-        setError("Enter your name, email, password, and the organisation, dealer, database, and site.");
+        setError(t("Enter your name, email, password, and the organisation, dealer, database, and site."));
         return;
       }
       if (p.length < 8) {
-        setError("Password must be at least 8 characters.");
+        setError(t("Password must be at least 8 characters."));
         return;
       }
       setBusy(true);
@@ -163,36 +165,36 @@ export default function Login() {
           region: isRegionId(serverId) ? serverId : undefined
         });
         if (!created.ok) {
-          setError(created.error ?? "Could not create the demo account.");
+          setError(created.error ?? t("Could not create the demo account."));
           return;
         }
         const result = await login(e, p, region);
         if (!result.ok) {
-          setNotice(created.message ?? "Demo account created. Sign in to start your 14 days.");
+          setNotice(created.message ?? t("Demo account created. Sign in to start your 14 days."));
           setPanel("signin");
           return;
         }
         if (getApiKey()) navigate(consumePostLoginPath(), { replace: true });
-        else setError("Login token was not saved.");
+        else setError(t("Login token was not saved."));
       } finally {
         setBusy(false);
       }
       return;
     }
     if (!e || !p) {
-      setError("Enter email and password.");
+      setError(t("Enter email and password."));
       return;
     }
     setBusy(true);
     try {
       const result = await login(e, p, region);
       if (!result.ok) {
-        setError(result.error ?? "Login failed.");
+        setError(result.error ?? t("Login failed."));
         return;
       }
       // If token is stored successfully, go to last visited page (or home).
       if (getApiKey()) navigate(consumePostLoginPath(), { replace: true });
-      else setError("Login token was not saved.");
+      else setError(t("Login token was not saved."));
     } finally {
       setBusy(false);
     }
@@ -203,14 +205,14 @@ export default function Login() {
     setNotice(null);
     const e = email.trim();
     if (!e) {
-      setError("Enter your email first.");
+      setError(t("Enter your email first."));
       return;
     }
     setResetBusy(true);
     try {
       const result = await requestPasswordReset(e);
       if (!result.ok) {
-        setError(result.error ?? "Could not request a password reset.");
+        setError(result.error ?? t("Could not request a password reset."));
         return;
       }
       if (result.resetUrl && typeof window !== "undefined") {
@@ -218,7 +220,7 @@ export default function Login() {
         navigate(`${parsed.pathname}${parsed.search}${parsed.hash}`);
         return;
       }
-      setNotice(result.message ?? "If an account exists for this email, reset instructions will be sent.");
+      setNotice(result.message ?? t("If an account exists for this email, reset instructions will be sent."));
     } finally {
       setResetBusy(false);
     }
@@ -227,30 +229,33 @@ export default function Login() {
   return (
     <div className={`auth-page${phoneLayout ? " auth-page--phone" : ""}`}>
       <div className="auth-layout">
-        <section className="auth-card" aria-label="Sign in">
+        <section className="auth-card" aria-label={t("Sign in")}>
+          <div className="auth-card-toolbar">
+            <LanguageSelect className="auth-language-select" />
+          </div>
           <div className="auth-card-brand">
             <ViviLogo variant="light" align="center" className="auth-logo auth-logo--wordmark" />
           </div>
 
           <div className="auth-card__header">
             <h1 className="auth-card__title">
-              {panel === "demo" ? "Start a 14-day demo" : "Welcome back"}
+              {panel === "demo" ? t("Start a 14-day demo") : t("Welcome back")}
             </h1>
             <p className="auth-card__lead">
               {panel === "demo"
-                ? "Basic User access for 14 continuous days"
+                ? t("Basic User access for 14 continuous days")
                 : regionServer
-                  ? `Sign in to ${regionServer.label}`
-                  : "Sign in"}
+                  ? t("Sign in to {server}", { server: regionServer.label })
+                  : t("Sign in")}
             </p>
             <p className="auth-card__sublead">
               {mandatoryLogin ? (
-                <>Use the same email and password as on desktop to access your fleet.</>
+                <>{t("Use the same email and password as on desktop to access your fleet.")}</>
               ) : (
                 <>
-                  Access your unified logistics platform.{" "}
+                  {t("Access your unified logistics platform.")}{" "}
                   <Link to="/" className="auth-inline-link">
-                    Back to website
+                    {t("Back to website")}
                   </Link>
                 </>
               )}
@@ -258,7 +263,7 @@ export default function Login() {
           </div>
 
           <>
-          <div className="auth-segment" role="tablist" aria-label="Portal mode">
+          <div className="auth-segment" role="tablist" aria-label={t("Portal mode")}>
             <button
               type="button"
               role="tab"
@@ -266,7 +271,7 @@ export default function Login() {
               className={`auth-segment-btn ${mode === "ground" ? "active" : ""}`}
               onClick={() => setMode("ground")}
             >
-              Ground Fleet
+              {t("Ground Fleet")}
             </button>
             <button
               type="button"
@@ -275,7 +280,7 @@ export default function Login() {
               className={`auth-segment-btn ${mode === "aerial" ? "active" : ""}`}
               onClick={() => setMode("aerial")}
             >
-              Aerial Ops
+              {t("Aerial Ops")}
             </button>
           </div>
 
@@ -283,7 +288,7 @@ export default function Login() {
             {panel === "demo" && (
               <>
               <label className="auth-field">
-                <div className="auth-label">Your name</div>
+                <div className="auth-label">{t("Your name")}</div>
                 <div className="auth-input-wrap">
                   <InputIcon>
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
@@ -302,25 +307,25 @@ export default function Login() {
                 </div>
               </label>
               <label className="auth-field">
-                <div className="auth-label">Organisation</div>
+                <div className="auth-label">{t("Organisation")}</div>
                 <div className="auth-input-wrap">
                   <input className="auth-input" value={organisation} onChange={(e) => setOrganisation(e.target.value)} placeholder="Northstar Logistics" />
                 </div>
               </label>
               <label className="auth-field">
-                <div className="auth-label">Dealer</div>
+                <div className="auth-label">{t("Dealer")}</div>
                 <div className="auth-input-wrap">
                   <input className="auth-input" value={dealer} onChange={(e) => setDealer(e.target.value)} placeholder="Harbour Motors" />
                 </div>
               </label>
               <label className="auth-field">
-                <div className="auth-label">Database</div>
+                <div className="auth-label">{t("Database")}</div>
                 <div className="auth-input-wrap">
                   <input className="auth-input" value={databaseName} onChange={(e) => setDatabaseName(e.target.value)} placeholder="Fleet East" />
                 </div>
               </label>
               <label className="auth-field">
-                <div className="auth-label">Site</div>
+                <div className="auth-label">{t("Site")}</div>
                 <div className="auth-input-wrap">
                   <input className="auth-input" value={siteName} onChange={(e) => setSiteName(e.target.value)} placeholder="Mombasa Yard" />
                 </div>
@@ -328,13 +333,13 @@ export default function Login() {
               </>
             )}
             <label className="auth-field">
-              <div className="auth-label">Server</div>
+              <div className="auth-label">{t("Server")}</div>
               <div className="auth-input-wrap">
                 <select
                   className="auth-input auth-select"
                   value={serverId}
                   onChange={(e) => onSelectServer(e.target.value)}
-                  aria-label="Server"
+                  aria-label={t("Server")}
                 >
                   {REGION_IDS.map((id) => (
                     <option key={id} value={id}>
@@ -345,7 +350,7 @@ export default function Login() {
               </div>
             </label>
             <label className="auth-field">
-              <div className="auth-label">Work Email</div>
+              <div className="auth-label">{t("Work Email")}</div>
               <div className="auth-input-wrap">
                 <InputIcon>
                   <MailIcon />
@@ -363,14 +368,14 @@ export default function Login() {
 
             <label className="auth-field">
               <div className="auth-label-row">
-                <div className="auth-label">Password</div>
+                <div className="auth-label">{t("Password")}</div>
                 <button
                   type="button"
                   className="auth-link"
                   onClick={onForgotPassword}
                   disabled={resetBusy || busy}
                 >
-                  {resetBusy ? "Requesting…" : "Forgot password?"}
+                  {resetBusy ? t("Requesting…") : t("Forgot password?")}
                 </button>
               </div>
               <div className="auth-input-wrap">
@@ -388,7 +393,7 @@ export default function Login() {
                 <button
                   type="button"
                   className="auth-input-toggle"
-                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  aria-label={showPassword ? t("Hide password") : t("Show password")}
                   onClick={() => setShowPassword((v) => !v)}
                 >
                   <EyeIcon open={showPassword} />
@@ -402,7 +407,7 @@ export default function Login() {
                 checked={remember}
                 onChange={(e) => setRemember(e.target.checked)}
               />
-              <span>Remember device</span>
+              <span>{t("Remember device")}</span>
             </label>
 
             {error && (
@@ -419,11 +424,13 @@ export default function Login() {
             <button type="submit" className="auth-btn auth-btn--primary" disabled={busy}>
               {busy
                 ? panel === "demo"
-                  ? "Creating demo…"
-                  : "Signing in…"
+                  ? t("Creating demo…")
+                  : t("Signing in…")
                 : panel === "demo"
-                  ? "Create demo and sign in"
-                  : `Access ${modeLabel} Dashboard →`}
+                  ? t("Create demo and sign in")
+                  : mode === "ground"
+                    ? t("Access Ground Dashboard →")
+                    : t("Access Aerial Dashboard →")}
             </button>
 
             <button
@@ -435,11 +442,11 @@ export default function Login() {
                 setPanel((current) => (current === "demo" ? "signin" : "demo"));
               }}
             >
-              {panel === "demo" ? "Back to sign in" : "Start a 14-day demo"}
+              {panel === "demo" ? t("Back to sign in") : t("Start a 14-day demo")}
             </button>
 
-            <div className="auth-divider" role="separator" aria-label="Enterprise access">
-              <span>Enterprise Access</span>
+            <div className="auth-divider" role="separator" aria-label={t("Enterprise Access")}>
+              <span>{t("Enterprise Access")}</span>
             </div>
 
             <div className="auth-provider-row">
@@ -447,12 +454,12 @@ export default function Login() {
                 Global ID
               </button>
               <button type="button" className="auth-btn auth-btn--secondary" disabled>
-                SSO Login
+                {t("SSO Login")}
               </button>
             </div>
 
             <div className="auth-legal">
-              vivi Telematics Platform v{APP_VERSION} · System Status
+              {t("vivi Telematics Platform v{version} · System Status", { version: APP_VERSION })}
             </div>
           </form>
           </>
@@ -460,7 +467,7 @@ export default function Login() {
       </div>
 
       <footer className="auth-footer">
-        © {year} Vivitel. All rights reserved.
+        {t("© {year} Vivitel. All rights reserved.", { year })}
       </footer>
     </div>
   );
