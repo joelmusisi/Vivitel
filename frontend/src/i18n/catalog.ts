@@ -5,7 +5,7 @@
 import { AnalyzeNav, ControlNav, DeliverNav, TrackNav, type NavItem } from "../navData";
 
 export const LOGIN_STRINGS = [
-  "Language",
+  "Languages",
   "Sign in",
   "Welcome back",
   "Start a 14-day demo",
@@ -36,9 +36,6 @@ export const LOGIN_STRINGS = [
   "Access Ground Dashboard →",
   "Access Aerial Dashboard →",
   "Back to sign in",
-  "Enterprise Access",
-  "Global ID",
-  "SSO Login",
   "vivi Telematics Platform v{version} · System Status",
   "© {year} Vivitel. All rights reserved.",
   "Enter your name, email, password, and the organisation, dealer, database, and site.",

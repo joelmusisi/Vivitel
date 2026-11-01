@@ -3,7 +3,7 @@ import { useI18n } from "../i18n/useI18n";
 
 type LanguageSelectProps = {
   className?: string;
-  /** Hide the visible "Language" text (the select keeps its accessible label). */
+  /** Hide the visible "Languages" text (the select keeps its accessible label). */
   compact?: boolean;
 };
 
@@ -19,7 +19,7 @@ function GlobeIcon() {
 /** Language picker. The choice is saved in this browser and applies on every page, before and after sign-in. */
 export default function LanguageSelect({ className = "", compact = false }: LanguageSelectProps) {
   const { language, setLanguage, t } = useI18n();
-  const label = t("Language");
+  const label = t("Languages");
 
   return (
     <label className={`language-select${compact ? " language-select--compact" : ""} ${className}`.trim()} title={label}>
@@ -27,8 +27,8 @@ export default function LanguageSelect({ className = "", compact = false }: Lang
       {!compact && <span className="language-select__label">{label}</span>}
       <select value={language} onChange={(event) => void setLanguage(event.target.value)} aria-label={label}>
         {LANGUAGES.map((option) => (
-          <option key={option.code} value={option.code} lang={option.code}>
-            {compact || option.nativeName === option.name ? option.nativeName : `${option.nativeName} — ${option.name}`}
+          <option key={option.code} value={option.code} lang={option.code} title={option.name}>
+            {option.nativeName}
           </option>
         ))}
       </select>

@@ -2,7 +2,7 @@ import type { Messages } from "../i18n";
 
 const sw: Messages = {
   // Login
-  "Language": "Lugha",
+  "Languages": "Lugha",
   "Sign in": "Ingia",
   "Welcome back": "Karibu tena",
   "Start a 14-day demo": "Anza majaribio ya siku 14",
@@ -34,9 +34,6 @@ const sw: Messages = {
   "Access Ground Dashboard →": "Fungua dashibodi ya ardhini →",
   "Access Aerial Dashboard →": "Fungua dashibodi ya angani →",
   "Back to sign in": "Rudi kuingia",
-  "Enterprise Access": "Ufikiaji wa biashara",
-  "Global ID": "Global ID",
-  "SSO Login": "Ingia kwa SSO",
   "vivi Telematics Platform v{version} · System Status": "Jukwaa la vivi Telematics v{version} · Hali ya mfumo",
   "© {year} Vivitel. All rights reserved.": "© {year} Vivitel. Haki zote zimehifadhiwa.",
   "Enter your name, email, password, and the organisation, dealer, database, and site.":

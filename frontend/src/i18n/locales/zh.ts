@@ -2,7 +2,7 @@ import type { Messages } from "../i18n";
 
 const zh: Messages = {
   // Login
-  "Language": "语言",
+  "Languages": "语言",
   "Sign in": "登录",
   "Welcome back": "欢迎回来",
   "Start a 14-day demo": "开始 14 天试用",
@@ -33,9 +33,6 @@ const zh: Messages = {
   "Access Ground Dashboard →": "进入地面仪表板 →",
   "Access Aerial Dashboard →": "进入空中仪表板 →",
   "Back to sign in": "返回登录",
-  "Enterprise Access": "企业访问",
-  "Global ID": "Global ID",
-  "SSO Login": "SSO 登录",
   "vivi Telematics Platform v{version} · System Status": "vivi Telematics 平台 v{version} · 系统状态",
   "© {year} Vivitel. All rights reserved.": "© {year} Vivitel。保留所有权利。",
   "Enter your name, email, password, and the organisation, dealer, database, and site.":

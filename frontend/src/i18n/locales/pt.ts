@@ -2,7 +2,7 @@ import type { Messages } from "../i18n";
 
 const pt: Messages = {
   // Login
-  "Language": "Idioma",
+  "Languages": "Idiomas",
   "Sign in": "Entrar",
   "Welcome back": "Bem-vindo de volta",
   "Start a 14-day demo": "Iniciar uma demonstração de 14 dias",
@@ -34,9 +34,6 @@ const pt: Messages = {
   "Access Ground Dashboard →": "Aceder ao painel terrestre →",
   "Access Aerial Dashboard →": "Aceder ao painel aéreo →",
   "Back to sign in": "Voltar ao início de sessão",
-  "Enterprise Access": "Acesso empresarial",
-  "Global ID": "Global ID",
-  "SSO Login": "Entrar com SSO",
   "vivi Telematics Platform v{version} · System Status": "Plataforma vivi Telematics v{version} · Estado do sistema",
   "© {year} Vivitel. All rights reserved.": "© {year} Vivitel. Todos os direitos reservados.",
   "Enter your name, email, password, and the organisation, dealer, database, and site.":

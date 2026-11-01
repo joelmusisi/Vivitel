@@ -230,17 +230,17 @@ export default function Login() {
     <div className={`auth-page${phoneLayout ? " auth-page--phone" : ""}`}>
       <div className="auth-layout">
         <section className="auth-card" aria-label={t("Sign in")}>
-          <div className="auth-card-toolbar">
-            <LanguageSelect className="auth-language-select" />
-          </div>
           <div className="auth-card-brand">
             <ViviLogo variant="light" align="center" className="auth-logo auth-logo--wordmark" />
           </div>
 
           <div className="auth-card__header">
-            <h1 className="auth-card__title">
-              {panel === "demo" ? t("Start a 14-day demo") : t("Welcome back")}
-            </h1>
+            <div className="auth-card__title-row">
+              <h1 className="auth-card__title">
+                {panel === "demo" ? t("Start a 14-day demo") : t("Welcome back")}
+              </h1>
+              <LanguageSelect className="auth-language-select" />
+            </div>
             <p className="auth-card__lead">
               {panel === "demo"
                 ? t("Basic User access for 14 continuous days")
@@ -444,19 +444,6 @@ export default function Login() {
             >
               {panel === "demo" ? t("Back to sign in") : t("Start a 14-day demo")}
             </button>
-
-            <div className="auth-divider" role="separator" aria-label={t("Enterprise Access")}>
-              <span>{t("Enterprise Access")}</span>
-            </div>
-
-            <div className="auth-provider-row">
-              <button type="button" className="auth-btn auth-btn--secondary" disabled>
-                Global ID
-              </button>
-              <button type="button" className="auth-btn auth-btn--secondary" disabled>
-                {t("SSO Login")}
-              </button>
-            </div>
 
             <div className="auth-legal">
               {t("vivi Telematics Platform v{version} · System Status", { version: APP_VERSION })}
