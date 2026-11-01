@@ -2834,7 +2834,7 @@ const reverseGeocodeGoogle = async (env: Env, lat: number, lng: number): Promise
   if (!key) return "";
   try {
     const url = `https://maps.googleapis.com/maps/api/geocode/json?latlng=${encodeURIComponent(String(lat))},${encodeURIComponent(String(lng))}&key=${encodeURIComponent(key)}`;
-    const response = await fetch(url, { method: "GET" });
+    const response = await fetch(url, { method: "GET", signal: AbortSignal.timeout(5000) });
     if (!response.ok) return "";
     const body = (await response.json()) as any;
     const result = Array.isArray(body?.results) ? body.results[0] : null;
@@ -2853,7 +2853,8 @@ const reverseGeocodeFallback = async (lat: number, lng: number): Promise<string>
       headers: {
         "accept": "application/json",
         "user-agent": "ViviTelematics/1.0 (reverse-geocode)"
-      }
+      },
+      signal: AbortSignal.timeout(5000)
     });
     if (!response.ok) return "";
     const body = (await response.json()) as any;

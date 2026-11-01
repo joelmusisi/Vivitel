@@ -1569,6 +1569,9 @@ const formatLocationLabel = (value: unknown, fallback: string) => {
 const reverseGeocodeCache = new Map<string, string>();
 const reverseGeocodePending = new Map<string, Promise<string>>();
 let reverseGeocodeActive = 0;
+const REVERSE_GEOCODE_TIMEOUT_MS = 8_000;
+/** After this long resolving place names, a report run shows coordinates instead of waiting on the geocoder. */
+const REPORT_GEOCODE_DEADLINE_MS = 45_000;
 const reverseGeocodeWaiters: Array<() => void> = [];
 
 const acquireReverseGeocodeSlot = () => new Promise<void>((resolve) => {
@@ -1611,9 +1614,10 @@ const fetchReverseGeocodeLabel = async (lat: unknown, lng: unknown): Promise<str
       const apiKey = getApiKey();
       if (apiKey) headers["x-api-key"] = apiKey;
 
+      // A stalled lookup must not hold a slot forever — every queued address (and the report) waits on it.
       const response = await fetch(
         buildApiUrl(`/api/reverse-geocode?lat=${encodeURIComponent(String(parsedLat))}&lon=${encodeURIComponent(String(parsedLng))}`),
-        { headers }
+        { headers, signal: AbortSignal.timeout(REVERSE_GEOCODE_TIMEOUT_MS) }
       );
       if (!response.ok) return "";
 
@@ -5070,7 +5074,7 @@ export default function Reports() {
 
     // Place names: points are rounded to ~100 m so a parked vehicle's arrival and next
     // departure share one lookup; the cap only guards very large fleets.
-    const geocodeBudget = { remaining: 600 };
+    const geocodeBudget = { remaining: 600, deadline: Date.now() + REPORT_GEOCODE_DEADLINE_MS };
     const geocodeByPoint = new Map<string, Promise<string>>();
     const geocodeWithinBudget = async (lat: unknown, lng: unknown) => {
       const parsedLat = Number(lat);
@@ -5081,7 +5085,9 @@ export default function Reports() {
       const pointKey = `${roundedLat},${roundedLng}`;
       const existing = geocodeByPoint.get(pointKey);
       if (existing) return existing;
-      if (geocodeBudget.remaining <= 0) return `${parsedLat.toFixed(5)}, ${parsedLng.toFixed(5)}`;
+      if (geocodeBudget.remaining <= 0 || Date.now() > geocodeBudget.deadline) {
+        return `${parsedLat.toFixed(5)}, ${parsedLng.toFixed(5)}`;
+      }
       geocodeBudget.remaining -= 1;
       const lookup = fetchReverseGeocodeLabel(roundedLat, roundedLng)
         .then((label) => label || `${parsedLat.toFixed(5)}, ${parsedLng.toFixed(5)}`);
