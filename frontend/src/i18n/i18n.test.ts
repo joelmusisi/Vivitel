@@ -13,6 +13,10 @@ import {
 } from "./i18n";
 import { LANGUAGES, languageDirection, normalizeLanguage } from "./languages";
 import { ALL_MESSAGE_KEYS, BRAND_STRINGS, LOGIN_STRINGS, NAV_STRINGS } from "./catalog";
+import uiStrings from "./uiStrings.json";
+import uiTemplates from "./uiTemplates.json";
+
+const KNOWN_KEYS = new Set<string>([...ALL_MESSAGE_KEYS, ...uiStrings, ...uiTemplates]);
 
 // Minimal browser globals (no jsdom in this project).
 class MemoryStorage {
@@ -148,7 +152,7 @@ describe("locale dictionaries", () => {
     const messages = await loadMessages(code);
     const keys = Object.keys(messages);
     expect(keys.length).toBeGreaterThan(0);
-    expect(keys.filter((key) => !ALL_MESSAGE_KEYS.has(key))).toEqual([]);
+    expect(keys.filter((key) => !KNOWN_KEYS.has(key))).toEqual([]);
     for (const key of keys) {
       expect(placeholders(messages[key]), `${code}: ${key}`).toEqual(placeholders(key));
     }

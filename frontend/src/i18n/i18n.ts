@@ -4,9 +4,11 @@
  * - Message keys are the English UI strings themselves, so an untranslated key renders in English.
  * - The chosen language is a browser preference (`vivi.language` in localStorage). It is picked on
  *   the login page and is never cleared on sign-out, so it carries into and across sessions.
- * - Each non-English dictionary is its own lazily loaded chunk (`./locales/<code>.ts`).
+ * - Each language loads lazily: hand-written `./locales/<code>.ts` (wins) over the full catalogue
+ *   `./locales/ui/<code>.json`, which covers every screen via the DOM translator (domTranslator.ts).
  * - Only translate UI chrome. Never pass user data (asset, site, notification names) through `t`.
  */
+import { applyDomTranslation } from "./domTranslator";
 import { DEFAULT_LANGUAGE, languageDirection, normalizeLanguage, type LanguageCode } from "./languages";
 
 export type Messages = Readonly<Record<string, string>>;
@@ -23,6 +25,7 @@ let requestSeq = 0;
 const listeners = new Set<() => void>();
 
 const localeLoaders = import.meta.glob<{ default: Messages }>("./locales/*.ts");
+const catalogueLoaders = import.meta.glob<{ default: Messages }>("./locales/ui/*.json");
 
 /** Look up `key` in `messages`, falling back to the English key, then fill `{name}` placeholders. */
 export function translate(messages: Messages, key: string, vars?: TranslateVars): string {
@@ -61,14 +64,20 @@ function applyDocumentLanguage(code: LanguageCode) {
 
 export async function loadMessages(code: LanguageCode): Promise<Messages> {
   if (code === DEFAULT_LANGUAGE) return EMPTY;
-  const loader = localeLoaders[`./locales/${code}.ts`];
-  if (!loader) return EMPTY;
-  try {
-    return (await loader()).default ?? EMPTY;
-  } catch (error) {
-    console.warn(`[i18n] could not load "${code}" messages; showing English`, error);
-    return EMPTY;
-  }
+  const load = async (loader: (() => Promise<{ default: Messages }>) | undefined): Promise<Messages> => {
+    if (!loader) return EMPTY;
+    try {
+      return (await loader()).default ?? EMPTY;
+    } catch (error) {
+      console.warn(`[i18n] could not load "${code}" messages; showing English`, error);
+      return EMPTY;
+    }
+  };
+  const [catalogue, curated] = await Promise.all([
+    load(catalogueLoaders[`./locales/ui/${code}.json`]),
+    load(localeLoaders[`./locales/${code}.ts`])
+  ]);
+  return Object.freeze({ ...catalogue, ...curated });
 }
 
 /** Switch language. Saves the choice unless `persist` is false. Later calls win over slower earlier ones. */
@@ -80,6 +89,7 @@ export async function setLanguage(value: unknown, options?: { persist?: boolean 
   if (seq !== requestSeq) return state.language;
   state = { language: code, messages };
   applyDocumentLanguage(code);
+  applyDomTranslation(code === DEFAULT_LANGUAGE ? null : messages);
   listeners.forEach((listener) => listener());
   return code;
 }

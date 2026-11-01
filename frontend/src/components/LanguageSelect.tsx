@@ -25,7 +25,7 @@ export default function LanguageSelect({ className = "", compact = false }: Lang
     <label className={`language-select${compact ? " language-select--compact" : ""} ${className}`.trim()} title={label}>
       <GlobeIcon />
       {!compact && <span className="language-select__label">{label}</span>}
-      <select value={language} onChange={(event) => void setLanguage(event.target.value)} aria-label={label}>
+      <select translate="no" value={language} onChange={(event) => void setLanguage(event.target.value)} aria-label={label}>
         {LANGUAGES.map((option) => (
           <option key={option.code} value={option.code} lang={option.code} title={option.name}>
             {option.nativeName}

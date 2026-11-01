@@ -2398,7 +2398,7 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
         <div className="org-ribbon-left">
           <span className="org-ribbon-label">{pageLabel}</span>
           <span className="org-ribbon-divider" />
-          <span className="org-ribbon-path">{ribbonPath}</span>
+          <span className="org-ribbon-path" translate={selectedPath || draftPath ? "no" : undefined}>{ribbonPath}</span>
         </div>
         <div className="org-ribbon-right" onClick={(event) => event.stopPropagation()}>
           {ribbonQuickActions.length > 0 && (
