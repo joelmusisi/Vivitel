@@ -219,6 +219,7 @@ import {
 } from "./shared/gpsiot/forwarding";
 import { gpsIotLiveToTraccarLiveRow, type GpsIotLiveDevice } from "./shared/gpsiot/fleet";
 import { READ_SERVER_IP_ACTION_PATH, buildServerConfigCommand } from "./shared/deviceServerConfig";
+import { databaseTenantAliases, resolveRightsTenantId } from "./shared/rightsTenant";
 import { normalizeGeocodePoints, resolveGeocodePoints } from "./shared/reverseGeocodeBatch";
 import {
   TraccarPositionAttr
@@ -4579,21 +4580,6 @@ async function readDirectRolesForUser(
       roleLevel: Number.isFinite(Number(row?.roleLevel)) ? Math.trunc(Number(row?.roleLevel)) : 100
     }))
     .filter((row) => Boolean(row.roleId));
-}
-
-/** Legacy ids for the same database only. Sibling databases are not included. */
-function databaseTenantAliases(tenantId: string): string[] {
-  const scoped = String(tenantId ?? "").trim();
-  if (!scoped) return [];
-  const parts = scoped.split(":").map((part) => part.trim()).filter(Boolean);
-  const aliases = new Set<string>([scoped]);
-  if (parts.length >= 3) {
-    aliases.add(parts[parts.length - 1]);
-    aliases.add(`${parts[parts.length - 2]}:${parts[parts.length - 1]}`);
-  } else if (parts.length === 2) {
-    aliases.add(parts[1]);
-  }
-  return Array.from(aliases);
 }
 
 /**
@@ -9346,9 +9332,16 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           const sharedTenantId = demoSync.shared.tenantId;
           allowedTenants = [sharedTenantId, ...allowedTenants.filter((id) => id !== sharedTenantId)];
         }
-        if ((!tenantId || !actorCanAccessTenantId(allowedTenants, tenantId)) && allowedTenants.length > 0) {
-          tenantId = allowedTenants[0];
-        }
+        // Rights come from the database holding the user's current role, not from a stale
+        // browser hint, so real sign-in and impersonation land on the same rights.
+        const roleTenantIds = (await readRoleAssignmentsForUser(env, principal.userId)).map((row) => row.tenantId);
+        if (demoSync?.shared?.tenantId) roleTenantIds.push(demoSync.shared.tenantId);
+        tenantId = resolveRightsTenantId({
+          requestedTenantId: tenantId,
+          allowedTenants,
+          roleTenantIds,
+          canAccess: actorCanAccessTenantId
+        });
         const identity = await readRbacUserIdentity(env, principal.userId);
         const databaseRoles = tenantId ? await readDatabaseRolesForUser(env, tenantId, principal.userId) : [];
         const roleNames = Array.from(new Set(databaseRoles.map((row) => row.roleName).filter(Boolean)));

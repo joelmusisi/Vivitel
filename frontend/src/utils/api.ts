@@ -1,5 +1,6 @@
 import {
   activateTenantContext,
+  adoptServerTenant,
   clearSelectionClientState,
   clearSessionClientState,
   isDatabaseTenant,
@@ -634,6 +635,8 @@ export async function refreshAuthMe(): Promise<{
     if (!stillCurrentSession()) {
       return { ok: true, status: 200, tenantId: resolvedTenantId || undefined };
     }
+    // The server moved this session onto the database that holds its current rights.
+    adoptServerTenant(tenantId, resolvedTenantId);
     if (resolvedTenantId && typeof window !== "undefined") {
       window.localStorage.setItem("vivi.tenantId", resolvedTenantId);
     }
@@ -1384,9 +1387,12 @@ export async function login(email: string, password: string, region?: string): P
       clearSessionClientState(readActiveTenantId());
     }
     setStoredApiKey(token);
-    await refreshAuthMe();
+    const auth = await refreshAuthMe();
     // Same account back: land on the hierarchy and page it left.
     restoreSessionResume(sameAccount);
+    // The saved hierarchy may name a database whose rights changed since; confirm it with
+    // /auth/me so rights and data match before the shell paints.
+    if (auth.ok && getTenantId() !== String(auth.tenantId ?? "").trim()) await refreshAuthMe();
     return { ok: true };
   } catch (err: any) {
     const message = String(err?.message ?? err ?? "").trim();

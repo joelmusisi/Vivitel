@@ -396,6 +396,35 @@ export function clearSessionClientState(previousTenantId?: string) {
   }
 }
 
+/**
+ * /auth/me answered for a different database than the browser asked for: the request named
+ * a stale hierarchy (restored at sign-in, or the database the account was created on) where
+ * the account holds no rights. Follow the server so menus, rights and data describe the same
+ * database, and drop the old site/path selection. Returns true when the browser moved.
+ */
+export function adoptServerTenant(requestedTenantId: string, resolvedTenantId: string): boolean {
+  if (typeof window === "undefined") return false;
+  const requested = String(requestedTenantId ?? "").trim();
+  const resolved = String(resolvedTenantId ?? "").trim();
+  if (!requested || !resolved || requested === resolved) return false;
+  const previousTenantId = readActiveTenantId();
+  clearSelectionClientState();
+  try {
+    window.localStorage.setItem("vivi.tenantId", resolved);
+    const parts = resolved.split(":").map((part) => part.trim()).filter(Boolean);
+    if (parts.length >= 3) {
+      window.localStorage.setItem("vivi.activeDealerId", parts[0]);
+      window.localStorage.setItem("vivi.activeOrgId", parts[1]);
+      window.localStorage.setItem("vivi.activeDbId", parts[2]);
+    }
+  } catch {
+    // ignore
+  }
+  if (previousTenantId && previousTenantId !== resolved) clearTenantClientState(previousTenantId);
+  dispatchScopeChangeEvents();
+  return true;
+}
+
 export function activateTenantContext(nextTenantId: string) {
   const previousTenantId = readActiveTenantId();
   const next = String(nextTenantId ?? "").trim();
