@@ -3,6 +3,7 @@ import autoTable from "jspdf-autotable";
 import type { FuelChangePoint } from "./fuelTrendStabilizer";
 import { loadExportLogo } from "./exportBranding";
 import { REPORT_LOGO_ASPECT } from "./brandLogo";
+import { createReportPlaces } from "./reportPlaceLookup";
 
 export type FuelReportPdfInput = {
   assetLabel: string;
@@ -132,6 +133,14 @@ export async function downloadFuelReportPdf(input: FuelReportPdfInput): Promise<
     y += chartHeight + 6;
   }
 
+  // Place names for every refill/drain, never bare coordinates.
+  const places = createReportPlaces();
+  const placeLabels = new Map<FuelChangePoint, string>();
+  await Promise.all([...input.drains, ...input.refills].map(async (event) => {
+    const label = await places.resolve(event.locationName, event.lat, event.lng);
+    placeLabels.set(event, label === "—" ? "Location unavailable" : label);
+  }));
+
   const eventTable = (title: string, events: FuelChangePoint[], amountLabel: string, empty: string) => {
     if (y > pageHeight - 30) {
       doc.addPage();
@@ -148,10 +157,7 @@ export async function downloadFuelReportPdf(input: FuelReportPdfInput): Promise<
       body: rows.length
         ? rows.map((event) => [
             input.formatWhen(event.atMs),
-            String(event.locationName ?? "").trim()
-              || (Number.isFinite(event.lat) && Number.isFinite(event.lng)
-                ? `${Number(event.lat).toFixed(5)}, ${Number(event.lng).toFixed(5)}`
-                : "Location unavailable"),
+            placeLabels.get(event) || "Location unavailable",
             `${event.fromLevel.toFixed(1)} L`,
             `${event.toLevel.toFixed(1)} L`,
             `${Math.abs(event.deltaLiters).toFixed(1)} L`

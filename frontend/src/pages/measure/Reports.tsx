@@ -4,7 +4,7 @@ import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { useSearchParams } from "react-router-dom";
 import ScheduleDateTimePicker from "../../components/ScheduleDateTimePicker";
-import { buildApiUrl, getApiKey, getAssetsFromApi, getGpsIotFuelInfo, getGpsIotMovementBundle, getHierarchy, getSiteTimeZoneSettings, getTraccarDevices, getTraccarEvents, getTraccarReportFailureCount, resolveTraccarDeviceIdsByUniqueId, getTraccarGeofences, getTraccarNotifications, getTraccarRoute, getTraccarStops, getTraccarSummary, getTraccarTrips, getUserAlertsFromApi, listGpsIotClientAlerts, listGpsIotEvents, listTraccarGeofenceDefinitions, formatTimestampForSite, resolveTimeZoneForSite, archiveReportRunToServer, getReportArchiveFromServer, listReportArchivesFromServer, type ReportArchiveSummary, type HierarchyRoot, type SiteTimeZoneSettings, type TraccarEvent, type TraccarSummary, type TraccarTrip } from "../../utils/api";
+import { getAssetsFromApi, getGpsIotFuelInfo, getGpsIotMovementBundle, getHierarchy, getSiteTimeZoneSettings, getTraccarDevices, getTraccarEvents, getTraccarReportFailureCount, resolveTraccarDeviceIdsByUniqueId, getTraccarGeofences, getTraccarNotifications, getTraccarRoute, getTraccarStops, getTraccarSummary, getTraccarTrips, getUserAlertsFromApi, listGpsIotClientAlerts, listGpsIotEvents, listTraccarGeofenceDefinitions, formatTimestampForSite, resolveTimeZoneForSite, archiveReportRunToServer, getReportArchiveFromServer, listReportArchivesFromServer, type ReportArchiveSummary, type HierarchyRoot, type SiteTimeZoneSettings, type TraccarEvent, type TraccarSummary, type TraccarTrip } from "../../utils/api";
 import { isCms808Server, isGpsIotServer } from "../../utils/regionServers";
 import {
   cms808HierarchyActive,
@@ -61,6 +61,8 @@ import {
   resolveFuelReportKind,
   type FuelReportKind
 } from "../../utils/reportFuelProfiles";
+import { looksLikeCoordinates } from "../../utils/reportLocations";
+import { createReportPlaces } from "../../utils/reportPlaceLookup";
 import "../../index.css";
 
 type FavoriteReport = {
@@ -1545,20 +1547,6 @@ const escapeHtml = (value: unknown) => String(value ?? "")
   .replace(/"/g, "&quot;")
   .replace(/'/g, "&#39;");
 
-const looksLikeCoordinates = (value: string) => {
-  const text = value.trim();
-  if (!text) return false;
-  return /^-?\d{1,3}(?:\.\d+)?\s*,\s*-?\d{1,3}(?:\.\d+)?$/.test(text);
-};
-
-const formatCoordinateLabel = (lat: unknown, lng: unknown) => {
-  const parsedLat = Number(lat);
-  const parsedLng = Number(lng);
-  if (!Number.isFinite(parsedLat) || !Number.isFinite(parsedLng)) return "";
-  if (parsedLat < -90 || parsedLat > 90 || parsedLng < -180 || parsedLng > 180) return "";
-  return `${parsedLat.toFixed(5)}, ${parsedLng.toFixed(5)}`;
-};
-
 const formatLocationLabel = (value: unknown, fallback: string) => {
   const text = String(value ?? "").trim();
   if (!text) return fallback;
@@ -1566,91 +1554,16 @@ const formatLocationLabel = (value: unknown, fallback: string) => {
   return text;
 };
 
-const reverseGeocodeCache = new Map<string, string>();
-const reverseGeocodePending = new Map<string, Promise<string>>();
-let reverseGeocodeActive = 0;
-const REVERSE_GEOCODE_TIMEOUT_MS = 8_000;
-/** After this long resolving place names, a report run shows coordinates instead of waiting on the geocoder. */
-const REPORT_GEOCODE_DEADLINE_MS = 45_000;
-const reverseGeocodeWaiters: Array<() => void> = [];
-
-const acquireReverseGeocodeSlot = () => new Promise<void>((resolve) => {
-  if (reverseGeocodeActive < 3) {
-    reverseGeocodeActive += 1;
-    resolve();
-    return;
-  }
-  reverseGeocodeWaiters.push(() => {
-    reverseGeocodeActive += 1;
-    resolve();
-  });
-});
-
-const releaseReverseGeocodeSlot = () => {
-  reverseGeocodeActive = Math.max(0, reverseGeocodeActive - 1);
-  const next = reverseGeocodeWaiters.shift();
-  if (next) next();
-};
-
-const buildReverseGeocodeKey = (lat: number, lng: number) => `${lat.toFixed(5)},${lng.toFixed(5)}`;
-
-const fetchReverseGeocodeLabel = async (lat: unknown, lng: unknown): Promise<string> => {
-  const parsedLat = Number(lat);
-  const parsedLng = Number(lng);
-  if (!Number.isFinite(parsedLat) || !Number.isFinite(parsedLng)) return "";
-  if (parsedLat < -90 || parsedLat > 90 || parsedLng < -180 || parsedLng > 180) return "";
-
-  const key = buildReverseGeocodeKey(parsedLat, parsedLng);
-  const cached = String(reverseGeocodeCache.get(key) ?? "").trim();
-  if (cached) return cached;
-
-  const existing = reverseGeocodePending.get(key);
-  if (existing) return existing;
-
-  const request = (async () => {
-    await acquireReverseGeocodeSlot();
-    try {
-      const headers: Record<string, string> = { Accept: "application/json" };
-      const apiKey = getApiKey();
-      if (apiKey) headers["x-api-key"] = apiKey;
-
-      // A stalled lookup must not hold a slot forever — every queued address (and the report) waits on it.
-      const response = await fetch(
-        buildApiUrl(`/api/reverse-geocode?lat=${encodeURIComponent(String(parsedLat))}&lon=${encodeURIComponent(String(parsedLng))}`),
-        { headers, signal: AbortSignal.timeout(REVERSE_GEOCODE_TIMEOUT_MS) }
-      );
-      if (!response.ok) return "";
-
-      const body = (await response.json()) as { display_name?: string; name?: string; address?: Record<string, string> };
-      const resolved = String(
-        body?.display_name
-          ?? body?.name
-          ?? body?.address?.road
-          ?? body?.address?.suburb
-          ?? body?.address?.hamlet
-          ?? body?.address?.neighbourhood
-          ?? body?.address?.locality
-          ?? body?.address?.city
-          ?? body?.address?.town
-          ?? body?.address?.village
-          ?? body?.address?.county
-          ?? body?.address?.municipality
-          ?? body?.address?.state_district
-          ?? ""
-      ).trim();
-
-      if (resolved) reverseGeocodeCache.set(key, resolved);
-      return resolved;
-    } catch {
-      return "";
-    } finally {
-      releaseReverseGeocodeSlot();
-      reverseGeocodePending.delete(key);
-    }
-  })();
-
-  reverseGeocodePending.set(key, request);
-  return request;
+/** Alert Location: the alert's own place name, else a looked-up name for its position, else the site. */
+const resolveAlertLocationName = async (
+  places: ReturnType<typeof createReportPlaces>,
+  alert: { locationName?: string; site?: string; latitude?: number; longitude?: number }
+) => {
+  const named = String(alert.locationName ?? "").trim();
+  if (named && !looksLikeCoordinates(named)) return named;
+  const looked = await places.resolve("", alert.latitude, alert.longitude);
+  if (looked && looked !== "—") return looked;
+  return String(alert.site ?? "").trim();
 };
 
 const resolvePresetRange = (preset: Exclude<DatePreset, "custom">) => {
@@ -4564,8 +4477,9 @@ export default function Reports() {
     );
     const toMs = Date.parse(customTo);
     const scope = `${selectedDatabase} / ${selectedSite || "All Sites"}`;
+    const places = createReportPlaces();
 
-    return alerts
+    return Promise.all(alerts
       .filter((alert) => {
         const createdMs = Date.parse(String(alert.createdAt ?? ""));
         if (Number.isFinite(fromMs) && Number.isFinite(createdMs) && createdMs < fromMs) return false;
@@ -4575,9 +4489,9 @@ export default function Reports() {
           || /geofence|location entry|location exit|location started|location stopped/i.test(label);
         return isLocationAlert;
       })
-      .map((alert) => {
+      .map(async (alert) => {
         const eventDate = alert.createdAt ? new Date(alert.createdAt) : null;
-        const locationName = String(alert.locationName ?? alert.site ?? "").trim();
+        const locationName = await resolveAlertLocationName(places, alert);
         const driver = String(alert.driver ?? "").trim();
         return {
           category: selectedCategory,
@@ -4596,7 +4510,7 @@ export default function Reports() {
           startDate: eventDate ? formatDateOnly(eventDate) : "",
           startTime: eventDate ? formatTimeOnly(eventDate) : ""
         };
-      });
+      }));
   };
 
   const buildStreamsActionReportRows = async (): Promise<ReportExportRow[] | null> => {
@@ -4609,15 +4523,16 @@ export default function Reports() {
     const since = Number.isFinite(fromMs) ? new Date(fromMs).toISOString() : undefined;
     const alerts = await getUserAlertsFromApi(since).catch(() => []);
     const scope = `${selectedDatabase} / ${selectedSite || "All Sites"}`;
+    const places = createReportPlaces();
 
-    return alerts
+    return Promise.all(alerts
       .filter((alert) => {
         const createdMs = Date.parse(String(alert.createdAt ?? ""));
         if (Number.isFinite(fromMs) && Number.isFinite(createdMs) && createdMs < fromMs) return false;
         if (Number.isFinite(toMs) && Number.isFinite(createdMs) && createdMs > toMs) return false;
         return true;
       })
-      .map((alert) => {
+      .map(async (alert) => {
         const eventDate = alert.createdAt ? new Date(alert.createdAt) : null;
         const action = alert.action;
         const speed =
@@ -4636,7 +4551,7 @@ export default function Reports() {
           dateRange: dateRangeLabel,
           assetDescription: alert.assetLabel || "—",
           eventDescription: alert.eventLabel || "—",
-          locationName: String(alert.locationName ?? alert.site ?? "").trim() || "—",
+          locationName: (await resolveAlertLocationName(places, alert)) || "—",
           driverName: String(alert.driver ?? "").trim() || "—",
           speedKph: speed || "—",
           distanceKm: distance || "—",
@@ -4648,7 +4563,7 @@ export default function Reports() {
           startDate: eventDate ? formatDateOnly(eventDate) : "",
           startTime: eventDate ? formatTimeOnly(eventDate) : ""
         };
-      });
+      }));
   };
 
   const buildEventRows = async (): Promise<ReportExportRow[] | null> => {
@@ -4773,6 +4688,8 @@ export default function Reports() {
 
     const isSummaryOutput = reportOutputMode === "summary" || /summary/i.test(selectedReportName || "");
     const allRows: ReportExportRow[] = [];
+    const places = createReportPlaces();
+    const placeJobs: Promise<void>[] = [];
     const loadedTrips = await getTraccarTrips({
       from,
       to,
@@ -4821,7 +4738,7 @@ export default function Reports() {
         const end = new Date(String(trip.endTime ?? trip.startTime ?? ""));
         const drivingTime = formatDurationHms(computeTripDrivingDurationMs(trip));
         const distanceKm = normalizeReportedDistanceKm(trip.distance).toFixed(2);
-        allRows.push({
+        const row: ReportExportRow = {
           ...base,
           rowKind: "tripDetail",
           value: distanceKm,
@@ -4829,16 +4746,25 @@ export default function Reports() {
           driverName: resolveTripDriverName(trip.driverName, asset) || "Unknown",
           startDate: formatReportDateTime(start),
           endTime: formatReportDateTime(end),
-          startLocation: formatLocationLabel(trip.startAddress, "") || formatCoordinateLabel(trip.startLat, trip.startLon) || "—",
-          endLocation: formatLocationLabel(trip.endAddress, "") || formatCoordinateLabel(trip.endLat, trip.endLon) || "—",
+          startLocation: "—",
+          endLocation: "—",
           totalDuration: drivingTime,
           distanceKm,
           avgSpeedKph: (Math.max(0, Number(trip.averageSpeed ?? 0)) * 1.852).toFixed(1),
           speedKph: Math.round(Math.max(0, Number(trip.maxSpeed ?? 0)) * 1.852).toString(),
           fuelUsedL: Number(trip.spentFuel ?? 0).toFixed(2)
-        });
+        };
+        allRows.push(row);
+        placeJobs.push(Promise.all([
+          places.resolve(trip.startAddress, trip.startLat, trip.startLon),
+          places.resolve(trip.endAddress, trip.endLat, trip.endLon)
+        ]).then(([startLocation, endLocation]) => {
+          row.startLocation = startLocation;
+          row.endLocation = endLocation;
+        }));
       }
     }
+    await Promise.all(placeJobs);
     return allRows;
   };
 
@@ -5073,26 +4999,14 @@ export default function Reports() {
     }
 
     // Place names: points are rounded to ~100 m so a parked vehicle's arrival and next
-    // departure share one lookup; the cap only guards very large fleets.
-    const geocodeBudget = { remaining: 600, deadline: Date.now() + REPORT_GEOCODE_DEADLINE_MS };
-    const geocodeByPoint = new Map<string, Promise<string>>();
+    // departure share one lookup; lookups are batched and never fall back to bare coordinates.
+    const places = createReportPlaces();
     const geocodeWithinBudget = async (lat: unknown, lng: unknown) => {
       const parsedLat = Number(lat);
       const parsedLng = Number(lng);
       if (!Number.isFinite(parsedLat) || !Number.isFinite(parsedLng)) return "";
-      const roundedLat = Math.round(parsedLat * 1000) / 1000;
-      const roundedLng = Math.round(parsedLng * 1000) / 1000;
-      const pointKey = `${roundedLat},${roundedLng}`;
-      const existing = geocodeByPoint.get(pointKey);
-      if (existing) return existing;
-      if (geocodeBudget.remaining <= 0 || Date.now() > geocodeBudget.deadline) {
-        return `${parsedLat.toFixed(5)}, ${parsedLng.toFixed(5)}`;
-      }
-      geocodeBudget.remaining -= 1;
-      const lookup = fetchReverseGeocodeLabel(roundedLat, roundedLng)
-        .then((label) => label || `${parsedLat.toFixed(5)}, ${parsedLng.toFixed(5)}`);
-      geocodeByPoint.set(pointKey, lookup);
-      return lookup;
+      const label = await places.resolve("", Math.round(parsedLat * 1000) / 1000, Math.round(parsedLng * 1000) / 1000);
+      return label === "—" ? "" : label;
     };
     const pointsWithinMeters = (lat1: unknown, lng1: unknown, lat2: unknown, lng2: unknown, meters: number) => {
       const a = [Number(lat1), Number(lng1), Number(lat2), Number(lng2)];
@@ -5442,22 +5356,9 @@ export default function Reports() {
       trips: tripsByDevice.get(String(asset.deviceId)) ?? []
     }));
 
-    // Addresses: Traccar's own first, then a bounded reverse-geocode, then coordinates.
-    const geocodeBudget = { remaining: 600 };
-    const resolveTripLocation = async (address: unknown, lat: unknown, lng: unknown) => {
-      const direct = formatLocationLabel(address, "");
-      if (direct) return direct;
-      if (geocodeBudget.remaining > 0 && Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))) {
-        geocodeBudget.remaining -= 1;
-        // Rounded to ~100 m so repeat stops share one cached lookup.
-        const resolved = await fetchReverseGeocodeLabel(
-          Math.round(Number(lat) * 1000) / 1000,
-          Math.round(Number(lng) * 1000) / 1000
-        );
-        if (resolved) return resolved;
-      }
-      return formatCoordinateLabel(lat, lng) || "—";
-    };
+    // Addresses: Traccar's own first, then a batched reverse-geocode (never bare coordinates).
+    const places = createReportPlaces();
+    const resolveTripLocation = (address: unknown, lat: unknown, lng: unknown) => places.resolve(address, lat, lng);
 
     const tripDetailRows: TripDetailRow[] = [];
     for (const batch of batches) {
@@ -5534,11 +5435,17 @@ export default function Reports() {
     let totalDashboardHours = 0;
     let dashboardAssetCount = 0;
 
-    const formatEventLocation = (lat?: number, lng?: number) => {
-      if (typeof lat === "number" && typeof lng === "number" && Number.isFinite(lat) && Number.isFinite(lng)) {
-        return `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+    // Location cells are filled from one batched place-name pass before the preview returns.
+    const places = createReportPlaces();
+    const placeJobs: Promise<void>[] = [];
+    const pushRowWithPlaces = (row: string[], cells: Array<[index: number, address: unknown, lat: unknown, lng: unknown]>) => {
+      for (const [index, address, lat, lng] of cells) {
+        row[index] = "—";
+        placeJobs.push(places.resolve(address, lat, lng).then((label) => {
+          row[index] = label;
+        }));
       }
-      return "—";
+      tableRows.push(row);
     };
 
     type FuelPrefetch = {
@@ -5638,14 +5545,14 @@ export default function Reports() {
         if (fuelKind === "refills") {
           info.refills.forEach((event) => {
             const atMs = parseGpsIotFuelDateMs(event.date);
-            tableRows.push([
+            pushRowWithPlaces([
               assetLabel,
               Number.isFinite(atMs) ? formatReportDateTime(new Date(atMs)) : String(event.date),
-              event.location || formatEventLocation(event.latitude, event.longitude),
+              "",
               Number(event.filled || 0).toFixed(2),
               Number(event.initialLevel || 0).toFixed(2),
               Number(event.finalLevel || 0).toFixed(2)
-            ]);
+            ], [[2, event.location, event.latitude, event.longitude]]);
           });
           continue;
         }
@@ -5653,14 +5560,14 @@ export default function Reports() {
         if (fuelKind === "drops") {
           info.drains.forEach((event) => {
             const atMs = parseGpsIotFuelDateMs(event.date);
-            tableRows.push([
+            pushRowWithPlaces([
               assetLabel,
               Number.isFinite(atMs) ? formatReportDateTime(new Date(atMs)) : String(event.date),
-              event.location || formatEventLocation(event.latitude, event.longitude),
+              "",
               Number(event.drained || 0).toFixed(2),
               Number(event.initialLevel || 0).toFixed(2),
               Number(event.finalLevel || 0).toFixed(2)
-            ]);
+            ], [[2, event.location, event.latitude, event.longitude]]);
           });
           continue;
         }
@@ -5796,31 +5703,36 @@ export default function Reports() {
               const label = String(attrs.eventName ?? attrs.event ?? event.type ?? "Ignition");
               const at = String(event.eventTime ?? "");
               const level = Number(attrs.fuel ?? attrs.fuelLevel ?? attrs.level ?? NaN);
-              tableRows.push([
+              pushRowWithPlaces([
                 assetLabel,
                 at ? formatReportDateTime(new Date(at)) : "—",
                 Number.isFinite(level) ? level.toFixed(2) : "—",
                 /off|false|0/.test(label.toLowerCase()) ? "Ignition Off" : "Ignition On",
                 Number.isFinite(level) ? level.toFixed(2) : "—",
                 "—",
-                String(attrs.address ?? attrs.location ?? ""),
+                "",
                 "—"
-              ]);
+              ], [[
+                6,
+                attrs.address ?? attrs.location,
+                attrs.latitude ?? attrs.lat ?? (event as any).latitude,
+                attrs.longitude ?? attrs.lng ?? attrs.lon ?? (event as any).longitude
+              ]]);
             }
           } else {
             // AssetFuelInfo has no ignition cycles — surface refill/drain as level changes.
             info.refills.forEach((event) => {
               const atMs = parseGpsIotFuelDateMs(event.date);
-              tableRows.push([
+              pushRowWithPlaces([
                 assetLabel,
                 Number.isFinite(atMs) ? formatReportDateTime(new Date(atMs)) : String(event.date),
                 Number(event.initialLevel || 0).toFixed(2),
                 "—",
                 Number(event.finalLevel || 0).toFixed(2),
                 Number(event.filled || 0).toFixed(2),
-                event.location || formatEventLocation(event.latitude, event.longitude),
+                "",
                 "—"
-              ]);
+              ], [[6, event.location, event.latitude, event.longitude]]);
             });
           }
           continue;
@@ -5909,14 +5821,14 @@ export default function Reports() {
           droppingOnly: fuelKind === "drops"
         });
         trendEvents.forEach((event) => {
-          tableRows.push([
+          pushRowWithPlaces([
             assetLabel,
             formatReportDateTime(new Date(event.atMs)),
-            formatEventLocation(event.lat, event.lng),
+            "",
             event.volumeLitres.toFixed(2),
             event.fromLevel.toFixed(2),
             event.toLevel.toFixed(2)
-          ]);
+          ], [[2, "", event.lat, event.lng]]);
         });
         continue;
       }
@@ -5927,16 +5839,16 @@ export default function Reports() {
           tankCapacityLiters: fuelTankCapacityLiters
         });
         startStopRows.forEach((row) => {
-          tableRows.push([
+          pushRowWithPlaces([
             assetLabel,
             formatReportDateTime(new Date(row.ignitionOnAtMs)),
             row.fuelStartLitres.toFixed(2),
             row.ignitionOffAtMs != null ? formatReportDateTime(new Date(row.ignitionOffAtMs)) : "—",
             row.fuelStopLitres != null ? row.fuelStopLitres.toFixed(2) : "—",
             row.usedLitres != null ? row.usedLitres.toFixed(2) : "—",
-            formatEventLocation(row.startLat, row.startLng),
-            formatEventLocation(row.stopLat, row.stopLng)
-          ]);
+            "",
+            ""
+          ], [[6, "", row.startLat, row.startLng], [7, "", row.stopLat, row.stopLng]]);
         });
         continue;
       }
@@ -6184,6 +6096,8 @@ export default function Reports() {
         }
       }
     }
+
+    await Promise.all(placeJobs);
 
     if (fuelKind === "trip-detail") {
       return {

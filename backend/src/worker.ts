@@ -219,6 +219,7 @@ import {
 } from "./shared/gpsiot/forwarding";
 import { gpsIotLiveToTraccarLiveRow, type GpsIotLiveDevice } from "./shared/gpsiot/fleet";
 import { READ_SERVER_IP_ACTION_PATH, buildServerConfigCommand } from "./shared/deviceServerConfig";
+import { normalizeGeocodePoints, resolveGeocodePoints } from "./shared/reverseGeocodeBatch";
 import {
   TraccarPositionAttr
 } from "./shared/traccarPositionKeys";
@@ -10963,6 +10964,16 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           alertsToday: 0,
           fuelBurnRateLph: 0
         });
+      case "/api/reverse-geocode/batch": {
+        // Reports resolve hundreds of stop/event points; one request per ~50 keeps runs fast.
+        if (request.method !== "POST") return badRequest("Use POST with { points: [{ lat, lon }] }");
+        const parsed = await readJsonBody<unknown>(request);
+        if (!parsed.ok) return badRequest(parsed.error);
+        const points = normalizeGeocodePoints(parsed.value);
+        if (points.length === 0) return json({ results: [] });
+        const results = await resolveGeocodePoints(points, (lat, lon) => resolveLocationName(env, lat, lon));
+        return json({ results });
+      }
       case "/api/reverse-geocode": {
         const lat = Number(String(url.searchParams.get("lat") ?? "").trim());
         const lon = Number(String(url.searchParams.get("lon") ?? "").trim());
