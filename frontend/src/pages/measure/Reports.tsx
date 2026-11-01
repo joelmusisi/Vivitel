@@ -61,6 +61,11 @@ import {
   resolveFuelReportKind,
   type FuelReportKind
 } from "../../utils/reportFuelProfiles";
+import {
+  describeSavedReportConfig,
+  normalizeSavedReportConfig,
+  type SavedReportConfig
+} from "../../utils/reportSavedConfig";
 import "../../index.css";
 
 type FavoriteReport = {
@@ -69,6 +74,8 @@ type FavoriteReport = {
   description: string;
   report: string;
   lastProcessed: string;
+  /** Report setup captured at creation; older favourites only kept the report name. */
+  config?: SavedReportConfig;
 };
 
 type SubscriptionItem = {
@@ -86,6 +93,7 @@ type SubscriptionItem = {
   nextRunAt: string;
   status: string;
   createdAt: string;
+  config?: SavedReportConfig;
 };
 
 type ContactItem = {
@@ -978,12 +986,15 @@ const normalizeCategory = (category: string | null | undefined) => {
 
 const normalizeFavorite = (favorite: FavoriteReport): FavoriteReport => ({
   ...favorite,
-  category: normalizeCategory(favorite.category) || findCategoryForReport(favorite.report)
+  category: normalizeCategory(favorite.category) || findCategoryForReport(favorite.report),
+  config: normalizeSavedReportConfig(favorite.config) ?? undefined
 });
 
 const normalizeSubscription = (subscription: SubscriptionItem): SubscriptionItem => ({
   ...subscription,
-  category: normalizeCategory(subscription.category) || findCategoryForReport(subscription.report)
+  category: normalizeCategory(subscription.category) || findCategoryForReport(subscription.report),
+  recipients: Array.isArray(subscription.recipients) ? subscription.recipients : [],
+  config: normalizeSavedReportConfig(subscription.config) ?? undefined
 });
 
 const findCategoryForReport = (report: string) => (
@@ -1785,6 +1796,10 @@ export default function Reports() {
   const [lastRunSnapshot, setLastRunSnapshot] = useState<LastRunSnapshot | null>(null);
   const [saveToFavoritesOnRun, setSaveToFavoritesOnRun] = useState(false);
   const [favoriteDescription, setFavoriteDescription] = useState("");
+  const [showFavoriteModal, setShowFavoriteModal] = useState(false);
+  const [openSubscriptionActions, setOpenSubscriptionActions] = useState<string | null>(null);
+  /** Set when a saved report should run once its restored setup has rendered. */
+  const [pendingSavedRun, setPendingSavedRun] = useState<{ favoriteId?: string } | null>(null);
   const [createSubscriptionOnRun, setCreateSubscriptionOnRun] = useState(false);
   const [subscriptionFrequency, setSubscriptionFrequency] = useState("daily");
   const [subscriptionReportFormat, setSubscriptionReportFormat] = useState<DownloadFormat>("pdf");
@@ -2134,21 +2149,75 @@ export default function Reports() {
     setDownloadFormat("excel");
   };
 
-  const handleOpenFavoriteReport = (favorite: FavoriteReport) => {
-    const category = favorite.category || findCategoryForReport(favorite.report);
+  /** The current builder setup, kept on favourites and subscriptions. */
+  const captureReportConfig = (): SavedReportConfig => ({
+    category: selectedCategory,
+    report: selectedReportName || selectedCategory,
+    datePreset,
+    ...(datePreset === "custom" ? { customFrom, customTo } : {}),
+    basis: runBasis,
+    database: selectedDatabase,
+    sites: [...selectedSites],
+    scopeItems: [...selectedScopeItems],
+    ...(showReportOutputSelector ? { outputMode: reportOutputMode } : {}),
+    ...(selectedNotificationTypes.length ? { notificationTypes: [...selectedNotificationTypes] } : {})
+  });
+
+  /** Loads a saved report back into the builder (report, dates, database, sites, assets/drivers). */
+  const applySavedReportSetup = (categoryInput: string, reportInput: string, config?: SavedReportConfig) => {
+    const category = normalizeCategory(config?.category || categoryInput) || findCategoryForReport(reportInput);
+    const rawReport = config?.report || reportInput;
+    const report = category === "Fuel Reports" ? normalizeFuelReportName(rawReport) : rawReport;
     handleCategorySelect(category);
-    if (reportOptionsByCategory[category]?.includes(favorite.report)) {
-      setSelectedReportForCategory(category, favorite.report);
+    if (reportOptionsByCategory[category]?.includes(report)) {
+      setSelectedReportForCategory(category, report);
     }
-    setOpenFavoriteActions(null);
     setRunError("");
+    if (!config) return;
+
+    if (config.datePreset === "custom" && config.customFrom && config.customTo) {
+      setDatePreset("custom");
+      setCustomFrom(config.customFrom);
+      setCustomTo(config.customTo);
+    } else {
+      handleDatePreset(config.datePreset);
+    }
+    if (config.outputMode) setReportOutputMode(config.outputMode);
+    setSelectedNotificationTypes(config.notificationTypes ?? []);
+    // Database/site/asset names only apply where this user can still see them.
+    if (config.database && databaseOptions.includes(config.database)) {
+      const availableSites = getSiteOptions(config.database);
+      const sites = config.sites.filter((site) => availableSites.includes(site));
+      const scopeSites = sites.length ? sites : availableSites;
+      const availableItems = new Set(scopeSites.flatMap((site) => getScopeItems(config.database, site, config.basis)));
+      setSelectedDatabase(config.database);
+      setSelectedSites(sites);
+      setRunBasis(config.basis);
+      setSelectedScopeItems(config.scopeItems.filter((item) => availableItems.has(item)));
+    } else {
+      setRunBasis(config.basis);
+    }
+  };
+
+  const handleOpenFavoriteReport = (favorite: FavoriteReport) => {
+    applySavedReportSetup(favorite.category, favorite.report, favorite.config);
+    setOpenFavoriteActions(null);
     setRunAction("view");
-    setShowRunModal(true);
   };
 
   const handleRemoveFavorite = (favoriteId: string) => {
     setFavoriteReports((current) => current.filter((item) => item.id !== favoriteId));
     setOpenFavoriteActions((current) => (current === favoriteId ? null : current));
+  };
+
+  const handleOpenSubscription = (subscription: SubscriptionItem) => {
+    applySavedReportSetup(subscription.category, subscription.report, subscription.config);
+    setOpenSubscriptionActions(null);
+  };
+
+  const handleRemoveSubscription = (subscriptionId: string) => {
+    setSubscriptions((current) => current.filter((item) => item.id !== subscriptionId));
+    setOpenSubscriptionActions((current) => (current === subscriptionId ? null : current));
   };
 
   const handleRunBasisChange = (basis: RunBasis) => {
@@ -4431,13 +4500,14 @@ export default function Reports() {
 
   const appendFavorite = (description: string) => {
     const now = new Date();
-    const target = selectedScopeItem || "All";
+    const config = captureReportConfig();
     const item: FavoriteReport = {
       id: `fav-${now.getTime()}`,
       category: selectedCategory,
-      description: description.trim() || `${selectedCategory} - ${target}`,
-      report: selectedReportName || selectedCategory,
-      lastProcessed: formatUtcDateTime(now)
+      description: description.trim() || `${config.report} - ${describeSavedReportConfig(config, formatReportDateTime)}`,
+      report: config.report,
+      lastProcessed: "Not run yet",
+      config
     };
     setFavoriteReports((current) => [item, ...current]);
   };
@@ -4455,13 +4525,15 @@ export default function Reports() {
       subscriptionWeeklyDay,
       subscriptionMonthlyDay
     );
+    const config = captureReportConfig();
     const item: SubscriptionItem = {
       id: `sub-${now.getTime()}`,
-      report: selectedReportName || selectedCategory,
+      report: config.report,
       category: selectedCategory,
-      description: subscriptionDescription.trim() || `${selectedCategory} subscription`,
+      description: subscriptionDescription.trim() || `${config.report} subscription`,
       basis: runBasis,
-      target: selectedScopeItem || "All",
+      target: describeSavedReportConfig(config, formatReportDateTime),
+      config,
       schedule: scheduleLabel,
       format: subscriptionReportFormat.toUpperCase(),
       dateRange: dateRangeLabel,
@@ -7290,21 +7362,25 @@ export default function Reports() {
   };
 
   const handleRunFavoriteReport = (favorite: FavoriteReport) => {
-    const category = favorite.category || findCategoryForReport(favorite.report);
-    handleCategorySelect(category);
-    const reportName = category === "Fuel Reports"
-      ? normalizeFuelReportName(favorite.report)
-      : favorite.report;
-    if (reportOptionsByCategory[category]?.includes(reportName)) {
-      setSelectedReportForCategory(category, reportName);
-    }
+    applySavedReportSetup(favorite.category, favorite.report, favorite.config);
     setOpenFavoriteActions(null);
-    setRunError("");
     setRunAction("view");
-    window.setTimeout(() => {
-      void handleRunReport();
-    }, 50);
+    // Run after the restored setup renders; a timer here would run the previous report's closure.
+    setPendingSavedRun({ favoriteId: favorite.id });
   };
+
+  useEffect(() => {
+    if (!pendingSavedRun || isRunningReport) return;
+    const { favoriteId } = pendingSavedRun;
+    setPendingSavedRun(null);
+    if (favoriteId) {
+      const processedAt = formatUtcDateTime(new Date());
+      setFavoriteReports((current) => current.map((item) => (
+        item.id === favoriteId ? { ...item, lastProcessed: processedAt } : item
+      )));
+    }
+    void handleRunReport();
+  }, [pendingSavedRun]);
 
   const previewTableModel = useMemo(
     () => buildTabularModel(previewRows),
@@ -7351,7 +7427,14 @@ export default function Reports() {
   );
 
   const handleCreateFavorite = () => {
-    appendFavorite("");
+    setFavoriteDescription(selectedReportName || `${selectedCategory} report`);
+    setShowFavoriteModal(true);
+  };
+
+  const handleSaveFavorite = () => {
+    appendFavorite(favoriteDescription);
+    setShowFavoriteModal(false);
+    setFavoriteDescription("");
     setActiveTab("favorites");
   };
 
@@ -8150,7 +8233,7 @@ export default function Reports() {
               </div>
             ) : isFavorites ? (
               <div className="reports-favorites">
-                <div className="reports-label">Reports available in this category</div>
+                <div className="reports-label">Saved favourite reports</div>
                 <div className="reports-fav-table">
                   <div className="reports-fav-row reports-fav-head">
                     <div>Report description</div>
@@ -8160,8 +8243,20 @@ export default function Reports() {
                   </div>
                   {favoriteReports.map((fav) => (
                     <div key={fav.id} className="reports-fav-row">
-                      <div className="reports-fav-link">{fav.description}</div>
-                      <div>{fav.report}</div>
+                      <button
+                        type="button"
+                        className="reports-fav-link reports-saved-open"
+                        title="Open in report builder"
+                        onClick={() => handleOpenFavoriteReport(fav)}
+                      >
+                        {fav.description}
+                      </button>
+                      <div>
+                        {fav.category} - {fav.report}
+                        {fav.config && (
+                          <div className="reports-saved-meta">{describeSavedReportConfig(fav.config, formatReportDateTime)}</div>
+                        )}
+                      </div>
                       <div>{fav.lastProcessed}</div>
                       <div className="reports-fav-actions">
                         <button
@@ -8176,8 +8271,9 @@ export default function Reports() {
                         </button>
                         {openFavoriteActions === fav.id && (
                           <div className="reports-fav-menu" role="menu">
-                            <button type="button" role="menuitem" onClick={() => handleRemoveFavorite(fav.id)}>Remove</button>
                             <button type="button" role="menuitem" onClick={() => handleRunFavoriteReport(fav)}>Run</button>
+                            <button type="button" role="menuitem" onClick={() => handleOpenFavoriteReport(fav)}>Open</button>
+                            <button type="button" role="menuitem" onClick={() => handleRemoveFavorite(fav.id)}>Remove</button>
                           </div>
                         )}
                       </div>
@@ -8197,18 +8293,42 @@ export default function Reports() {
               <div className="reports-favorites">
                 <div className="reports-label">Active subscriptions</div>
                 <div className="reports-fav-table">
-                  <div className="reports-fav-row reports-fav-head">
+                  <div className="reports-fav-row reports-sub-row reports-fav-head">
                     <div>Report</div>
                     <div>Basis / target</div>
                     <div>Delivery</div>
                     <div>Status</div>
+                    <div className="reports-fav-actions" aria-hidden="true">⋯</div>
                   </div>
                   {subscriptions.map((sub) => (
                     <div key={sub.id} className="reports-fav-row reports-sub-row">
-                      <div className="reports-fav-link">{sub.category} - {sub.report}<br />{sub.description}</div>
+                      <button
+                        type="button"
+                        className="reports-fav-link reports-saved-open"
+                        title="Open in report builder"
+                        onClick={() => handleOpenSubscription(sub)}
+                      >
+                        {sub.category} - {sub.report}<br />{sub.description}
+                      </button>
                       <div>{sub.basis} / {sub.target}</div>
                       <div>{sub.schedule} - {sub.format} - {sub.recipients.length} recipients<br />{sub.recipients.join(", ") || "No recipients"}</div>
                       <div>{sub.status} - Next: {sub.nextRunAt}</div>
+                      <div className="reports-fav-actions">
+                        <button
+                          type="button"
+                          className="reports-fav-btn"
+                          aria-label="Actions"
+                          onClick={() => setOpenSubscriptionActions((prev) => (prev === sub.id ? null : sub.id))}
+                        >
+                          ⋯
+                        </button>
+                        {openSubscriptionActions === sub.id && (
+                          <div className="reports-fav-menu" role="menu">
+                            <button type="button" role="menuitem" onClick={() => handleOpenSubscription(sub)}>Open</button>
+                            <button type="button" role="menuitem" onClick={() => handleRemoveSubscription(sub.id)}>Remove</button>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   ))}
                   {!subscriptions.length && (
@@ -8217,6 +8337,7 @@ export default function Reports() {
                       <div>—</div>
                       <div>—</div>
                       <div>—</div>
+                      <div className="reports-fav-actions" aria-hidden="true">⋯</div>
                     </div>
                   )}
                 </div>
@@ -8654,12 +8775,50 @@ export default function Reports() {
         </div>
       )}
 
+      {showFavoriteModal && (
+        <div className="reports-modal-backdrop" onClick={() => setShowFavoriteModal(false)}>
+          <div className="reports-modal reports-modal--narrow" onClick={(event) => event.stopPropagation()}>
+            <div className="reports-modal-head">
+              <h3>Create favourite</h3>
+              <button type="button" onClick={() => setShowFavoriteModal(false)}>x</button>
+            </div>
+            <div className="reports-modal-block">
+              <div className="reports-saved-summary">
+                <strong>{selectedCategory} - {selectedReportName || selectedCategory}</strong>
+                <span>{describeSavedReportConfig(captureReportConfig(), formatReportDateTime)}</span>
+              </div>
+              <label className="reports-saved-field">
+                <span>Favourite name</span>
+                <input
+                  type="text"
+                  value={favoriteDescription}
+                  autoFocus
+                  onChange={(event) => setFavoriteDescription(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") handleSaveFavorite();
+                  }}
+                  placeholder="Favourite name"
+                />
+              </label>
+            </div>
+            <div className="reports-modal-actions">
+              <button type="button" onClick={() => setShowFavoriteModal(false)}>Cancel</button>
+              <button type="button" className="reports-run-btn" onClick={handleSaveFavorite}>Save Favourite</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {showRunModal && (
         <div className="reports-modal-backdrop" onClick={() => setShowRunModal(false)}>
           <div className="reports-modal" onClick={(event) => event.stopPropagation()}>
             <div className="reports-modal-head">
               <h3>Create subscription</h3>
               <button type="button" onClick={() => setShowRunModal(false)}>x</button>
+            </div>
+            <div className="reports-saved-summary">
+              <strong>{selectedCategory} - {selectedReportName || selectedCategory}</strong>
+              <span>{describeSavedReportConfig(captureReportConfig(), formatReportDateTime)}</span>
             </div>
 
             <div className="reports-modal-block">
