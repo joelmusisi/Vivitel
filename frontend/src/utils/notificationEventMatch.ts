@@ -62,7 +62,23 @@ export const TRACCAR_ALARM_LIBRARY_LABELS: Record<string, string[]> = {
   tampering: ["Tamper", "Tampering"]
 };
 
-const compactLabel = (value: string) => normalizeNotificationLabel(value).replace(/\s/g, "");
+const KNOTS_TO_KMH = 1.852;
+
+/**
+ * The value shown for an occurrence, as a whole number. Traccar stores `speed` in knots, so a
+ * value taken from it is converted to km/h first; other values are only rounded.
+ */
+export const formatTraccarEventValue = (attrs: Record<string, unknown>, empty = "0"): string => {
+  const fromSpeed = attrs.value == null && attrs.eventValue == null && attrs.speed != null;
+  const raw = attrs.value ?? attrs.eventValue ?? attrs.speed ?? attrs.roadSpeed ?? attrs.additionalEventInfo;
+  const text = raw === null || raw === undefined ? "" : String(raw).trim();
+  if (!text) return empty;
+  const numeric = Number(text);
+  if (!Number.isFinite(numeric)) return text;
+  return String(Math.round(fromSpeed ? numeric * KNOTS_TO_KMH : numeric));
+};
+
+const compactLabel =(value: string) => normalizeNotificationLabel(value).replace(/\s/g, "");
 
 /**
  * Traccar's own event names and their library synonyms ("deviceOverspeed", "Over speeding", …).

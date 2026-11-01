@@ -46,6 +46,7 @@ import {
 import { buildTachoPoints, tachoAxisMax, thinTachoPathPoints, toRpmRevPerSec } from "../utils/tachoSeries";
 import { registerBoundNotificationAliases } from "../utils/streamLive";
 import {
+  formatTraccarEventValue,
   normalizeNotificationLabel,
   resolveNotificationIdByLabel,
   resolveTraccarNotificationEvent
@@ -318,14 +319,7 @@ const mapTraccarEventsToRawNotifications = (
       : {};
     // US Traccar: event.type is the source of truth (ignitionOn, deviceOverspeed, …).
     const traccarType = String(event.type ?? "").trim() || "event";
-    const eventValue = String(
-      eventAttrs.value
-        ?? eventAttrs.eventValue
-        ?? eventAttrs.speed
-        ?? eventAttrs.roadSpeed
-        ?? eventAttrs.additionalEventInfo
-        ?? "0"
-    );
+    const eventValue = formatTraccarEventValue(eventAttrs as Record<string, unknown>);
     rawNotifications.push({
       at,
       type: traccarType === "alarm"

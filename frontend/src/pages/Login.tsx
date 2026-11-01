@@ -4,6 +4,7 @@ import ViviLogo from "../components/ViviLogo";
 import { canForPath, getApiKey, login, registerDemoAccount, requestPasswordReset } from "../utils/api";
 import { phonePostLoginPath, POST_LOGIN_PATH_KEY, requiresMandatoryLogin, shouldUsePhoneMode } from "../utils/phoneMode";
 import { isRegionId, readActiveRegion, rememberActiveRegion, REGION_IDS, REGION_SERVERS, type RegionId } from "../utils/regionServers";
+import { APP_VERSION } from "../appVersion";
 
 function InputIcon({ children }: { children: React.ReactNode }) {
   return <span className="auth-input-icon" aria-hidden="true">{children}</span>;
@@ -451,7 +452,7 @@ export default function Login() {
             </div>
 
             <div className="auth-legal">
-              vivi Telematics Platform v4.2.0 · System Status
+              vivi Telematics Platform v{APP_VERSION} · System Status
             </div>
           </form>
           </>

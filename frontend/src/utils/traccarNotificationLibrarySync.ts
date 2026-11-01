@@ -805,6 +805,62 @@ export async function deleteNotificationLibraryItemFromTraccar(
   };
 }
 
+export type UnavailableLibraryCleanupPlan = {
+  notifications: TraccarNotification[];
+  computedAttributes: TraccarComputedAttribute[];
+  /** Library items on VIVI with no tenant tag: they may belong to another tenant, so they stay. */
+  untaggedSkipped: number;
+};
+
+/** A notification-library item (not a config-group binding item, which carries a scoped id). */
+function isLibraryTraccarItem(item: { attributes?: Record<string, unknown>; description?: string }): boolean {
+  const id = readViviLibraryId(item);
+  if (parseViviScopedLibraryId(id)) return false;
+  const source = String((item.attributes as any)?.viviSource ?? "").trim();
+  return id.startsWith("notification:") || source === "notification-library";
+}
+
+/**
+ * VIVI (Traccar) notifications and computed attributes to remove because their library entry is
+ * Unavailable. Traccar is shared by every tenant and its library items are per tenant, not per
+ * site, so an item goes only when it is tagged with this tenant and the entry is Available in
+ * none of the tenant's site libraries.
+ */
+export function planUnavailableLibraryCleanup(input: {
+  tenantId: string;
+  siteLibraries: NotificationRow[][];
+  notifications: TraccarNotification[];
+  computedAttributes: TraccarComputedAttribute[];
+}): UnavailableLibraryCleanupPlan {
+  const tenantId = String(input.tenantId ?? "").trim();
+  const rows = input.siteLibraries.flat();
+  const available = rows.filter((row) => isAvailable(row));
+  const availableIds = new Set(available.map((row) => toNotificationLibraryBindingId(row)));
+  const unavailable = rows.filter(
+    (row) => !isAvailable(row) && !availableIds.has(toNotificationLibraryBindingId(row))
+  );
+  let untaggedSkipped = 0;
+
+  const pick = <T extends { attributes?: Record<string, unknown>; description?: string }>(items: T[]): T[] =>
+    items.filter((item) => {
+      if (!tenantId || !isLibraryTraccarItem(item)) return false;
+      if (!unavailable.some((row) => traccarItemMatchesLibraryRow(item, row, tenantId))) return false;
+      if (available.some((row) => traccarItemMatchesLibraryRow(item, row, tenantId))) return false;
+      const itemTenant = readTraccarItemTenantId(item);
+      if (itemTenant !== tenantId) {
+        if (!itemTenant) untaggedSkipped += 1;
+        return false;
+      }
+      return true;
+    });
+
+  return {
+    notifications: pick(input.notifications),
+    computedAttributes: pick(input.computedAttributes),
+    untaggedSkipped
+  };
+}
+
 /** Prefetch both catalogs once for a multi-item sync batch. */
 export async function prefetchTraccarLibraryCatalogs(): Promise<{
   notifications: TraccarNotification[];

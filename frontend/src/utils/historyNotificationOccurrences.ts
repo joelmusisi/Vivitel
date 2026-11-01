@@ -1,7 +1,7 @@
 import type { NotificationRow } from "../data/notificationLibrary";
 import { getForwardedTraccarRoute, getTraccarEvents, type TraccarEvent, type TraccarRoutePoint } from "./api";
 import { cms808HierarchyActive, loadCms808Alarms, mapCms808AlarmTypeToVt, parseCms808TimeMs, resolveCms808DeviceId } from "./cms808";
-import { resolveTraccarNotificationEvent } from "./notificationEventMatch";
+import { formatTraccarEventValue, resolveTraccarNotificationEvent } from "./notificationEventMatch";
 import { isCms808Server, isGpsIotServer } from "./regionServers";
 import { mapPool } from "./traccarNotificationLibrarySync";
 
@@ -27,11 +27,7 @@ const finite = (value: unknown): number | undefined => {
   return Number.isFinite(parsed) && parsed !== 0 ? parsed : undefined;
 };
 
-const eventValueText = (attrs: Record<string, unknown>): string => {
-  const raw = attrs.value ?? attrs.eventValue ?? attrs.speed ?? attrs.roadSpeed ?? attrs.additionalEventInfo;
-  if (raw === null || raw === undefined || String(raw).trim() === "") return "—";
-  return String(raw).trim();
-};
+const eventValueText = (attrs: Record<string, unknown>): string => formatTraccarEventValue(attrs, "—");
 
 /** Name a raw event by the bound library row it matches; unmatched events are not selectable, so drop them. */
 export const resolveOccurrenceName = (

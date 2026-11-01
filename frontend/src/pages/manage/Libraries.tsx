@@ -36,6 +36,8 @@ import { isOrgOrSiteMobileLabel } from "../../utils/libraryCatalog";
 import {
   beginTraccarListCacheBatch,
   buildApiUrl,
+  deleteTraccarComputedAttribute,
+  deleteTraccarNotification,
   endTraccarListCacheBatch,
   getApiKey,
   getBindings,
@@ -57,10 +59,12 @@ import {
 } from "../../utils/traccarBindingSync";
 import { isDatabaseTenant, readActiveTenantId, subscribeScopeChange } from "../../utils/tenantContext";
 import { isGpsIotServer } from "../../utils/regionServers";
+import { readHierarchyDriverScope } from "../../utils/driverStore";
 import {
   deleteNotificationLibraryItemFromTraccar,
   libraryRowNeedsComputedAttribute,
   mapPool,
+  planUnavailableLibraryCleanup,
   prefetchTraccarLibraryCatalogs,
   syncNotificationLibraryItemToTraccar,
   toNotificationLibraryBindingId
@@ -165,6 +169,7 @@ export default function Libraries({
   const [editingNotificationOriginal, setEditingNotificationOriginal] = useState<string | null>(null);
   const [notificationItems, setNotificationItems] = useState<NotificationRow[]>(notificationRows);
   const [filterText, setFilterText] = useState("");
+  const [removingUnavailable, setRemovingUnavailable] = useState(false);
 
   type LocationLibraryRow = {
     id?: string;
@@ -636,6 +641,82 @@ export default function Libraries({
       endTraccarListCacheBatch();
     }
     return true;
+  };
+
+  /**
+   * Removes the VIVI (Traccar) notifications and computed attributes of library entries that are
+   * Unavailable, keeping every Available one. Traccar is shared by all tenants and these items are
+   * per tenant, so every site library of this database is read first: an entry Available in any
+   * site stays. Shows what will go and asks before deleting.
+   */
+  const removeUnavailableFromVivi = async () => {
+    const tenantId = readActiveTenantId();
+    if (!tenantId || !isDatabaseTenant(tenantId)) {
+      showToast("Select a database before cleaning up VIVI.", "error");
+      return;
+    }
+    setRemovingUnavailable(true);
+    beginTraccarListCacheBatch();
+    try {
+      const activeSite = readActiveSiteName();
+      const otherSites = readHierarchyDriverScope().sites.filter(
+        (site) => site.trim().toLowerCase() !== activeSite.trim().toLowerCase()
+      );
+      const otherLibraries = await Promise.all(
+        otherSites.map(async (site) => {
+          const stored = await loadScopedFromApi<{ items?: NotificationRow[] }>("libraries:notification", site).catch(
+            () => null
+          );
+          // A site that never saved its library runs on the defaults.
+          return Array.isArray(stored?.items) ? stored.items : notificationRows;
+        })
+      );
+      const catalogs = await prefetchTraccarLibraryCatalogs();
+      const plan = planUnavailableLibraryCleanup({
+        tenantId,
+        siteLibraries: [notificationItems, ...otherLibraries],
+        notifications: catalogs.notifications,
+        computedAttributes: catalogs.computedAttributes
+      });
+      const total = plan.notifications.length + plan.computedAttributes.length;
+      const skippedNote = plan.untaggedSkipped
+        ? ` ${plan.untaggedSkipped} older item(s) without a database tag were left alone (they may belong to another database).`
+        : "";
+      if (total === 0) {
+        showToast(`Nothing to remove: VIVI has no Unavailable notifications for this database.${skippedNote}`, "info");
+        return;
+      }
+      const names = Array.from(
+        new Set([...plan.notifications, ...plan.computedAttributes].map((item) => String(item.description ?? "").trim()))
+      ).filter(Boolean);
+      const preview = names.slice(0, 15).join("\n• ");
+      const ok = window.confirm(
+        `Remove ${plan.notifications.length} notification(s) and ${plan.computedAttributes.length} attribute(s) from VIVI?\n\n` +
+          `• ${preview}${names.length > 15 ? `\n…and ${names.length - 15} more` : ""}\n\n` +
+          `Available notifications stay. The library itself is not changed.${skippedNote}`
+      );
+      if (!ok) return;
+      const results = await mapPool(
+        [
+          ...plan.notifications.map((item) => () => deleteTraccarNotification(Number(item.id))),
+          ...plan.computedAttributes.map((item) => () => deleteTraccarComputedAttribute(Number(item.id)))
+        ],
+        3,
+        (run) => run().then((result) => result.ok || result.status === 404).catch(() => false)
+      );
+      const failed = results.filter((done) => !done).length;
+      showToast(
+        failed
+          ? `Removed ${total - failed} of ${total} item(s) from VIVI; ${failed} could not be removed.`
+          : `Removed ${total} Unavailable item(s) from VIVI.`,
+        failed ? "error" : "success"
+      );
+    } catch (error: any) {
+      showToast(`Could not clean up VIVI: ${String(error?.message ?? error)}`, "error");
+    } finally {
+      endTraccarListCacheBatch();
+      setRemovingUnavailable(false);
+    }
   };
 
   useEffect(() => {
@@ -2506,6 +2587,18 @@ export default function Libraries({
                     Add firmware
                   </button>
                 ) : (
+                  <>
+                  {isNotificationLibrary && !isGpsIotServer() ? (
+                    <button
+                      type="button"
+                      className="libraries-icon-btn libraries-remove-unavailable-btn"
+                      title="Remove Unavailable notifications from VIVI (Traccar notifications and attributes)"
+                      disabled={removingUnavailable}
+                      onClick={() => void removeUnavailableFromVivi()}
+                    >
+                      {removingUnavailable ? "Removing…" : "Remove unavailable from VIVI"}
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     className="libraries-add-btn"
@@ -2514,6 +2607,7 @@ export default function Libraries({
                   >
                     +
                   </button>
+                  </>
                 )}
               </div>
             </div>
