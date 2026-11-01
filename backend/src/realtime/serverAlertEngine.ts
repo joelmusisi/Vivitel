@@ -170,6 +170,16 @@ export class ServerAlertEngine {
     return value;
   }
 
+  /** True when the device's asset sits on a site with at least one custom rule to evaluate. */
+  async hasRulesFor(device: { uniqueId?: string } | undefined): Promise<boolean> {
+    const imei = String(device?.uniqueId ?? "").replace(/\D+/g, "");
+    if (!imei) return false;
+    for (const ref of (await this.loadAssets()).get(imei) ?? []) {
+      if ((await this.loadSiteRules(ref.tenantId, ref.site)).rows.length) return true;
+    }
+    return false;
+  }
+
   async onPosition(position: any, device: { uniqueId?: string; name?: string } | undefined): Promise<number> {
     const imei = String(device?.uniqueId ?? position?.uniqueId ?? "").replace(/\D+/g, "");
     const deviceId = Number(position?.deviceId);
@@ -285,6 +295,28 @@ export class ServerAlertEngine {
   }
 }
 
+/** Longer than the 2-minute cron, so a late or skipped run still sees every fix. */
+const REPLAY_WINDOW_MS = 4 * 60_000;
+
+const fixTimeMs = (position: any) =>
+  Date.parse(String(position?.fixTime ?? position?.deviceTime ?? position?.serverTime ?? ""));
+
+/** Every position of one device in the window, oldest first (empty when Traccar fails). */
+async function deviceHistory(
+  traccarFetch: (path: string) => Promise<{ ok: boolean; body: unknown }>,
+  deviceId: number,
+  from: Date,
+  to: Date
+): Promise<any[]> {
+  if (!Number.isFinite(deviceId) || deviceId <= 0) return [];
+  const query = new URLSearchParams({ deviceId: String(deviceId), from: from.toISOString(), to: to.toISOString() });
+  const resp = await traccarFetch(`/api/positions?${query.toString()}`).catch(() => null);
+  if (!resp?.ok || !Array.isArray(resp.body)) return [];
+  return (resp.body as any[])
+    .filter((position) => Number.isFinite(fixTimeMs(position)))
+    .sort((a, b) => fixTimeMs(a) - fixTimeMs(b));
+}
+
 /**
  * Cron entry: one Traccar read of devices + latest positions (the self-hosted Traccar
  * server, not Cloudflare storage), evaluate custom alert rules, send what fired.
@@ -312,8 +344,18 @@ export async function runServerAlertRules(
   const before = JSON.stringify(engine.exportEpisodes());
 
   let fired = 0;
+  const to = new Date();
+  const from = new Date(to.getTime() - REPLAY_WINDOW_MS);
   for (const position of positions) {
-    fired += await engine.onPosition(position, devices.get(Number(position?.deviceId)));
+    const device = devices.get(Number(position?.deviceId));
+    // A burst between two cron runs (e.g. 30 s of speeding) is gone from the latest position,
+    // so devices with custom rules replay every fix of the window. Fixes already seen are
+    // ignored by the episode state, so overlapping windows never fire twice.
+    const history = (await engine.hasRulesFor(device))
+      ? await deviceHistory(traccarFetch, Number(position?.deviceId), from, to)
+      : [];
+    const sequence = history.length ? [...history, position] : [position];
+    for (const fix of sequence) fired += await engine.onPosition(fix, device);
   }
 
   const after = engine.exportEpisodes();

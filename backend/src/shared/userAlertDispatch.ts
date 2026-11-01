@@ -1,4 +1,5 @@
 import { isLocationAlertType, resolveUserAlertDeliveryFromPayload, type UserAlertDelivery } from "./notificationAlertDelivery";
+import { locationRulesForEvent, readLocationAlertScope, type LocationAlertScope } from "./locationAlertRules";
 import {
   collectMonitoredTypesForUser,
   eventTypeMatchesStreamMonitor,
@@ -677,7 +678,7 @@ export async function loadSiteNotificationLibrary(
   }
 }
 
-export type ViviNotificationRule = {
+export type ViviNotificationRule = LocationAlertScope & {
   traccarType: string;
   description: string;
   delivery: UserAlertDelivery;
@@ -704,10 +705,12 @@ export async function loadViviNotificationRules(env: UserAlertDispatchEnv): Prom
   for (const row of resp.body as Record<string, unknown>[]) {
     const attrs = (row.attributes && typeof row.attributes === "object" ? row.attributes : {}) as Record<string, unknown>;
     if (String(attrs.viviSource ?? "") !== "notification-library") continue;
+    // Location Alerts keep their own channels, devices and locations on the Traccar notification.
+    const locationScope = readLocationAlertScope(attrs);
 
     const delivery = resolveUserAlertDeliveryFromPayload(
       { viviConfig: attrs.viviConfig },
-      { locationAlert: isLocationAlertType(row.type) }
+      { locationAlert: isLocationAlertType(row.type) || Boolean(locationScope.locationAlert) }
     );
     if (!delivery || (!delivery.email && !delivery.inApp && !delivery.sms)) continue;
 
@@ -715,7 +718,8 @@ export async function loadViviNotificationRules(env: UserAlertDispatchEnv): Prom
       traccarType: String(row.type ?? "").trim(),
       description: String(row.description ?? "").trim(),
       delivery,
-      selectedLocations: readSelectedLocations(attrs.viviConfig)
+      selectedLocations: readSelectedLocations(attrs.viviConfig),
+      ...locationScope
     });
   }
   return rules;
@@ -858,6 +862,17 @@ export async function dispatchViviUserAlertsForTraccarEvent(
       });
     }
   }
+  if (matching.some((rule) => rule.locationAlert)) {
+    const eventGeofenceId = Number(attributes.geofenceId ?? attributes.geofence ?? 0);
+    matching = locationRulesForEvent(matching, {
+      tenantId,
+      deviceId,
+      type: eventType,
+      geofenceId: eventGeofenceId,
+      geofenceName: eventGeofenceId > 0 ? await resolveGeofenceName(env, eventGeofenceId) : "",
+      attributes
+    });
+  }
   if (!matching.length) return { dispatched: false, reason: "no matching library rules with user alerts" };
 
   const delivery: UserAlertDelivery = {
@@ -889,7 +904,8 @@ export async function dispatchViviUserAlertsForTraccarEvent(
   if (!scoped.length) return { dispatched: false, reason: "notification is not monitored for this asset site" };
   const isGeofenceEvent = eventType === "geofenceEnter" || eventType === "geofenceExit";
   // Geofence events never name the alert, so several location alerts of one type may match.
-  if (!namedEvent && !isGeofenceEvent && scoped.length !== 1) {
+  // Location alerts are already narrowed to this device and location, so each one left applies.
+  if (!namedEvent && !isGeofenceEvent && scoped.length !== 1 && !scoped.every((rule) => rule.locationAlert)) {
     return { dispatched: false, reason: "event does not name one site notification" };
   }
   delivery.email = scoped.some((rule) => rule.delivery.email);
@@ -917,7 +933,11 @@ export async function dispatchViviUserAlertsForTraccarEvent(
   const ready = scoped.filter(
     (rule) =>
       !serverOwned.has(String(rule.description ?? "").trim().toLowerCase())
-      && (isLocationAlertType(rule.traccarType) || libraryNotificationIsAvailable(library, rule.description))
+      && (
+        rule.locationAlert
+        || isLocationAlertType(rule.traccarType)
+        || libraryNotificationIsAvailable(library, rule.description)
+      )
   );
   if (!ready.length) return { dispatched: false, reason: "notification is not set" };
 
@@ -945,7 +965,7 @@ export async function dispatchViviUserAlertsForTraccarEvent(
   }
   if (!emailTo.size && !pushUsers.size) return { dispatched: false, reason: "no recipients configured" };
 
-  const label = eventLabel(eventType, ready[0]?.description);
+  const label = eventLabel(eventType, ready.map((rule) => rule.description).filter(Boolean).join(" / "));
   const severity = severityForType(eventType);
   const timeZoneSettings = await loadSiteTimeZoneSettings(env.ViviTEL, tenantId);
   const notificationDateTime = formatNotificationDateTime(eventTime, site, timeZoneSettings) || eventTime;

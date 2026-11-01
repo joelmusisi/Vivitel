@@ -39,6 +39,7 @@ import {
 } from "./serverAlertRules";
 import { libraryNotificationIsAvailable, bindingCoversSiteEvent } from "./siteNotificationScope";
 import { resolveUserAlertDeliveryFromParameters } from "./notificationAlertDelivery";
+import { locationRulesForEvent } from "./locationAlertRules";
 import {
   alertDedupeKey,
   appendInAppAlert,
@@ -137,6 +138,15 @@ async function traccarFetch(env: UserAlertDispatchEnv, pathnameWithQuery: string
     body = null;
   }
   return { ok: response.ok, status: response.status, body };
+}
+
+async function geofenceNameById(env: UserAlertDispatchEnv, geofenceId: number): Promise<string> {
+  // Traccar ignores an id filter on /api/geofences, so the list is searched by id.
+  const resp = await traccarFetch(env, "/api/geofences?all=true").catch(() => null);
+  const row = Array.isArray(resp?.body)
+    ? (resp!.body as Record<string, unknown>[]).find((item) => Number(item?.id) === geofenceId)
+    : undefined;
+  return String(row?.name ?? "").trim();
 }
 
 async function findAssetsByImei(env: UserAlertDispatchEnv, tenantId: string, imei: string) {
@@ -311,9 +321,26 @@ export async function dispatchDeviceAlertEmailsForTraccarEvent(
   const attrs = (input.traccarEvent.attributes ?? {}) as Record<string, unknown>;
   const eventType = String(input.traccarEvent.type ?? "").trim();
   const serverRule = input.serverRule === true;
-  const rules = serverRule
+  let rules = serverRule
     ? []
     : input.rules ?? (await loadViviNotificationRules(env).catch(() => [] as ViviNotificationRule[]));
+  if (rules.some((rule) => rule.locationAlert)) {
+    // Location alerts: only the ones linked to this device whose location (and speed) the event is in.
+    const geofenceId = Number((input.traccarEvent as any).geofenceId ?? attrs.geofenceId ?? attrs.geofence ?? 0);
+    rules = locationRulesForEvent(rules, {
+      tenantId,
+      deviceId,
+      type: eventType,
+      geofenceId,
+      geofenceName: geofenceId > 0 ? await geofenceNameById(env, geofenceId) : "",
+      attributes: attrs
+    });
+  }
+  const locationAlertByName = new Map(
+    rules
+      .filter((rule) => rule.locationAlert)
+      .map((rule) => [String(rule.description ?? "").trim().toLowerCase(), rule] as const)
+  );
   const candidateNames = serverRule
     ? [String(input.notificationName ?? "").trim()].filter(Boolean)
     : deviceAlertNotificationNames({ eventType, attributes: attrs, rules, explicitName: input.notificationName });
@@ -364,7 +391,8 @@ export async function dispatchDeviceAlertEmailsForTraccarEvent(
   const matchedNames = new Set(matches.map((match) => match.notificationName.toLowerCase()));
   const eventNamesItself = Boolean(String(attrs.alarm ?? attrs.description ?? "").trim());
   const isGeofence = eventType === "geofenceEnter" || eventType === "geofenceExit";
-  if (matchedNames.size > 1 && !eventNamesItself && !isGeofence) {
+  const allLocationAlerts = [...matchedNames].every((name) => locationAlertByName.has(name));
+  if (matchedNames.size > 1 && !eventNamesItself && !isGeofence && !allLocationAlerts) {
     console.warn("Device alert skipped: event matches several alerts", { tenantId, eventType, names: [...matchedNames] });
     return { dispatched: false, emailed: 0, reason: "event does not name one site notification" };
   }
@@ -388,16 +416,20 @@ export async function dispatchDeviceAlertEmailsForTraccarEvent(
   for (const { binding, asset, notificationName } of matches) {
     const assetSite = String(asset.site ?? "").trim();
     const siteLibrary = libraryBySite.get(assetSite) ?? [];
-    if (!libraryNotificationIsAvailable(siteLibrary, notificationName)) continue;
+    // Location Alerts are not library rows: their channels come from the alert itself.
+    const locationAlert = locationAlertByName.get(notificationName.toLowerCase());
+    if (!locationAlert && !libraryNotificationIsAvailable(siteLibrary, notificationName)) continue;
     // The library row decides the channels: "Send active message" must be on, and only
     // the ticked channels are used (location alerts use Record → Alert). Same rule as user alerts.
     const libraryRow = siteLibrary.find(
       (row) => String(row.description ?? "").trim().toLowerCase() === notificationName.toLowerCase()
     );
-    const resolvedDelivery = resolveUserAlertDeliveryFromParameters(
-      (libraryRow?.parameters ?? null) as Record<string, unknown> | null,
-      { locationAlert: isGeofence }
-    );
+    const resolvedDelivery = locationAlert
+      ? locationAlert.delivery
+      : resolveUserAlertDeliveryFromParameters(
+          (libraryRow?.parameters ?? null) as Record<string, unknown> | null,
+          { locationAlert: isGeofence }
+        );
     const hasDeviceActions = Boolean(libraryRow && libraryRowDeviceActions(libraryRow as any).length);
     // Nothing to do: no channel ticked and no buzzer / relay action on the alert.
     if (!resolvedDelivery && !hasDeviceActions) continue;

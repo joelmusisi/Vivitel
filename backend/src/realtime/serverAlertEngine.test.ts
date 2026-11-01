@@ -46,9 +46,11 @@ const engineFor = (library: unknown[], bindings: Array<Record<string, unknown>>)
 
 const watching = [{ site: SITE, monitoredEvents: ["Mulu Over Speeding"], emailRecipients: [{ id: "u1", name: "Ops", email: "ops@example.com" }] }];
 
+// Recent fixes: saved episode state older than 7 days is dropped, so a fixed date goes stale.
+const BASE_MS = Date.now() - 10 * 60_000;
 const at = (second: number, speedKph: number) => ({
   deviceId: 7,
-  fixTime: new Date(Date.UTC(2026, 9, 22, 8, 0, second)).toISOString(),
+  fixTime: new Date(BASE_MS + second * 1000).toISOString(),
   speed: speedKph / 1.852,
   attributes: {}
 });
@@ -128,6 +130,34 @@ describe("cron runner", () => {
     const writesAfterStillSpeeding = writes;
     expect((await runServerAlertRules(env, traccarAt(120, 110))).fired).toBe(0);
     expect(writes).toBe(writesAfterStillSpeeding);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("catches speeding that ended before the cron ran, from the device's fixes since the last run", async () => {
+    const { runServerAlertRules } = await import("./serverAlertEngine");
+    const stored: Record<string, string> = {
+      [buildScopedKvKey("libraries:notification", TENANT, SITE)]: JSON.stringify({ items: [overSpeed] })
+    };
+    const env = {
+      ViviTEL: {
+        get: async (key: string) => stored[key] ?? null,
+        put: async (key: string, value: string) => {
+          stored[key] = value;
+        }
+      } as unknown as KVNamespace,
+      VIVI_D1: d1With({ assets: [{ imei: IMEI, site: SITE }], bindings: watching })
+    };
+    // Latest fix is slow; the 95 km/h burst 40 s earlier is only in the history.
+    const traccar = async (path: string) =>
+      path.startsWith("/api/devices")
+        ? { ok: true, body: [{ id: 7, uniqueId: IMEI }] }
+        : path.includes("deviceId=7")
+          ? { ok: true, body: [at(20, 95), at(40, 30), at(10, 50)] }
+          : { ok: true, body: [at(60, 30)] };
+
+    expect((await runServerAlertRules(env, traccar)).fired).toBe(1);
+    // The next run sees the same window again and does not send twice.
+    expect((await runServerAlertRules(env, traccar)).fired).toBe(0);
     expect(dispatch).toHaveBeenCalledTimes(1);
   });
 });
