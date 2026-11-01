@@ -62,7 +62,27 @@ export const TRACCAR_ALARM_LIBRARY_LABELS: Record<string, string[]> = {
   tampering: ["Tamper", "Tampering"]
 };
 
-export const findNotificationIndexByDescription = (catalog: NotificationRow[], target: string) => {
+const compactLabel = (value: string) => normalizeNotificationLabel(value).replace(/\s/g, "");
+
+/**
+ * Traccar's own event names and their library synonyms ("deviceOverspeed", "Over speeding", …).
+ * These only name a bound row exactly; they never match a custom row by substring, or Traccar's
+ * server speed-limit events would show up as "Mulu Over Speeding".
+ */
+const GENERIC_EVENT_LABELS = new Set<string>(
+  [
+    ...Object.entries(TRACCAR_TYPE_LIBRARY_LABELS).flatMap(([key, labels]) => [key, ...labels]),
+    ...Object.entries(TRACCAR_ALARM_LIBRARY_LABELS).flatMap(([key, labels]) => [key, ...labels]),
+    ...TIMELINE_ROW_ORDER.flatMap((row) => row.libraryLabels)
+  ].map(compactLabel)
+);
+
+export const isGenericTraccarEventLabel = (label: string) => {
+  const compact = compactLabel(label);
+  return Boolean(compact) && (GENERIC_EVENT_LABELS.has(compact) || GENERIC_EVENT_LABELS.has(compactLabel(traccarEventToLabel(label))));
+};
+
+export const findNotificationIndexByDescription =(catalog: NotificationRow[], target: string) => {
   const normalized = normalizeNotificationLabel(target);
   if (!normalized) return -1;
   return catalog.findIndex((row) => normalizeNotificationLabel(String(row.description ?? "")) === normalized);
@@ -125,7 +145,8 @@ export const resolveNotificationIdByLabel = (catalog: NotificationRow[], label: 
   }
 
   // Location / custom rows: geofence or alert name appears in the bound description.
-  if (normalized.length >= 3) {
+  // Never for Traccar's generic event names (see GENERIC_EVENT_LABELS).
+  if (normalized.length >= 3 && !isGenericTraccarEventLabel(raw)) {
     const index = catalog.findIndex((row) => {
       const description = normalizeNotificationLabel(String(row.description ?? ""));
       if (!description || description.length < 3) return false;

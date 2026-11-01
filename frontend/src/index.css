@@ -33483,10 +33483,11 @@ table td,
   color: #334155;
 }
 
-/* Release label pinned to the bottom of every signed-in page. */
+/* Release label pinned to the bottom centre of every signed-in page. */
 .app-version {
   position: fixed;
-  right: 10px;
+  left: 50%;
+  transform: translateX(-50%);
   bottom: 6px;
   z-index: 900;
   padding: 2px 8px;

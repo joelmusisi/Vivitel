@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupTimelineRows, timelineRowDisplayLabel, timelineRowGroup } from "./tripTimelineRows";
+import { buildVisibleTimelineRows, groupTimelineRows, timelineRowDisplayLabel, timelineRowGroup } from "./tripTimelineRows";
 import { resolveOccurrenceName } from "./historyNotificationOccurrences";
 import { placeOccurrencesOnTrail } from "./historyNotificationOccurrences";
 
@@ -20,6 +20,22 @@ describe("resolveOccurrenceName", () => {
   it("names alarm subtypes and drops events with no bound row", () => {
     expect(resolveOccurrenceName(catalog, "sos", { alarm: "sos" })).toBe("Panic");
     expect(resolveOccurrenceName(catalog, "deviceOnline", {})).toBeNull();
+  });
+
+  it("never files Traccar's own speed-limit events under a custom notification that mentions speeding", () => {
+    const site = [
+      { description: "Ignition on", type: "Default", availability: "Available" },
+      { description: "Mulu Over Speeding", type: "Custom", availability: "Available" },
+      { description: "Depot Entry and Exit", type: "Custom", availability: "Available" }
+    ];
+    expect(resolveOccurrenceName(site, "deviceOverspeed", {})).toBeNull();
+    expect(resolveOccurrenceName(site, "alarm", { alarm: "overspeed" })).toBeNull();
+    // The device's own Mulu Over Speeding event (stamped with its binding) still resolves.
+    expect(
+      resolveOccurrenceName(site, "alarm", { viviConfig: { description: "Mulu Over Speeding" } })
+    ).toBe("Mulu Over Speeding");
+    // Geofence names still find their location row.
+    expect(resolveOccurrenceName(site, "geofenceEnter", { geofenceName: "Depot" })).toBe("Depot Entry and Exit");
   });
 });
 
@@ -74,5 +90,22 @@ describe("deriveEventsFromPositions", () => {
       "alarm:powerCut",
       "ignitionOff"
     ]);
+  });
+});
+
+describe("buildVisibleTimelineRows", () => {
+  it("shows a custom notification under its own name, not the generic Over speeding lane", () => {
+    const notifications = [
+      { id: "1", name: "Over speeding" },
+      { id: "2", name: "Mulu Over Speeding" },
+      { id: "3", name: "Ignition on" }
+    ];
+    const onlyCustom = buildVisibleTimelineRows(["2", "3"], notifications);
+    expect(onlyCustom.map((row) => row.label)).toEqual(["* Ignition On", "Mulu Over Speeding"]);
+    // Keeps the speeding marker style and sits under the Speeding group.
+    expect(onlyCustom[1]).toMatchObject({ key: "custom-2", markerVariant: "speed" });
+    expect(timelineRowGroup(onlyCustom[1])).toBe("Speeding");
+    // The library's own "Over speeding" still uses the fixed lane.
+    expect(buildVisibleTimelineRows(["1"], notifications).map((row) => row.key)).toEqual(["overspeed"]);
   });
 });

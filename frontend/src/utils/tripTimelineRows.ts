@@ -124,17 +124,22 @@ export function matchNotificationNameToTimelineRow(name: string): TimelineRowKey
   if (compact === "harshacceleration") return "harsh-acceleration";
   if (compact === "overrevving") return "over-rev";
   if (compact === "greenband") return "green-band";
+  // Only the lane's own names: a custom notification ("Mulu Over Speeding") keeps its own lane
+  // and label instead of showing under a generic name that is on no notification page.
   for (const row of TIMELINE_ROW_ORDER) {
-    for (const label of row.libraryLabels) {
-      const target = normalize(label);
-      if (normalized === target || normalized.includes(target) || target.includes(normalized)) {
-        return row.key;
-      }
-    }
-    if (row.key === "ignition-off" && normalized.includes("ignition") && /\boff\b/.test(normalized)) return row.key;
-    if (row.key === "ignition-on" && normalized.includes("ignition") && /\bon\b/.test(normalized)) return row.key;
+    if (row.libraryLabels.some((label) => normalize(label) === normalized)) return row.key;
+  }
+  return null;
+}
+
+/** The fixed lane a custom notification resembles, used only to borrow its marker style. */
+function similarTimelineRow(name: string): TimelineRowDefinition | null {
+  const normalized = normalize(name);
+  if (!normalized) return null;
+  for (const row of TIMELINE_ROW_ORDER) {
+    if (row.libraryLabels.some((label) => normalized.includes(normalize(label)))) return row;
     if (row.key === "overspeed" && (normalized.includes("overspeed") || normalized.includes("over speeding") || normalized.includes("speed limit"))) {
-      return row.key;
+      return row;
     }
   }
   return null;
@@ -176,10 +181,11 @@ export function buildVisibleTimelineRows(
     if (seenCustom.has(rowKey)) continue;
     seenCustom.add(rowKey);
     const label = nameById.get(id) || `Notification ${id}`;
+    const similar = similarTimelineRow(label);
     customRows.push({
       key: rowKey,
       label,
-      markerVariant: "generic",
+      markerVariant: similar?.markerVariant ?? "generic",
       renderMode: "discrete",
       libraryLabels: [label]
     });
