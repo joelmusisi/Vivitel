@@ -103,6 +103,13 @@ function collect(file, found, templates) {
     } else if (ts.isCallExpression(node)) {
       const callee = node.expression.getText(source).split(".").pop();
       if (MESSAGE_CALLS.has(callee) && node.arguments[0]) addLiteral(node.arguments[0]);
+    } else if (
+      (ts.isArrayLiteralExpression(node.parent ?? node) || ts.isVariableDeclaration(node.parent ?? node) || ts.isCaseClause(node.parent ?? node) || ts.isReturnStatement(node.parent ?? node)) &&
+      (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) &&
+      /^[A-Z][a-z]/.test(node.text.trim())
+    ) {
+      // Option lists and label constants rendered as `{label}`: "Reminders due soon", "Bulk Search".
+      add(node.text);
     } else if (ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || node.operatorToken.kind === ts.SyntaxKind.BarBarToken)) {
       // `result.error ?? "Could not save."`
       const right = node.right;
