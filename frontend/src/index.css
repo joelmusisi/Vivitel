@@ -13403,24 +13403,59 @@ label.vivi-required-missing select,
 
 .user-editor-pickers .admin-choice-list {
   flex: 1;
-  min-height: 0;
+  /* Never squeeze a list below a few rows: a sliver of a list hides which box a click hits. */
+  min-height: 180px;
   overflow-y: auto;
   align-content: start;
+}
+
+.user-editor-scope {
+  overflow-y: auto;
+}
+
+.user-editor-similar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid rgba(217, 119, 6, 0.45);
+  border-radius: 10px;
+  background: #fffbeb;
+  color: #78350f;
+  font-size: 0.86rem;
+}
+
+.user-editor-similar a {
+  color: #92400e;
+  font-weight: 600;
 }
 
 @media (max-width: 900px) {
   .user-editor-split {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: none;
+    /* Stacked cards keep their full height; the page scrolls instead of each card collapsing. */
+    grid-auto-rows: max-content;
     overflow-y: auto;
+  }
+
+  .user-editor-details,
+  .user-editor-scope {
+    overflow: visible;
   }
 
   .user-editor-pickers {
     grid-auto-flow: row;
     grid-auto-columns: auto;
+    overflow: visible;
+  }
+
+  .user-editor-pickers > .admin-modal-field {
+    min-height: auto;
   }
 
   .user-editor-pickers .admin-choice-list {
+    flex: none;
     max-height: 40vh;
   }
 }

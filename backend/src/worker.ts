@@ -220,6 +220,7 @@ import {
 import { gpsIotLiveToTraccarLiveRow, type GpsIotLiveDevice } from "./shared/gpsiot/fleet";
 import { READ_SERVER_IP_ACTION_PATH, buildServerConfigCommand } from "./shared/deviceServerConfig";
 import { databaseTenantAliases, resolveRightsTenantId } from "./shared/rightsTenant";
+import { findSimilarAccounts } from "./shared/similarAccounts";
 import { normalizeGeocodePoints, resolveGeocodePoints } from "./shared/reverseGeocodeBatch";
 import {
   TraccarPositionAttr
@@ -9772,6 +9773,41 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
       }
 
       // --- RBAC CRUD ---
+      case "/rbac/users/similar": {
+        // Same mailbox name on another domain (emily@x.com vs emily@x.ca): the user editor warns
+        // so admins change the account the person actually signs in with.
+        if (request.method !== "GET") return badRequest("Use GET.");
+        await ensureRbacSchema(env);
+        const auth = await requireApiKey(request, env);
+        if (auth) return auth;
+        const tenantId = getTenantId(request, url);
+        if (!tenantId) return badRequest("tenant is required (x-tenant-id or ?tenant=)");
+        const access = await requireRbacPermission(request, env, tenantId, "/Control/user-admin/users", "view");
+        if (access) return access;
+        const actor = await readRbacActorContext(request, env, tenantId);
+        if (!actor) return unauthorized();
+        // Other databases' accounts are only shown to platform-wide roles.
+        if (!(actor.isAdmin || actor.isOwnSupport)) return json({ accounts: [] });
+        const email = String(url.searchParams.get("email") ?? "").trim();
+        const excludeId = normalizeId(url.searchParams.get("excludeId"));
+        const matches = findSimilarAccounts(await listAllRbacUsers(env.VIVI_D1, { full: true }), email, excludeId);
+        const accounts = [];
+        for (const user of matches.slice(0, 5)) {
+          const tenantIds = await readAllowedTenantIdsForUser(env, user.id);
+          const sites = await readAllAssignedSiteRefsForUser(env, user.id);
+          accounts.push({
+            id: user.id,
+            name: user.name,
+            email: user.email,
+            status: user.status,
+            lastLoginAt: user.lastLoginAt ?? null,
+            tenantIds,
+            siteNames: Array.from(new Set(sites.map((row) => String(row.siteName ?? "").trim()).filter(Boolean)))
+          });
+        }
+        return json({ accounts });
+      }
+
       case "/rbac/users": {
         await ensureRbacSchema(env);
         if (request.method === "GET") {

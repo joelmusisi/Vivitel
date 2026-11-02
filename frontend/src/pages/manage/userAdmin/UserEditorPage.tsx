@@ -31,6 +31,7 @@ import {
 } from "./userAssignmentScope";
 import { parseUserAdminRoute, USERS_PATH, SECURITY_GROUPS_PATH } from "./paths";
 import {
+  formatLastLogin,
   parseIdList,
   isDuplicateUserEmailError,
   pickRbacUserFromResponse,
@@ -54,6 +55,8 @@ import type {
   UserScopeDraft
 } from "./types";
 import "../../../index.css";
+
+type SimilarAccount = { id: string; name: string; email: string; lastLoginAt?: string | null; siteNames?: string[] };
 
 export default function UserEditorPage({ mode, entityId }: { mode: "create" | "edit"; entityId?: string }) {
   const navigate = useNavigate();
@@ -93,6 +96,7 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
   const [userScopeDraft, setUserScopeDraft] = useState<UserScopeDraft>({ dealerIds: [], orgIds: [], dbIds: [], siteIds: [] });
   const [editingUserTenantId, setEditingUserTenantId] = useState("");
   const [editingUserRoleName, setEditingUserRoleName] = useState("");
+  const [similarAccounts, setSimilarAccounts] = useState<SimilarAccount[]>([]);
   /** What the user had when the editor opened, so a save never drops assignments that were not on screen. */
   const loadedScopeRef = useRef<{ tenantIds: string[]; siteAssignments: Array<{ tenantId: string; siteId: string; siteName?: string }> }>({
     tenantIds: [],
@@ -586,6 +590,21 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
         if (!record) {
           throw new Error("Unable to load this user. Open Users and try Edit again.");
         }
+        // Opened from a database this user is not allocated to: that lookup has no role, and the
+        // picker would fall back to another database's roles. Read the user on their own database.
+        const homeTenantId = parseIdList(record.assignedTenantIds ?? record.assignedTenantId ?? "")[0] ?? "";
+        if (!String(record.assignedRoleId ?? "").trim() && homeTenantId && homeTenantId !== activeTenant) {
+          try {
+            const homeBody = await rbacApiJson(
+              `/rbac/users?userId=${encodeURIComponent(editingId)}`,
+              { method: "GET" },
+              { tenantId: homeTenantId }
+            );
+            record = pickRbacUserFromResponse(homeBody, editingId) ?? record;
+          } catch {
+            /* keep the first record */
+          }
+        }
         if (cancelled) return;
         const assignedTenantIds = parseIdList(record.assignedTenantIds ?? record.assignedTenantId ?? tenantId ?? "");
         const fallbackTenantId = assignedTenantIds[0] ?? String(record.assignedTenantId ?? tenantId ?? "").trim();
@@ -645,6 +664,32 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
     };
   }, [mode, editingId, tenantId, stagedUser]);
 
+  // Warn when another account has the same mailbox name on a different domain (x@a.com vs x@a.ca):
+  // the person may sign in with that one and never see this account's changes.
+  useEffect(() => {
+    const email = String(userDraft.email ?? "").trim();
+    const activeTenant = String(tenantId ?? "").trim();
+    if (!email.includes("@") || !activeTenant) {
+      setSimilarAccounts([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      const query = `email=${encodeURIComponent(email)}${editingId ? `&excludeId=${encodeURIComponent(editingId)}` : ""}`;
+      rbacApiJson(`/rbac/users/similar?${query}`, { method: "GET" }, { tenantId: activeTenant })
+        .then((body) => {
+          if (!cancelled) setSimilarAccounts(Array.isArray(body?.accounts) ? (body.accounts as SimilarAccount[]) : []);
+        })
+        .catch(() => {
+          if (!cancelled) setSimilarAccounts([]);
+        });
+    }, 400);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [userDraft.email, editingId, tenantId]);
+
   // Load role picker options
   useEffect(() => {
     const candidates = [editingUserTenantId, primarySelectedTenantId, String(tenantId ?? "").trim()]
@@ -684,6 +729,8 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
             const byName = pickerOptions.find((row) => String(row.name ?? "").trim().toLowerCase() === roleNameHint);
             if (byName?.id) return { ...c, roleId: byName.id };
           }
+          // An existing user is never given a guessed role: saving it would change their rights.
+          if (editingId) return { ...c, roleId: "" };
           const preferred =
             pickerOptions.find((r) => /^basic user$/i.test(String(r.name ?? ""))) ??
             pickerOptions.find((r) => /^advanced user$/i.test(String(r.name ?? ""))) ??
@@ -873,6 +920,10 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
           failValidation("Select a database context before saving this user.");
           return;
         }
+        if (!resolvedRoleId) {
+          failValidation("Select a role for this user.");
+          return;
+        }
         if (userDraft.roleId && !resolvedRole && !canSaveStandardRole) {
           failValidation(`Role "${resolvedRoleName || userDraft.roleId}" is not available in the selected database scope.`);
           return;
@@ -986,6 +1037,19 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
               Email
               <input value={userDraft.email} onChange={(e) => setUserDraft((c) => ({ ...c, email: e.target.value }))} />
             </label>
+            {similarAccounts.length ? (
+              <div className="user-editor-similar" role="status">
+                <strong>Similar account{similarAccounts.length > 1 ? "s" : ""} found</strong>
+                <span>Make sure you are changing the account this person signs in with.</span>
+                {similarAccounts.map((account) => (
+                  <Link key={account.id} to={`${USERS_PATH}/edit/${encodeURIComponent(account.id)}`}>
+                    {account.name || account.email} ({account.email})
+                    {account.siteNames?.length ? ` · ${account.siteNames.join(", ")}` : ""}
+                    {` · last sign-in ${account.lastLoginAt ? formatLastLogin(account.lastLoginAt) : "never"}`}
+                  </Link>
+                ))}
+              </div>
+            ) : null}
             <label className="admin-permission-item">
               <input type="checkbox" checked={userDraft.sendInvite} onChange={(e) => setUserDraft((c) => ({ ...c, sendInvite: e.target.checked }))} />
               <span>Send set-password email</span>
