@@ -16,7 +16,6 @@ import {
 import {
   resolveRoleScopeRulesByName,
   resolveRoleScopeRulesFromPrincipal,
-  standardRoleScopeSummary,
   validateAssignmentDraft,
   validateEditorAssignmentDraft
 } from "../../../utils/roleScopeRules";
@@ -374,19 +373,6 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
     [dbOptionsForAssignee, selectedDbIdsForAssignee]
   );
   const primarySelectedTenantId = selectedTenantIds[0] ?? "";
-
-  const scopeHint = useMemo(() => {
-    if (assigneeRoleName) {
-      const summary = standardRoleScopeSummary(assigneeRoleName);
-      if (summary) return summary;
-    }
-    if (hasOwnSupportRights) return "Own Support: choose Dealers, Databases, and Sites across the platform (organisations are hidden).";
-    if (hasDealerSupportRights) return "Dealer Support: choose dealers and sites within your assigned dealer(s).";
-    if (hasSupportRights) return "Support-level editor: choose one or more Dealers, Organisations, Databases, and Sites.";
-    if (creatorLevel === "db") return "DB-level creator: Organisation and Database are fixed; choose one or more Sites.";
-    if (creatorLevel === "org") return "Organisation-level creator: Organisation is fixed; choose one or more Databases and Sites.";
-    return "Dealer-level creator: choose one or more Organisations, Databases, and Sites.";
-  }, [assigneeRoleName, creatorLevel, hasDealerSupportRights, hasOwnSupportRights, hasSupportRights]);
 
   const showAssignDealer = assignmentPickerFlags.showAssignDealer;
   const showAssignOrganisation = assignmentPickerFlags.showAssignOrganisation;
@@ -1073,14 +1059,10 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
                   </>
                 )}
               </select>
-              <div className="admin-modal-sub">
-                Prefer assigning actions via a <Link to={SECURITY_GROUPS_PATH}>security group</Link>. A direct role is still required so the user can sign in.
-              </div>
             </label>
 
             <div className="admin-modal-field" style={{ gap: 8 }}>
               <span>Security groups</span>
-              <div className="admin-modal-sub">Users inherit permissions from groups they belong to.</div>
               <div className="user-editor-groups">
                 {groups.length ? (
                   groups.map((g) => (
@@ -1139,7 +1121,6 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
           <div className="user-editor-card user-editor-scope">
             <div className="user-editor-scope-head">
               <span>{mode === "edit" ? "Edit allocation" : "Assign scope"}</span>
-              <div className="admin-modal-sub">{scopeHint}</div>
             </div>
             <div className="user-editor-pickers">
               {showAssignDealer && (
