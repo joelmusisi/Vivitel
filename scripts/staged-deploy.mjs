@@ -70,13 +70,23 @@ const httpGet = async (url) => {
   }
 };
 
+// The deploy-*.ps1 scripts call Windows tar.exe/ssh.exe. Launched from Git Bash, PATH would pick
+// GNU tar first, which reads "C:\..." as a remote host; put System32 first on Windows.
+const childEnv = () => {
+  if (process.platform !== "win32") return process.env;
+  const system32 = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32");
+  const key = Object.keys(process.env).find((name) => name.toLowerCase() === "path") ?? "Path";
+  return { ...process.env, [key]: [system32, path.join(system32, "OpenSSH"), process.env[key] ?? ""].join(path.delimiter) };
+};
+
 const runCommand = (step) =>
   new Promise((resolve) => {
     console.log(`\n> ${step.label}: ${[step.command, ...(step.args ?? [])].join(" ")}`);
     const child = spawn(step.command, step.args ?? [], {
       cwd: step.cwd ?? repoRoot,
       stdio: "inherit",
-      shell: process.platform === "win32"
+      shell: process.platform === "win32",
+      env: childEnv()
     });
     child.on("error", () => resolve(127));
     child.on("close", (code) => resolve(code ?? 1));
@@ -191,7 +201,11 @@ async function main() {
   console.log(`Not deployed : ${result.notDeployed.join(", ") || "(none)"}`);
   if (result.failed) {
     console.log(`Failed       : ${result.failed.module} at ${result.failed.stage}: ${result.failed.detail}`);
-    console.log("The software-update notice stays on. After fixing, resume with --from " + result.failed.module + ", or hide it with --clear-notice.");
+    console.log(
+      result.noticeShown
+        ? `The software-update notice stays on. After fixing, resume with --from ${result.failed.module}, or hide it with --clear-notice.`
+        : `The software-update notice was never shown. After fixing, resume with --from ${result.failed.module}.`
+    );
   } else {
     console.log(`Notice       : ${result.noticeCleared ? "cleared" : "NOT cleared - run --clear-notice"}`);
   }
