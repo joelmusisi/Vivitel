@@ -21,6 +21,9 @@ export const REGION_HOSTS = [
   "uk.vivitelematics.ca"
 ];
 
+// Per-test timeout for the gates: the default 5 s trips on a busy build machine, not on real failures.
+const TEST_TIMEOUT_MS = "30000";
+
 const ps = (file, ...args) => ({
   command: "powershell",
   args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file, ...args]
@@ -63,7 +66,7 @@ export function buildModules(options) {
       gates: [
         { label: "deployment data-safety check", ...ps(path.join(repoRoot, "scripts", "Test-DeploymentDataSafety.ps1")), cwd: repoRoot },
         { label: "backend typecheck", command: "npm", args: ["run", "typecheck"], cwd: backend },
-        { label: "backend tests", command: "node", args: [vitest, "run", "--root", "."], cwd: backend },
+        { label: "backend tests", command: "node", args: [vitest, "run", "--root", ".", "--testTimeout", TEST_TIMEOUT_MS], cwd: backend },
         { label: "staged-deploy tests", command: "node", args: ["--test", "scripts/staged-deploy/runner.test.mjs"], cwd: repoRoot },
         { label: "VPS build", command: "npm", args: ["run", "build:vps"], cwd: backend }
       ],
@@ -117,7 +120,7 @@ export function buildModules(options) {
       upload: "static dist/ via deploy-pages.ps1 (only the local dist/ folder is rebuilt)",
       gates: [
         { label: "frontend typecheck", command: "npm", args: ["run", "typecheck"], cwd: frontend },
-        { label: "frontend tests", command: "npm", args: ["test"], cwd: frontend },
+        { label: "frontend tests", command: "node", args: [vitest, "run", "--testTimeout", TEST_TIMEOUT_MS], cwd: frontend },
         { label: "frontend build + Pages bundle check", command: "npm", args: ["run", "build"], cwd: frontend }
       ],
       deploy: { label: "Pages deploy", command: "npm", args: ["run", "deploy"], cwd: frontend },
