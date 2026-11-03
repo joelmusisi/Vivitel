@@ -82,9 +82,40 @@ const runCommand = (step) =>
     child.on("close", (code) => resolve(code ?? 1));
   });
 
+/**
+ * Without VIVI_VPS_API_KEY, the flag is switched on the VPS itself over SSH (same server and
+ * identity as deploy-vps-backend-safe.ps1): the key is read from the server's .env.vps there and
+ * never leaves the server.
+ */
+const SSH_SERVER = "root@162.35.186.103";
+const SSH_IDENTITY = path.join(process.env.USERPROFILE ?? process.env.HOME ?? "", ".ssh", "interserver_ed25519");
+
+export const remoteNoticeCommand = (body) => {
+  const payload = JSON.stringify(body);
+  if (payload.includes("'")) throw new Error("Notice payload must not contain single quotes.");
+  return [
+    "cd /opt/Vivitel/backend",
+    "K=$(sed -n 's/^API_KEY=//p' .env.vps | head -1 | tr -d '\"\\r')",
+    `curl -fsS -o /dev/null --max-time 10 -X POST http://127.0.0.1:8787/system/maintenance -H 'content-type: application/json' -H "x-api-key: $K" --data '${payload}'`
+  ].join(" && ");
+};
+
+const postOverSsh = (body) =>
+  new Promise((resolve) => {
+    const child = spawn(
+      "ssh",
+      ["-i", SSH_IDENTITY, "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", SSH_SERVER, remoteNoticeCommand(body)],
+      { stdio: ["ignore", "ignore", "ignore"] }
+    );
+    child.on("error", () => resolve(false));
+    child.on("close", (code) => resolve(code === 0));
+  });
+
 const createNoticeClient = (vpsOrigin, minutes) => {
   const key = String(process.env.VIVI_VPS_API_KEY ?? "").trim();
+  const viaSsh = !key && fs.existsSync(SSH_IDENTITY);
   const post = async (body) => {
+    if (viaSsh) return postOverSsh(body);
     if (!key) return false;
     try {
       const response = await fetch(`${vpsOrigin}/system/maintenance`, {
@@ -98,7 +129,8 @@ const createNoticeClient = (vpsOrigin, minutes) => {
     }
   };
   return {
-    hasKey: Boolean(key),
+    hasKey: Boolean(key) || viaSsh,
+    transport: key ? "api key" : viaSsh ? `ssh ${SSH_SERVER}` : "none",
     set: (moduleId) => post({ active: true, module: moduleId, expiresInMinutes: minutes }),
     clear: () => post({ active: false })
   };
@@ -112,7 +144,7 @@ async function main() {
   const notice = createNoticeClient(vpsOrigin, args.noticeMinutes);
 
   if (args.setNotice || args.clearNotice) {
-    if (!notice.hasKey) throw new Error("Set VIVI_VPS_API_KEY to switch the notice.");
+    if (!notice.hasKey) throw new Error("Set VIVI_VPS_API_KEY (or provide the VPS SSH key) to switch the notice.");
     const ok = args.setNotice ? await notice.set("manual") : await notice.clear();
     console.log(`Software-update notice ${args.setNotice ? "on" : "off"}: ${ok ? "OK" : "FAILED"}`);
     process.exit(ok ? 0 : 1);
@@ -125,7 +157,8 @@ async function main() {
   console.log(`Repository : ${repoRoot}`);
   console.log(`Workspace  : ${workspaceRoot}`);
   console.log(`VPS origin : ${vpsOrigin}`);
-  console.log(`API origin : ${apiOrigin}\n`);
+  console.log(`API origin : ${apiOrigin}`);
+  console.log(`Notice via : ${notice.transport}\n`);
   console.log(formatPlan(modules));
   console.log("\nStops at the first failed gate, upload or check; later modules stay on the previous version.");
 
@@ -166,7 +199,7 @@ async function main() {
   process.exit(result.ok ? 0 : 1);
 }
 
-main().catch((error) => {
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main().catch((error) => {
   console.error(String(error?.message ?? error));
   process.exit(1);
 });
