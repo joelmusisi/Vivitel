@@ -56,6 +56,7 @@ import { createTraccarPositionResolver, pickTraccarPositionAt } from "./infrastr
 import { registerTraccarConfigRoutes } from "./infrastructure/traccar/presentation/registerTraccarConfigRoutes";
 import { registerHealthRoutes } from "./presentation/health/registerHealthRoutes";
 import { registerJt808HealthRoutes } from "./presentation/health/registerJt808HealthRoutes";
+import { registerMaintenanceRoutes } from "./presentation/system/registerMaintenanceRoutes";
 import { createVpsMetrics, registerMetricsRoutes } from "./presentation/metrics/registerMetricsRoutes";
 import { createRateLimitMiddleware } from "./shared/http/createRateLimitMiddleware";
 import { buildAssetTelemetryArchiveKey } from "./shared/assetStoragePaths";
@@ -875,6 +876,7 @@ const requireConfiguredWorkerApiKey = (req: any, res: any): boolean => {
 };
 
 registerOperationalWorkerStorageRoutes({ app, db, requireApiKey: requireConfiguredWorkerApiKey });
+registerMaintenanceRoutes({ app, db, requireApiKey: requireConfiguredWorkerApiKey });
 
 // US Traccar position forwarding → own SQLite file next to vivi.db; History reads trips from it.
 if (Database) {

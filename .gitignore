@@ -14,6 +14,7 @@ yarn.lock
 # Generated output and local runtime data (not source)
 backend/build/
 backend/.dryrun-out/
+deploy/logs/
 backend/data/
 backend/telemetry-archive/
 *.sqlite

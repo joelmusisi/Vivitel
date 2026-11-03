@@ -186,6 +186,7 @@ import {
   writeHierarchyToVps
 } from "./shared/vpsOperationalProxy";
 import { parseForwardAllowlist, syncTraccarForwarding } from "./shared/traccarForwarding";
+import { readMaintenanceForWorker } from "./shared/maintenanceWorkerRead";
 import { buildRealtimeScope, sitesMatch } from "./realtime/realtimeScope";
 import {
   MITAC_SOFTWARE_R2_KEY,
@@ -7919,6 +7920,14 @@ export default {
 
 async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionContext): Promise<Response> {
     try {
+      // Software-update notice: public, read before any region/storage work so it never waits on them.
+      if (request.method === "GET" && new URL(request.url).pathname === "/health/maintenance") {
+        const state = await readMaintenanceForWorker({
+          vpsOrigin: resolveVpsOrigin(rawEnv),
+          cache: typeof caches !== "undefined" ? (caches as unknown as { default: Cache }).default : null
+        });
+        return json(state, { headers: { "cache-control": "no-store" } });
+      }
       void warmServerlessBindings(rawEnv);
       const region = await bindRequestRegion(request, rawEnv);
       const env: Env = {

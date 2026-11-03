@@ -17,6 +17,19 @@ VPS rollout uses `deploy-vps-backend-safe.ps1`: copies live `data/` and `.env.vp
 
 Frontend deploy only removes and rebuilds **`dist/`** (compiled JS/CSS). That is not user configuration.
 
+## Staged deploy (one module at a time)
+
+`npm run deploy:staged` prints the plan and uploads nothing. `npm run deploy:staged -- --execute` runs it:
+
+1. **vps-api**: data-safety check, backend typecheck and tests, `build:vps`, then `deploy-vps-backend-safe.ps1 -SkipLocalBuild`. Checks `/health`, `/health/ready` and `/health/maintenance` on the VPS.
+2. **telemetry-ingest**: nothing to upload, because the TCP listeners run inside the VPS process. Checks `/health/tcp` and `/health/jt808`.
+3. **worker-api**: typecheck, a `wrangler deploy --dry-run`, then `npm run deploy`. Checks Worker `/health` and `/health/maintenance`, checks that the deliver and rbac routes answer, and checks `/health` on every regional host.
+4. **frontend**: typecheck, tests and build (which runs the Pages bundle check), then the Pages deploy. On every regional host, checks that every asset the live page references loads.
+
+The run stops at the first failed gate, upload or check. Modules after that one stay on the previous version, and a log is written to `deploy/logs/`. Resume with `--from <module>` or run a single module with `--only <module>`.
+
+**Software-update notice**: with `VIVI_VPS_API_KEY` set, the run turns on one global flag (VPS `kv_store` row `system:maintenance:v1`, tenant `__system__`) before the first module and clears it only after the last module passes its checks. If a run fails, the notice stays on until `--clear-notice` is run or it expires on its own (3 hours by default, 12 at most). The login page shows a light-blue box and the header shows a red pill. Both read the public `GET /health/maintenance`, which never blocks sign-in: when the flag store is down, the endpoint reports the notice as off, or as the last known value.
+
 ## Where settings live
 
 - **Cloudflare Worker**: D1 (`VIVI_D1`) is reserved for authentication and access-control tables (users, roles, permissions, and assignments). Worker operational SQL and KV-compatible calls are routed to the VPS API; there is no Cloudflare KV binding. Legacy operational rows and KV keys are intentionally left untouched and are not read as fallback data.

@@ -6,6 +6,7 @@ import { AdaAssistant } from "./AdaAssistant";
 import ViviLogo from "./ViviLogo";
 import ThemeToggleButton from "./ThemeToggleButton";
 import LanguageSelect from "./LanguageSelect";
+import { MaintenanceHeaderPill } from "./MaintenanceNotice";
 import { t as translateNow } from "../i18n/i18n";
 import { useI18n } from "../i18n/useI18n";
 import { ChatConversation, endChatConversation, getChatConversation, getCurrentAccountLabel, getSupportAgents, isImpersonating, isOwnSupportPrincipal, postSupportAgentHeartbeat, readPrincipalIdentity, sendChatMessage, sendSupportChatReply, setStoredApiKey, stopImpersonationSession, SupportAgent } from "../utils/api";
@@ -393,6 +394,7 @@ export function TopNav() {
       </div>
 
       <div className="topnav-actions">
+        <MaintenanceHeaderPill />
         {impersonating && (
           <button type="button" className="topnav-stop-impersonation" onClick={() => void handleStopImpersonation()}>
             {t("Stop impersonating")}
