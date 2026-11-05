@@ -1910,7 +1910,7 @@ export default function ConfigAdmin() {
     const key = String(assetKey ?? "").trim();
     if (!key) return;
     if (cmsv6StandaloneBypassesTraccar(findTenantAssetByKey(key))) {
-      showToast("Standalone cameras are configured on the CMSV6 platform, not compiled to Traccar.", "info");
+      showToast("Standalone cameras are configured on the CMSV6 platform; there is nothing to compile for them.", "info");
       return;
     }
     if (compilingGroupId || compilingAssetKey) {

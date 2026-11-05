@@ -56,7 +56,7 @@ export type Cmsv6HandleInput = {
    */
   deviceScope?: () => Promise<Cmsv6DeviceScope>;
   /** "Import CMSV6 vehicles" on the Platform card: needs asset edit rights on the site. */
-  platformImport?: { allowed: boolean; links: () => Promise<Map<string, Cmsv6DeviceLink>> };
+  platformImport?: { allowed: boolean; links: (deviceIds: string[]) => Promise<Map<string, Cmsv6DeviceLink>> };
 };
 
 export type Cmsv6HandleOutput = {
@@ -244,8 +244,11 @@ async function listPlatformVehiclesForImport(input: Cmsv6HandleInput, config: Cm
   if (!result.ok) {
     return { status: 502, body: { ok: false, result: result.result, error: result.message || "CMSV6 did not return the vehicle list." } };
   }
-  const links = await input.platformImport.links().catch(() => new Map<string, Cmsv6DeviceLink>());
-  const vehicles = flattenCmsv6Vehicles(result.data).map((vehicle) => {
+  const flattened = flattenCmsv6Vehicles(result.data);
+  const links = await input.platformImport
+    .links(flattened.map((vehicle) => vehicle.devIdno || vehicle.deviceId))
+    .catch(() => new Map<string, Cmsv6DeviceLink>());
+  const vehicles = flattened.map((vehicle) => {
     const key = normalizeCmsv6DeviceId(vehicle.devIdno || vehicle.deviceId);
     return {
       vehiIdno: vehicle.vehiIdno,

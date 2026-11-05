@@ -1546,8 +1546,8 @@ import {
   CMSV6_CUSTOM_SERVER_ID,
   CMSV6_SERVER_PRESETS,
   cms808VehicleToAssetRecord,
-  cmsv6ImportableVehicles,
   cmsv6StandaloneAssetFromVehicle,
+  planCmsv6Import,
   loadCms808Position,
   loadCms808VehiclesForActiveHierarchy,
   matchCmsv6ServerPreset,
@@ -3397,7 +3397,7 @@ export default function DeviceRemoteActions() {
                                 type="button"
                                 className="remote-access-action"
                                 disabled={cms808Busy}
-                                title="Add this CMSV6 account's vehicles to the selected site as standalone cameras"
+                                title="Link this CMSV6 account's vehicles to the site's assets by device ID (IMEI / camera serial), adding any that are missing"
                                 onClick={() => {
                                   const site = readActiveSiteName();
                                   if (!site) {
@@ -3413,22 +3413,30 @@ export default function DeviceRemoteActions() {
                                         return;
                                       }
                                       const all = Array.isArray(listed.vehicles) ? listed.vehicles : [];
-                                      const importable = cmsv6ImportableVehicles(all);
-                                      const elsewhere = all.filter((row) => row.link === "other-site").length;
-                                      if (!importable.length) {
+                                      const siteAssets = await getAssetsFromApi<Record<string, unknown>>({ force: true }).catch(() => []);
+                                      const plan = planCmsv6Import(all, Array.isArray(siteAssets) ? siteAssets : [], site);
+                                      const elsewhere = plan.skipped.filter((row) => row.reason === "other-site").length;
+                                      if (!plan.link.length && !plan.create.length) {
                                         setCms808Status(
-                                          `No new CMSV6 vehicles to import into ${site}.${elsewhere ? ` ${elsewhere} already belong to another site and were left there.` : ""}`
+                                          `All CMSV6 vehicles are already linked in ${site}.${elsewhere ? ` ${elsewhere} belong to another site and were left there.` : ""}`
                                         );
                                         return;
                                       }
-                                      const ids = importable.map((row) => row.devIdno).join(", ");
-                                      if (!window.confirm(`Add ${importable.length} CMSV6 vehicle(s) to ${site} as standalone cameras?
-
-${ids}`)) return;
+                                      const lines = [
+                                        ...plan.link.map(({ vehicle, asset }) => `Link ${vehicle.devIdno} → existing asset ${String(asset.registration || asset.assetDescription || asset.id)}`),
+                                        ...plan.create.map((vehicle) => `Add ${vehicle.devIdno} as a new standalone camera`)
+                                      ];
+                                      if (!window.confirm(`Map CMSV6 vehicles to ${site}?\n\n${lines.join("\n")}`)) return;
                                       const naming = readScopeNaming();
+                                      let linked = 0;
                                       let added = 0;
                                       const failed: string[] = [];
-                                      for (const vehicle of importable) {
+                                      for (const { vehicle, patch } of plan.link) {
+                                        const saved = await upsertAssetDetailed(patch);
+                                        if (saved.stored) linked += 1;
+                                        else failed.push(`${vehicle.devIdno}${saved.error ? ` (${saved.error})` : ""}`);
+                                      }
+                                      for (const vehicle of plan.create) {
                                         const asset = cmsv6StandaloneAssetFromVehicle(vehicle, { ...naming, site });
                                         if (!asset) continue;
                                         const saved = await upsertAssetDetailed(asset);
@@ -3438,7 +3446,7 @@ ${ids}`)) return;
                                       clearCachedAssets();
                                       window.dispatchEvent(new CustomEvent("vivi:assetschange", { detail: { reason: "cmsv6-import" } }));
                                       setCms808Status(
-                                        `Added ${added} standalone camera(s) to ${site}.${failed.length ? ` Not added: ${failed.join(", ")}.` : ""}${elsewhere ? ` ${elsewhere} belong to another site and were left there.` : ""}`
+                                        `${site}: linked ${linked} existing asset(s) and added ${added} new standalone camera(s).${failed.length ? ` Not saved: ${failed.join(", ")}.` : ""}${elsewhere ? ` ${elsewhere} belong to another site and were left there.` : ""}`
                                       );
                                     } catch (error: any) {
                                       setCms808Status(String(error?.message || "CMSV6 import failed."));
@@ -3448,7 +3456,7 @@ ${ids}`)) return;
                                   })();
                                 }}
                               >
-                                Import CMSV6 vehicles to this site
+                                Map CMSV6 vehicles to this site
                               </button>
                               <button type="button" className="remote-access-action" onClick={() => navigate("/Control/config/templates")}>
                                 Bindings

@@ -109,8 +109,9 @@ export function checkCmsv6RequestScope(
 export type Cmsv6DeviceLink = "this-site" | "other-site";
 
 /**
- * Where each device id is already a standalone asset, so the import offers only devices
- * that are free or already in this site. Other sites are never named.
+ * Where each device id is already on an asset (as IMEI, camera serial or device id, whether
+ * set up as standalone yet or not). The import links "this-site" ones to the existing asset,
+ * creates "free" ones, and leaves "other-site" ones alone. Other sites are never named.
  */
 export function cmsv6DeviceLinks(
   rows: Array<{ tenantId: string; asset: Record<string, unknown> }>,
@@ -119,7 +120,7 @@ export function cmsv6DeviceLinks(
 ): Map<string, Cmsv6DeviceLink> {
   const links = new Map<string, Cmsv6DeviceLink>();
   for (const row of rows) {
-    if (!row?.asset || !isCmsv6StandaloneAssetRecord(row.asset)) continue;
+    if (!row?.asset) continue;
     const here = text(row.tenantId) === text(tenantId) && siteScopesMatch(text(row.asset.site), site);
     for (const raw of [row.asset.cameraSerial, row.asset.devIdno, row.asset.imei]) {
       const id = normalizeCmsv6DeviceId(raw);

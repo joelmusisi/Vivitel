@@ -6,6 +6,7 @@ import {
   cms808SeedVehicles,
   cms808TripPlaybackWindow,
   cmsv6ImportableVehicles,
+  planCmsv6Import,
   cmsv6StandaloneAssetFromVehicle,
   cmsv6SitePlatformEnabled,
   cmsv6StandaloneBypassesTraccar,
@@ -163,5 +164,40 @@ describe("Riham Demo: CMSV6 vehicles become standalone assets of that site only"
     });
     expect(isCmsv6StandaloneAsset(asset)).toBe(true);
     expect(cmsv6StandaloneAssetFromVehicle(platform[0], { ...naming, site: "" })).toBeNull();
+  });
+});
+
+describe("Mapping CMSV6 vehicles onto assets already in the site", () => {
+  const site = "Riham Demo";
+  const assets = [
+    // Added by hand as a camera with the device id in the IMEI field (not standalone yet).
+    { id: "asset-UA-342", registration: "UA 342AB", imei: "053020001022", cameraModel: "VC-400", site, standaloneMode: "no" },
+    // Already mapped.
+    { id: "asset-cam-052040000933", registration: "052040000933", cameraSerial: "052040000933", site, standaloneMode: "yes" },
+    // Same id in another site of the tenant must not be touched from here.
+    { id: "asset-other", imei: "053020000769", site: "Kampala Yard" }
+  ];
+  const vehicles = [
+    { devIdno: "053020001022", vehiIdno: "053020001022", link: "this-site" as const },
+    { devIdno: "052040000933", vehiIdno: "052040000933", link: "this-site" as const },
+    { devIdno: "053020000769", vehiIdno: "053020000769", link: "other-site" as const },
+    { devIdno: "052049999997", vehiIdno: "052049999997", link: "free" as const }
+  ];
+
+  it("links by shared IMEI / serial, keeps the IMEI, and only creates the missing one", () => {
+    const plan = planCmsv6Import(vehicles, assets, site);
+    expect(plan.link).toHaveLength(1);
+    expect(plan.link[0].patch).toMatchObject({
+      id: "asset-UA-342",
+      imei: "053020001022",
+      cameraSerial: "053020001022",
+      standaloneMode: "yes",
+      registration: "UA 342AB"
+    });
+    expect(plan.create.map((row) => row.devIdno)).toEqual(["052049999997"]);
+    expect(plan.skipped.map((row) => [row.vehicle.devIdno, row.reason])).toEqual([
+      ["052040000933", "already-linked"],
+      ["053020000769", "other-site"]
+    ]);
   });
 });

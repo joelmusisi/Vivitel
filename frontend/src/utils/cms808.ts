@@ -2069,3 +2069,58 @@ export function cmsv6StandaloneAssetFromVehicle(vehicle: Cmsv6PlatformVehicle, n
 export function cmsv6ImportableVehicles(vehicles: Cmsv6PlatformVehicle[]): Cmsv6PlatformVehicle[] {
   return (Array.isArray(vehicles) ? vehicles : []).filter((vehicle) => (vehicle.link ?? "free") === "free" && text(vehicle.devIdno));
 }
+
+export type Cmsv6ImportPlan = {
+  /** Existing assets of this site that carry the device id: turned into standalone cameras. */
+  link: Array<{ vehicle: Cmsv6PlatformVehicle; asset: Record<string, unknown>; patch: Record<string, unknown> }>;
+  /** Devices on no asset anywhere: new standalone assets. */
+  create: Cmsv6PlatformVehicle[];
+  /** Already a standalone camera here, or used by another site (left alone). */
+  skipped: Array<{ vehicle: Cmsv6PlatformVehicle; reason: "already-linked" | "other-site" }>;
+};
+
+const deviceKey = (value: unknown) => text(value).replace(/\D+/g, "").replace(/^0+/, "");
+
+/**
+ * Import plan for one site. A device whose 12-digit id is already an asset's IMEI, camera
+ * serial or plate in this site links to that asset (its IMEI is kept), so nothing is
+ * duplicated; only devices on no asset anywhere are created.
+ */
+export function planCmsv6Import(vehicles: Cmsv6PlatformVehicle[], siteAssets: Record<string, unknown>[], site: string): Cmsv6ImportPlan {
+  const plan: Cmsv6ImportPlan = { link: [], create: [], skipped: [] };
+  const inSite = (Array.isArray(siteAssets) ? siteAssets : []).filter((asset) => siteScopesMatch(text(asset.site), site));
+  for (const vehicle of Array.isArray(vehicles) ? vehicles : []) {
+    const key = deviceKey(vehicle.devIdno);
+    if (key.length < 6) continue;
+    if (vehicle.link === "other-site") {
+      plan.skipped.push({ vehicle, reason: "other-site" });
+      continue;
+    }
+    const asset = inSite.find((row) =>
+      [row.cameraSerial, row.imei, row.devIdno, row.registration].some((value) => deviceKey(value) === key)
+    );
+    if (asset) {
+      if (isCmsv6StandaloneAsset(asset) && deviceKey(asset.cameraSerial) === key) {
+        plan.skipped.push({ vehicle, reason: "already-linked" });
+        continue;
+      }
+      plan.link.push({
+        vehicle,
+        asset,
+        patch: {
+          ...asset,
+          standaloneMode: "yes",
+          hasCamera: "yes",
+          device: "",
+          cameraSerial: text(vehicle.devIdno),
+          cameraPositioningProtocol: text(asset.cameraPositioningProtocol) || "JT/T808",
+          cameraVideoProtocol: text(asset.cameraVideoProtocol) || "JT/T1078"
+        }
+      });
+      continue;
+    }
+    if ((vehicle.link ?? "free") === "free") plan.create.push(vehicle);
+    else plan.skipped.push({ vehicle, reason: "already-linked" });
+  }
+  return plan;
+}

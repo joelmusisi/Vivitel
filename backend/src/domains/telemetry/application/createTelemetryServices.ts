@@ -1,4 +1,5 @@
 import { buildAssetTelemetryArchiveKey, withAssetStoragePrefix } from "../../../shared/assetStoragePaths";
+import { isCmsv6StandaloneAssetRecord } from "../../../shared/cmsv6/standalone";
 
 interface SqliteDbLike {
   prepare(query: string): {
@@ -453,6 +454,13 @@ export function createTelemetryServices(deps: CreateTelemetryServicesDeps) {
       } catch {
         previousAsset = null;
       }
+    }
+
+    // Standalone CMSV6 cameras take data only from CMSV6 (forwarded JT808 resolved to the
+    // asset, or the CMSV6 poll). Traccar or any other feed with a matching IMEI is ignored so
+    // the two systems never mix. ZA (Karongo) tenants keep their existing path.
+    if (!cmsv6AssetId && !/^region:za:/i.test(String(tenant ?? "")) && isCmsv6StandaloneAssetRecord(previousAsset)) {
+      return { ok: true as const, status: 202, stored: false as const, tenantId: tenant, ignoredReason: "standalone_cmsv6_asset" };
     }
 
     let nextAsset: Record<string, unknown> = {

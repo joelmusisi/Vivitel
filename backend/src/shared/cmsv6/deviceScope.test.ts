@@ -141,7 +141,7 @@ describe("Import CMSV6 vehicles into a site", () => {
     expect(denied.status).toBe(403);
   });
 
-  it("marks devices already in this site or another site", async () => {
+  it("marks devices already on an asset in this site (standalone or not) or another site", async () => {
     installPlatform();
     const rows = [
       ...ASSETS.map((row) => ({ tenantId: TENANT, asset: row as Record<string, unknown> })),
@@ -156,7 +156,8 @@ describe("Import CMSV6 vehicles into a site", () => {
       "052040000933": "this-site",
       "053020001022": "this-site",
       "053020000769": "other-site",
-      "052049999997": "other-site"
+      // A tracker-style asset in Riham Demo already carries this id as its IMEI: link it, don't duplicate.
+      "052049999997": "this-site"
     });
   });
 });

@@ -40,6 +40,7 @@ import {
   cms808TelemetryEventId,
   cmsv6StoredConfigEnabled,
   isCmsv6StandaloneAssetRecord,
+  normalizeCmsv6DeviceId,
   standaloneCmsv6RefreshTenants,
   zaCms808RefreshTenants
 } from "./shared/cmsv6/standalone";
@@ -2278,13 +2279,17 @@ async function decommissionDeviceForTenant(
     return { ok: false, status: 400, message: "Asset id could not be resolved." };
   }
 
+  // A standalone CMSV6 camera has no Traccar device: decommissioning it never deletes one.
+  const cmsv6Camera = isCmsv6StandaloneAssetRecord(asset);
   try {
     const completed = await completeDeviceDecommission({
       asset,
       assetId: resolvedAssetId,
       imei,
       removeTraccarDevice: (needle) =>
-        deleteTraccarDeviceByImei((path, init) => traccarFetch(env, path, init as RequestInit), needle),
+        cmsv6Camera
+          ? Promise.resolve({ removed: false, skipped: true })
+          : deleteTraccarDeviceByImei((path, init) => traccarFetch(env, path, init as RequestInit), needle),
       purgeOperationalTraces: (needle, assetKey, cameraSerial) =>
         purgeD1OperationalDeviceTraces(
           env.VIVI_D1,
@@ -2516,6 +2521,17 @@ async function processDeviceSyncJobs(env: Env, options?: { limit?: number; inclu
       payload = JSON.parse(String(row.payload ?? "{}"));
     } catch {
       payload = {};
+    }
+
+    // Standalone CMSV6 cameras and Traccar are separate systems: no Traccar device is ever
+    // created, updated or deleted for one (this also clears jobs queued before the switch).
+    if (isCmsv6StandaloneAssetRecord(payload)) {
+      await env.VIVI_D1.prepare(
+        "UPDATE device_sync_jobs SET status = 'done', error = ?1, updated_at = ?2 WHERE job_id = ?3 AND tenant_id = ?4"
+      )
+        .bind("skipped: standalone CMSV6 camera", new Date().toISOString(), String(row.job_id ?? ""), jobTenantId)
+        .run();
+      continue;
     }
 
     try {
@@ -7759,12 +7775,20 @@ async function loadCmsv6SiteScope(env: Env, tenantId: string, site: string): Pro
   return buildCmsv6DeviceScope(assets, site);
 }
 
-/** Which device ids are already standalone assets, here or in another site (any tenant). */
-async function readCmsv6DeviceLinks(env: Env, tenantId: string, site: string) {
-  const listed = await env.VIVI_D1.prepare(
-    `SELECT tenant_id AS tenantId, data FROM assets WHERE data LIKE '%"standaloneMode":"yes"%' LIMIT 5000`
-  ).all<{ tenantId?: string; data?: string }>();
-  const rows = (listed.results ?? []).map((row) => {
+/** Which device ids are already on an asset (any field, any tenant): here or in another site. */
+async function readCmsv6DeviceLinks(env: Env, tenantId: string, site: string, deviceIds: string[]) {
+  const needles = Array.from(new Set(deviceIds.map((id) => normalizeCmsv6DeviceId(id)).filter(Boolean))).slice(0, 200);
+  const results: Array<{ tenantId?: string; data?: string }> = [];
+  for (let index = 0; index < needles.length; index += 20) {
+    const chunk = needles.slice(index, index + 20);
+    const listed = await env.VIVI_D1.prepare(
+      `SELECT tenant_id AS tenantId, data FROM assets WHERE ${chunk.map(() => "data LIKE ?").join(" OR ")} LIMIT 500`
+    )
+      .bind(...chunk.map((id) => `%${id}%`))
+      .all<{ tenantId?: string; data?: string }>();
+    results.push(...(listed.results ?? []));
+  }
+  const rows = results.map((row) => {
     let asset: Record<string, unknown> = {};
     try {
       asset = JSON.parse(String(row.data ?? "{}"));
@@ -8237,7 +8261,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             !zaCms808 && cmsv6Path === "/cmsv6/platform-vehicles"
               ? {
                   allowed: (await requireRbacPermission(request, env, tenantId, "/Track/fleet/assets", "edit")) === null,
-                  links: () => readCmsv6DeviceLinks(env, tenantId, site)
+                  links: (deviceIds) => readCmsv6DeviceLinks(env, tenantId, site, deviceIds)
                 }
               : undefined,
           kv: {
@@ -12771,7 +12795,10 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             let deviceSyncJob: { jobId: string; queuedAt: string } | null = null;
             let traccarSynced = false;
             let traccarError = "";
-            if (isSharedDemoDatabaseTenant(tenantId) && String((syncPayload as any).imei ?? "").trim()) {
+            // Off ZA, standalone CMSV6 cameras get their data from CMSV6: never create or sync a
+            // Traccar device for them (ZA keeps its existing path).
+            const cmsv6Camera = !regionUsesCms808(region) && isCmsv6StandaloneAssetRecord(syncPayload);
+            if (!cmsv6Camera && isSharedDemoDatabaseTenant(tenantId) && String((syncPayload as any).imei ?? "").trim()) {
               const syncedNow = await syncDeviceJobToTraccar(env, syncPayload, tenantId);
               traccarSynced = syncedNow.synced;
               traccarError = String(syncedNow.traccarError ?? "");
@@ -12786,7 +12813,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
                 await invalidateAssetsListCache(env, tenantId);
               }
             }
-            if (!traccarSynced) {
+            if (!traccarSynced && !cmsv6Camera) {
               try {
                 deviceSyncJob = await enqueueTraccarDeviceSyncJob(env, tenantId, result.id, syncPayload, "upsert");
               } catch {
@@ -12802,6 +12829,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
               asset: assetForResponse ?? { ...body, id: result.id },
               assetId: assignedAssetId,
               traccarSynced,
+              ...(cmsv6Camera ? { cmsv6Camera: true } : {}),
               ...(traccarError ? { traccarError } : {}),
               traccarSyncQueued: Boolean(deviceSyncJob),
               ...(deviceSyncJob ? { traccarSyncJobId: deviceSyncJob.jobId, traccarSyncQueuedAt: deviceSyncJob.queuedAt } : {}),
