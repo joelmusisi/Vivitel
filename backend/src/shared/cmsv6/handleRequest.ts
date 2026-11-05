@@ -18,6 +18,8 @@ import {
 import { CMSV6_CONTROL_ACTIONS, encodeCmsv6CtrlType, findCmsv6ControlAction, md5Hex } from "./deviceControl";
 import { cmsv6ObjectRows } from "./rows";
 import { flattenCmsv6Vehicles } from "./vehicles";
+import { cmsv6StoredConfigEnabled, normalizeCmsv6DeviceId, padCmsv6DeviceId, summarizeCmsv6Forwarding } from "./standalone";
+import { checkCmsv6RequestScope, cmsv6VehicleInScope, type Cmsv6DeviceLink, type Cmsv6DeviceScope } from "./deviceScope";
 
 export type Cmsv6Kv = {
   get: (key: string) => Promise<string | null | undefined>;
@@ -41,6 +43,20 @@ export type Cmsv6HandleInput = {
   actor?: Cmsv6Actor;
   /** Server-side fallback platform login (Worker secrets / VPS env). */
   defaultLogin?: { account?: string; password?: string; baseUrl?: string };
+  /**
+   * The server login (CMS808_* secrets) is the ZA Karongo account. Off ZA every site
+   * uses its own stored platform login, so callers pass false there. Default true.
+   */
+  allowDefaultLogin?: boolean;
+  /** Recent cms808 telemetry rows for these asset ids (forwarding status). */
+  telemetryRows?: (assetIds: string[]) => Promise<Array<{ id?: unknown; created_at?: unknown; data?: unknown }>>;
+  /**
+   * Site isolation (off ZA): the requesting tenant + site's own standalone devices. When
+   * set, lists are filtered to it and requests naming other devices get 403.
+   */
+  deviceScope?: () => Promise<Cmsv6DeviceScope>;
+  /** "Import CMSV6 vehicles" on the Platform card: needs asset edit rights on the site. */
+  platformImport?: { allowed: boolean; links: () => Promise<Map<string, Cmsv6DeviceLink>> };
 };
 
 export type Cmsv6HandleOutput = {
@@ -59,8 +75,11 @@ async function loadConfig(input: Cmsv6HandleInput): Promise<Cmsv6PlatformConfig 
   const key = cmsv6ConfigKey(input.tenantId, site);
   const raw = await input.kv.get(key);
   const parsed = parseCmsv6Config(raw ?? null);
-  const base = parsed ? { ...parsed, site: parsed.site || site } : site ? { ...CMSV6_DEFAULT_CONFIG, site } : null;
-  return base ? withDefaultPlatformLogin(base, input.defaultLogin) : null;
+  const found = parsed ? { ...parsed, site: parsed.site || site } : site ? { ...CMSV6_DEFAULT_CONFIG, site } : null;
+  if (!found) return null;
+  // Runtime only: keeps cached platform sessions per tenant.
+  const base = { ...found, tenantId: input.tenantId };
+  return input.allowDefaultLogin === false ? base : withDefaultPlatformLogin(base, input.defaultLogin);
 }
 
 // Server-side default login, used only when the site has no stored password.
@@ -110,7 +129,7 @@ async function saveSsoSession(input: Cmsv6HandleInput, session: SsoSession) {
 async function clearSsoSession(input: Cmsv6HandleInput, config: Cmsv6PlatformConfig, account: string) {
   const site = textOf(input.site) || textOf(queryAndBody(input).site);
   if (!site) return;
-  clearCmsv6Session({ baseUrl: config.baseUrl, account, site });
+  clearCmsv6Session({ baseUrl: config.baseUrl, account, site, tenantId: input.tenantId });
   await saveSsoSession(input, { jsession: "", account, expiresAt: 0 });
   const key = cmsv6ConfigKey(input.tenantId, site);
   const stored = parseCmsv6Config(await input.kv.get(key));
@@ -213,10 +232,71 @@ async function requireConfig(input: Cmsv6HandleInput, allowOpenRead = false): Pr
   return { config };
 }
 
+/**
+ * Account vehicles for "Import CMSV6 vehicles" on the Platform card. Each row says whether
+ * the device is free, already in this site, or used by another site (never named).
+ */
+async function listPlatformVehiclesForImport(input: Cmsv6HandleInput, config: Cmsv6PlatformConfig): Promise<Cmsv6HandleOutput> {
+  if (!input.platformImport?.allowed) {
+    return { status: 403, body: { ok: false, error: "Asset edit rights on this site are needed to import CMSV6 vehicles." } };
+  }
+  const result = await cmsv6Call(config, "StandardApiAction_queryUserVehicle", { language: config.language || "en" });
+  if (!result.ok) {
+    return { status: 502, body: { ok: false, result: result.result, error: result.message || "CMSV6 did not return the vehicle list." } };
+  }
+  const links = await input.platformImport.links().catch(() => new Map<string, Cmsv6DeviceLink>());
+  const vehicles = flattenCmsv6Vehicles(result.data).map((vehicle) => {
+    const key = normalizeCmsv6DeviceId(vehicle.devIdno || vehicle.deviceId);
+    return {
+      vehiIdno: vehicle.vehiIdno,
+      devIdno: padCmsv6DeviceId(vehicle.devIdno || vehicle.deviceId) || vehicle.devIdno,
+      channels: vehicle.channels,
+      installedAt: vehicle.installedAt,
+      link: (key && links.get(key)) || "free"
+    };
+  });
+  return { status: 200, body: { ok: true, vehicles, count: vehicles.length } };
+}
+
+/**
+ * Where a standalone camera's data last came from: a raw JT/T 808 frame forwarded by the
+ * CMSV6 server to the VPS listener, or the API poll (fallback).
+ */
+async function readForwardingStatus(input: Cmsv6HandleInput, payload: Record<string, unknown>) {
+  const devIdno = padCmsv6DeviceId(payload.devIdno ?? payload.deviceId);
+  const assetIds = [textOf(payload.assetId), devIdno ? `cms808:${devIdno}` : ""].filter(Boolean);
+  let lastApiPoll: { fetchedAt: string; fixAt: string | null } | null = null;
+  const tenantToken = textOf(input.tenantId).toLowerCase();
+  const keys = Array.from(new Set([devIdno, normalizeCmsv6DeviceId(devIdno)].filter(Boolean)));
+  for (const key of keys) {
+    const raw = await input.kv.get(`cms808:live-fix:${tenantToken}:${key}`).catch(() => null);
+    if (!raw) continue;
+    try {
+      const parsed = JSON.parse(raw) as { fetchedAt?: number; fix?: { iso?: string } | null };
+      if (Number.isFinite(parsed.fetchedAt)) {
+        lastApiPoll = { fetchedAt: new Date(Number(parsed.fetchedAt)).toISOString(), fixAt: textOf(parsed.fix?.iso) || null };
+        break;
+      }
+    } catch {
+      // ignore a damaged cache row
+    }
+  }
+  const rows = input.telemetryRows && assetIds.length ? await input.telemetryRows(assetIds).catch(() => []) : [];
+  const latest = summarizeCmsv6Forwarding(rows);
+  return {
+    ok: true,
+    devIdno,
+    lastJt808At: latest.jt808,
+    lastApiFixAt: latest.api,
+    lastApiPoll,
+    source: latest.jt808 ? "jt808" : lastApiPoll || latest.api ? "api" : "none"
+  };
+}
+
 export async function handleCmsv6Request(input: Cmsv6HandleInput): Promise<Cmsv6HandleOutput> {
   const method = textOf(input.method).toUpperCase();
   const path = textOf(input.pathname).replace(/\/+$/, "") || "/cmsv6";
-  const payload = queryAndBody(input);
+  let payload = queryAndBody(input);
   const site = textOf(input.site) || textOf(payload.site);
 
   if (path === "/cmsv6/catalog" && method === "GET") {
@@ -235,11 +315,14 @@ export async function handleCmsv6Request(input: Cmsv6HandleInput): Promise<Cmsv6
     const config = await loadConfig(input);
     const session = await loadSsoSession(input);
     const publicConfig = publicCmsv6Config(config);
+    // Saved and enabled for this site (server default logins do not count).
+    const platformEnabled = site ? cmsv6StoredConfigEnabled(await input.kv.get(cmsv6ConfigKey(input.tenantId, site))) : false;
     return {
       status: 200,
       body: {
         ok: true,
         site,
+        platformEnabled,
         authMode: "sso",
         ssoUser: textOf(input.actor?.email) || textOf(input.actor?.name) || null,
         ssoConnected: Boolean(session?.jsession || publicConfig.sessionSet),
@@ -337,6 +420,18 @@ export async function handleCmsv6Request(input: Cmsv6HandleInput): Promise<Cmsv6
   const ready = await requireConfig(input, OPEN_DEVICE_READS.has(path) && method === "GET" || OPEN_DEVICE_READS.has(path) && method === "POST");
   if ("status" in ready) return ready;
   const config = ready.config;
+
+  if (path === "/cmsv6/platform-vehicles" && method === "GET") {
+    return listPlatformVehiclesForImport(input, config);
+  }
+
+  // Site isolation: every request below must name only this site's own devices.
+  const scope = input.deviceScope ? await input.deviceScope() : null;
+  if (scope) {
+    const checked = checkCmsv6RequestScope(path, payload, scope);
+    if (!checked.ok) return { status: checked.status, body: { ok: false, error: checked.error } };
+    payload = checked.payload;
+  }
   const device = textOf(payload.devIdno ?? payload.DevIDNO ?? payload.did ?? payload.deviceId ?? payload.imei ?? payload.cameraSerial);
   const vehicle = textOf(payload.vehiIdno ?? payload.PlateNum ?? payload.registration);
   const channel = Number(payload.channel ?? payload.Chn ?? payload.CHN ?? 0);
@@ -351,10 +446,17 @@ export async function handleCmsv6Request(input: Cmsv6HandleInput): Promise<Cmsv6
     return { status: result.ok ? 200 : 502, body: { ...result } };
   }
 
+  if (path === "/cmsv6/forwarding" && method === "GET") {
+    return { status: 200, body: await readForwardingStatus(input, payload) };
+  }
+
   if (path === "/cmsv6/vehicles" && method === "GET") {
     const result = await cmsv6Call(config, "StandardApiAction_queryUserVehicle", { language: config.language || "en" });
     let vehicles = result.ok ? flattenCmsv6Vehicles(result.data) : [];
-    if (!vehicles.length) {
+    if (scope) {
+      // Only this site's own standalone cameras, never the rest of the account.
+      vehicles = vehicles.filter((vehicle) => cmsv6VehicleInScope(scope, vehicle));
+    } else if (!vehicles.length) {
       // Company vehicle list needs a session. Live status still returns the Karongo MDVR.
       const knownDev = "020262202629";
       const knownPlate = "UBP-119H";
@@ -828,11 +930,17 @@ export async function resolveLiveStreamFromCmsv6(
   site: string,
   cameraId: string,
   channel: number,
-  userId = ""
+  userId = "",
+  options: { deviceScope?: () => Promise<Cmsv6DeviceScope> } = {}
 ): Promise<string> {
   const raw = await kv.get(cmsv6ConfigKey(tenantId, site));
   const config = parseCmsv6Config(raw ?? null) || { ...CMSV6_DEFAULT_CONFIG, site, enabled: true };
   if (!textOf(cameraId)) return "";
+  // Site isolation: a camera id from another site never opens a stream here.
+  if (options.deviceScope) {
+    const scope = await options.deviceScope().catch(() => null);
+    if (!scope || !checkCmsv6RequestScope("/cmsv6/live", { devIdno: cameraId }, scope).ok) return "";
+  }
   let jsession = textOf(config.jsession);
   if (!jsession && textOf(userId) && textOf(site)) {
     const sessionRaw = await kv.get(cmsv6SsoSessionKey(tenantId, site, userId));
@@ -846,6 +954,7 @@ export async function resolveLiveStreamFromCmsv6(
   const ready = {
     ...CMSV6_DEFAULT_CONFIG,
     ...config,
+    tenantId,
     jsession,
     enabled: true,
     baseUrl: textOf(config.baseUrl) || CMSV6_DEFAULT_CONFIG.baseUrl,

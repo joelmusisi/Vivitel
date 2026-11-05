@@ -32,6 +32,7 @@ import { registerAssetRoutes } from "./domains/assets/presentation/registerAsset
 import { registerDeviceCommandRoutes } from "./domains/device/presentation/registerDeviceCommandRoutes";
 import { registerCameraLiveSessionRoute } from "./domains/device/presentation/registerCameraLiveSessionRoute";
 import { registerCmsv6Routes, resolveLiveStreamFromCmsv6 } from "./domains/device/presentation/registerCmsv6Routes";
+import { matchStandaloneAssetForTerminal, type StandaloneAssetCandidate } from "./shared/cmsv6/standalone";
 import { registerIntercomAudioIngestRoute } from "./domains/device/presentation/registerIntercomAudioIngestRoute";
 import { registerDeviceOpsRoutes } from "./domains/device/presentation/registerDeviceOpsRoutes";
 import { registerSupportChatRoutes } from "./domains/device/presentation/registerSupportChatRoutes";
@@ -56,6 +57,7 @@ import { createTraccarPositionResolver, pickTraccarPositionAt } from "./infrastr
 import { registerTraccarConfigRoutes } from "./infrastructure/traccar/presentation/registerTraccarConfigRoutes";
 import { registerHealthRoutes } from "./presentation/health/registerHealthRoutes";
 import { registerJt808HealthRoutes } from "./presentation/health/registerJt808HealthRoutes";
+import { registerMaintenanceRoutes } from "./presentation/system/registerMaintenanceRoutes";
 import { createVpsMetrics, registerMetricsRoutes } from "./presentation/metrics/registerMetricsRoutes";
 import { createRateLimitMiddleware } from "./shared/http/createRateLimitMiddleware";
 import { buildAssetTelemetryArchiveKey } from "./shared/assetStoragePaths";
@@ -822,6 +824,46 @@ function storeTelemetryEventForTenant(tenant: string, body: any) {
   return telemetryServices.storeTelemetryEventForTenant(tenant, body);
 }
 
+// Standalone CMSV6 cameras: the CMSV6 server forwards their raw JT/T 808 to this listener.
+// Each frame's terminal ID resolves to its standalone asset and tenant; the candidate list
+// is re-read from sqlite at most once a minute.
+let standaloneAssetCandidates: { at: number; rows: StandaloneAssetCandidate[] } = { at: 0, rows: [] };
+
+function readStandaloneAssetCandidates(): StandaloneAssetCandidate[] {
+  if (Date.now() - standaloneAssetCandidates.at < 60_000) return standaloneAssetCandidates.rows;
+  let rows = standaloneAssetCandidates.rows;
+  try {
+    const listed = db
+      .prepare(`SELECT id, tenant_id, data, updated_at FROM assets WHERE data LIKE '%"standaloneMode":"yes"%' LIMIT 5000`)
+      .all() as Array<{ id?: string; tenant_id?: string; data?: string; updated_at?: string }>;
+    rows = listed.map((row) => {
+      const asset = (parseStoredJson(row.data) ?? {}) as Record<string, unknown>;
+      return {
+        tenantId: String(row.tenant_id ?? "").trim(),
+        asset: { ...asset, id: asset.id ?? row.id },
+        updatedAt: String(row.updated_at ?? "")
+      };
+    });
+  } catch {
+    // keep the previous list (sqlite unavailable or busy)
+  }
+  standaloneAssetCandidates = { at: Date.now(), rows };
+  return rows;
+}
+
+// One warning per ambiguous device every 10 minutes (frames arrive every few seconds).
+const ambiguousJt808LoggedAt = new Map<string, number>();
+
+function resolveJt808StandaloneTerminal(terminalId: string) {
+  return matchStandaloneAssetForTerminal(readStandaloneAssetCandidates(), terminalId, (matches) => {
+    const last = ambiguousJt808LoggedAt.get(terminalId) ?? 0;
+    if (Date.now() - last < 10 * 60_000) return;
+    ambiguousJt808LoggedAt.set(terminalId, Date.now());
+    const owners = matches.map((row) => `${row.tenantId}/${String(row.asset.site ?? "")}/${String(row.asset.id ?? "")}`);
+    console.warn(`[jt808] dropped frame for ${terminalId}: device id is on ${matches.length} standalone assets (${owners.join(", ")})`);
+  });
+}
+
 const telemetryTcpIngestors = createTelemetryTcpIngestors({
   teltonikaPort: TELEMETRY_TCP_PRIMARY_PORT,
   teltonikaDuplicatePorts: TELEMETRY_TCP_DUPLICATE_PORTS,
@@ -844,6 +886,7 @@ const telemetryTcpIngestors = createTelemetryTcpIngestors({
   pushConcoxTcpEvent,
   pushQueclinkTcpEvent,
   pushJt808Event,
+  resolveJt808StandaloneTerminal,
 });
 
 function startTeltonikaTcpIngest() {
@@ -875,6 +918,7 @@ const requireConfiguredWorkerApiKey = (req: any, res: any): boolean => {
 };
 
 registerOperationalWorkerStorageRoutes({ app, db, requireApiKey: requireConfiguredWorkerApiKey });
+registerMaintenanceRoutes({ app, db, requireApiKey: requireConfiguredWorkerApiKey });
 
 // US Traccar position forwarding → own SQLite file next to vivi.db; History reads trips from it.
 if (Database) {

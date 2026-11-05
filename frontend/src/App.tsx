@@ -26,6 +26,7 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { DesktopScaleRoot } from "./components/DesktopScaleRoot";
 import { ActionPermissionGate } from "./components/ActionPermissionGate";
 import { installIconTooltips } from "./utils/iconTooltips";
+import { primeCmsv6SitePlatform } from "./utils/cms808";
 import { FleetFilterProvider } from "./contexts/FleetFilterContext";
 import { DbProfileProvider } from "./contexts/DbProfileContext";
 import {
@@ -197,6 +198,12 @@ export function App() {
       window.removeEventListener("vivi:contextchange", bumpContextEpoch);
     };
   }, []);
+
+  // Cache whether the selected site runs its own CMSV6 platform (standalone cameras).
+  useEffect(() => {
+    if (!getApiKey()) return;
+    void primeCmsv6SitePlatform();
+  }, [contextEpoch]);
 
   useEffect(() => {
     if (!authed) {

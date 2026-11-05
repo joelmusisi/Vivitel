@@ -1191,6 +1191,32 @@ button,
   gap: 10px;
 }
 
+.maintenance-header-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: #dc2626;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.maintenance-login-notice {
+  width: 100%;
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid #b9dcf5;
+  background: #e8f4fd;
+  color: #0c4a6e;
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: center;
+}
+
 .topnav-icons-group {
   position: relative;
   display: flex;

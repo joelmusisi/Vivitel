@@ -4818,6 +4818,9 @@ export type Cmsv6Config = {
   language?: string;
   mediaHost?: string;
   mediaPort?: number;
+  /** Second address of the same CMSV6 platform, used while the main one is down. */
+  backupBaseUrl?: string;
+  backupMediaHost?: string;
   toMap?: number;
   positioningProtocol?: string;
   videoProtocol?: string;
@@ -4837,7 +4840,7 @@ export type Cmsv6Vehicle = {
 };
 
 export async function getCmsv6Config() {
-  return fetchJson<{ ok: boolean; config: Cmsv6Config; site?: string; authMode?: string; ssoUser?: string; ssoConnected?: boolean }>("/cmsv6/config");
+  return fetchJson<{ ok: boolean; config: Cmsv6Config; site?: string; authMode?: string; ssoUser?: string; ssoConnected?: boolean; platformEnabled?: boolean }>("/cmsv6/config");
 }
 
 export async function saveCmsv6Config(payload: Cmsv6Config) {
@@ -4865,6 +4868,38 @@ export async function connectCmsv6Sso(input?: { account?: string; password?: str
       ...(String(input?.password ?? "").trim() ? { password: String(input?.password ?? "").trim() } : {})
     })
   });
+}
+
+export type Cmsv6ForwardingStatus = {
+  ok: boolean;
+  devIdno?: string;
+  /** Newest fix that arrived as forwarded JT/T 808 on the VPS listener. */
+  lastJt808At?: string | null;
+  /** Newest fix stored by the API poll. */
+  lastApiFixAt?: string | null;
+  lastApiPoll?: { fetchedAt: string; fixAt: string | null } | null;
+  source?: "jt808" | "api" | "none";
+  error?: string;
+};
+
+export async function getCmsv6Forwarding(input: { devIdno: string; assetId?: string }) {
+  const params = new URLSearchParams({ devIdno: input.devIdno });
+  if (input.assetId) params.set("assetId", input.assetId);
+  return fetchJson<Cmsv6ForwardingStatus>(`/cmsv6/forwarding?${params.toString()}`);
+}
+
+export type Cmsv6PlatformVehicle = {
+  vehiIdno?: string;
+  devIdno?: string;
+  channels?: number;
+  installedAt?: string;
+  /** free = not a VIVI asset yet; this-site = already here; other-site = used by another site. */
+  link?: "free" | "this-site" | "other-site";
+};
+
+/** Account vehicles for the Platform card import (needs asset edit rights on the site). */
+export async function getCmsv6PlatformVehicles() {
+  return fetchJson<{ ok: boolean; vehicles?: Cmsv6PlatformVehicle[]; count?: number; error?: string }>("/cmsv6/platform-vehicles");
 }
 
 export async function getCmsv6Catalog() {

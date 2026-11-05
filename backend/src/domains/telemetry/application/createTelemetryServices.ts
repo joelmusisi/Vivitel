@@ -416,7 +416,11 @@ export function createTelemetryServices(deps: CreateTelemetryServicesDeps) {
     const imei = String(body?.imei ?? body?.uniqueId ?? body?.deviceUniqueId ?? body?.data?.imei ?? "").trim();
     const deviceId = String(body?.deviceId ?? body?.device?.id ?? "").trim();
     let id = String(body?.id ?? body?.assetId ?? body?.registration ?? deviceId ?? body?.deviceName ?? body?.device?.name ?? imei ?? "").trim();
-    if (imei) {
+    // Forwarded JT808 already resolved to a standalone CMSV6 asset by its device ID.
+    const cmsv6AssetId = String(body?.cmsv6AssetId ?? "").trim();
+    if (cmsv6AssetId) {
+      id = cmsv6AssetId;
+    } else if (imei) {
       const existingId = findExistingAssetIdByImei(tenant, imei);
       id = existingId || imei;
     }
@@ -601,10 +605,22 @@ export function createTelemetryServices(deps: CreateTelemetryServicesDeps) {
       JSON.stringify(storedAsset),
       now
     );
-    const eventId = generateId();
-    const eventPayload = { id: eventId, type: "telemetry", assetId: id, createdAt: now, data: storedAsset };
-    db.prepare("INSERT INTO telemetry_events (id, tenant_id, type, asset_id, imei, created_at, data) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(eventId, tenant, "telemetry", id, imei, now, JSON.stringify(eventPayload));
+    // A caller-supplied id (cms808:<asset>:<fix time>) dedupes the same CMSV6 fix arriving
+    // by API poll and by forwarded JT808; those rows are keyed by the fix time.
+    const sharedEventId = String(body?.eventId ?? "").trim();
+    const eventId = sharedEventId || generateId();
+    const eventCreatedAt = sharedEventId && deviceAtIso ? deviceAtIso : now;
+    const eventSource = String(body?.source ?? "").trim();
+    const eventPayload = {
+      id: eventId,
+      type: "telemetry",
+      ...(eventSource ? { source: eventSource } : {}),
+      assetId: id,
+      createdAt: eventCreatedAt,
+      data: storedAsset
+    };
+    db.prepare(`${sharedEventId ? "INSERT OR REPLACE" : "INSERT"} INTO telemetry_events (id, tenant_id, type, asset_id, imei, created_at, data) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run(eventId, tenant, "telemetry", id, imei, eventCreatedAt, JSON.stringify(eventPayload));
     void postgresMirror?.mirrorTelemetryWrite({
       tenantId: tenant,
       assetId: id,

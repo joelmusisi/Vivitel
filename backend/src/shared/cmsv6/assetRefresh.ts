@@ -144,7 +144,7 @@ async function loadPlatformConfig(kv: Kv, tenantId: string, site: string, actor?
     }
   }
   if (!text(config.password) && !jsession) return null;
-  return { ...config, jsession, account: text(config.account) || text(actor?.email) };
+  return { ...config, tenantId, jsession, account: text(config.account) || text(actor?.email) };
 }
 
 async function readCachedFix(kv: Kv, key: string): Promise<Cms808Fix | null | undefined> {

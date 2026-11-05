@@ -38,6 +38,8 @@ import {
 import {
   cms808TripSourceAvailable,
   CMS808_KNOWN_VEHICLE,
+  cmsv6StandaloneBypassesTraccar,
+  buildCms808TripPlaybackUrl,
   loadCms808TimelineTripsForDevice,
   loadCms808MileageDetail,
   mapCms808MileageRowsToTimelineTrips,
@@ -75,6 +77,9 @@ type TimelineTrip = {
   fuelUsed: string;
   /** Ignition-on span is the trip; `moving` legs inside it carry their own distance. */
   segments: { start: string; end: string; type: "moving" | "idle"; distanceKm?: number }[];
+  /** CMSV6 camera trips: device / plate for whole-trip video playback. */
+  cmsDevice?: string;
+  cmsPlate?: string;
 };
 
 type NotificationEvent = {
@@ -1758,6 +1763,8 @@ export default function TripTimeline() {
           const match = findMatch(searchPool) ?? findMatch(Array.isArray(assets) ? assets : []);
 
           timelineAsset = match && typeof match === "object" ? (match as Record<string, unknown>) : null;
+          // Standalone CMSV6 cameras (off ZA) have no Traccar device; trips load from CMSV6 below.
+          if (cmsv6StandaloneBypassesTraccar(timelineAsset)) return null;
 
           const directDeviceId = Number(match?.traccarDeviceId ?? match?.deviceId);
           if (Number.isFinite(directDeviceId) && directDeviceId > 0) return directDeviceId;
@@ -1776,7 +1783,10 @@ export default function TripTimeline() {
         const plateLooksKnown = /ubp-?119h/i.test(
           `${selectedRegistration} ${selectedAsset} ${String((timelineAsset as any)?.registration ?? "")}`
         );
-        if (cms808TripSourceAvailable() || plateLooksKnown) {
+        const standaloneAsset = cmsv6StandaloneBypassesTraccar(timelineAsset);
+        // Karongo's seed camera is never a fallback for another site's standalone asset.
+        const karongoFallback = cms808TripSourceAvailable() || plateLooksKnown;
+        if (karongoFallback || standaloneAsset) {
           const asset: Record<string, unknown> = timelineAsset ?? {};
           const plate = String(
             asset["vehiIdno"] ?? asset["registration"] ?? asset["plate"] ?? selectedRegistration ?? ""
@@ -1789,14 +1799,14 @@ export default function TripTimeline() {
             registration: plate || selectedRegistration,
             assetDescription: asset["assetDescription"] ?? selectedAsset
           }).catch(() => "");
-          const fallbackDevice = [asset["devIdno"], asset["deviceId"], imei, selectedRegistration, CMS808_KNOWN_VEHICLE.devIdno]
+          const fallbackDevice = [asset["devIdno"], asset["deviceId"], imei, selectedRegistration, karongoFallback ? CMS808_KNOWN_VEHICLE.devIdno : ""]
             .map((value) => String(value ?? "").replace(/^cms808:/i, "").trim())
             .find((value) => /^\d{6,}$/.test(value)) || "";
           const devIdno = resolved || fallbackDevice || (plateLooksKnown ? String(CMS808_KNOWN_VEHICLE.devIdno) : "");
           if (devIdno) {
             const fromDate = new Date(windowStartMs - padMs);
             const toDate = new Date(windowEndMs + padMs);
-            const plateOrKnown = plate || String(CMS808_KNOWN_VEHICLE.vehiIdno || "");
+            const plateOrKnown = plate || (karongoFallback ? String(CMS808_KNOWN_VEHICLE.vehiIdno || "") : "");
             let { trips: cmsTrips, trail } = await loadCms808TimelineTripsForDevice(
               devIdno,
               fromDate,
@@ -1841,7 +1851,9 @@ export default function TripTimeline() {
                 distance: `${trip.distanceKm.toFixed(2)} km`,
                 maxSpeed: `${trip.maxSpeedKph.toFixed(0)} km/h`,
                 fuelUsed: "N/A",
-                segments: trip.segments
+                segments: trip.segments,
+                cmsDevice: devIdno,
+                cmsPlate: plateOrKnown
               }));
               if (controller.signal.aborted) return;
               const sortedTrips = derivedTrips.sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
@@ -4350,7 +4362,9 @@ function TripBlock({
   onClose: () => void;
 }) {
   const blockRef = React.useRef<HTMLSpanElement | null>(null);
+  const popupRef = React.useRef<HTMLDivElement | null>(null);
   const [popupStyle, setPopupStyle] = React.useState<React.CSSProperties>({});
+  const [playbackBusy, setPlaybackBusy] = React.useState(false);
 
   React.useEffect(() => {
     if (!isOpen || !blockRef.current) return;
@@ -4373,6 +4387,7 @@ function TripBlock({
       const target = event.target as Node | null;
       if (!target) return;
       if (blockRef.current?.contains(target)) return;
+      if (popupRef.current?.contains(target)) return;
       onClose();
     };
     window.addEventListener("mousedown", handleOutside);
@@ -4396,13 +4411,38 @@ function TripBlock({
 
   const hasDriver = tripHasDriver(trip.driver);
 
+  // One continuous video for the whole ignition-on trip (the CMSV6 player joins the camera's files).
+  const playWholeTrip = () => {
+    const device = String(trip.cmsDevice ?? "").trim();
+    if (!device || playbackBusy) return;
+    const opened = window.open("", "_blank");
+    setPlaybackBusy(true);
+    void buildCms808TripPlaybackUrl(device, String(trip.cmsPlate ?? ""), trip)
+      .then((url) => {
+        if (url && opened) opened.location.href = url;
+        else opened?.close();
+      })
+      .catch(() => opened?.close())
+      .finally(() => setPlaybackBusy(false));
+  };
+
   const popup = isOpen ? ReactDOM.createPortal(
-    <div className="trip-tooltip-rich" style={popupStyle}>
+    <div ref={popupRef} className="trip-tooltip-rich" style={popupStyle}>
       <div className="trip-tooltip-driver">{normalizeDriverName(trip.driver)}</div>
       <div><span className="trip-tooltip-label">Start date:</span>{formatEAT(trip.start)}</div>
       <div><span className="trip-tooltip-label">End date:</span>{formatEAT(trip.end)}</div>
       <div><span className="trip-tooltip-label">Duration:</span>{trip.duration}</div>
       <div><span className="trip-tooltip-label">Distance:</span>{trip.distance}</div>
+      {trip.cmsDevice ? (
+        <button
+          type="button"
+          style={{ pointerEvents: "auto", marginTop: 8, width: "100%", cursor: playbackBusy ? "wait" : "pointer" }}
+          disabled={playbackBusy}
+          onClick={playWholeTrip}
+        >
+          {playbackBusy ? "Opening video…" : "▶ Play whole trip video"}
+        </button>
+      ) : null}
     </div>,
     document.body
   ) : null;

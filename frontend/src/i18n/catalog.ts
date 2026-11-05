@@ -51,6 +51,9 @@ export const LOGIN_STRINGS = [
 ] as const;
 
 export const SHELL_STRINGS = [
+  // Software-update notice (login box + header pill)
+  "We are currently performing a software update. You may experience intermittent connectivity while the update is in progress.",
+  "Software update in progress",
   // Top navigation
   "TRACK",
   "CONTROL",

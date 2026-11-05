@@ -6,6 +6,7 @@ import { phonePostLoginPath, POST_LOGIN_PATH_KEY, requiresMandatoryLogin, should
 import { isRegionId, readActiveRegion, rememberActiveRegion, REGION_IDS, REGION_SERVERS, type RegionId } from "../utils/regionServers";
 import { APP_VERSION } from "../appVersion";
 import LanguageSelect from "../components/LanguageSelect";
+import { MaintenanceLoginNotice } from "../components/MaintenanceNotice";
 import { useI18n } from "../i18n/useI18n";
 
 function InputIcon({ children }: { children: React.ReactNode }) {
@@ -233,6 +234,7 @@ export default function Login() {
           <div className="auth-card-brand">
             <ViviLogo variant="light" align="center" className="auth-logo auth-logo--wordmark" />
           </div>
+          <MaintenanceLoginNotice />
 
           <div className="auth-card__header">
             <div className="auth-card__title-row">

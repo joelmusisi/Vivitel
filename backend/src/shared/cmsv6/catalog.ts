@@ -1,6 +1,7 @@
 /**
  * CMSV6 / 808 GPS Web API catalog (Active Security Cloud Platform).
  * Source: http://host:8080/808gps/open/webApi.html
+ * Checked against https://fleetscontrol.com/808gps/open/webApi.html (CMSV6 7.37.2).
  *
  * Every documented clause is listed so the app can drive the platform
  * without operators opening the vendor UI.
@@ -229,29 +230,58 @@ export const CMSV6_ENDPOINTS: Cmsv6Endpoint[] = [
   { id: "mergeUserAccount", group: "User Management", title: "New User", kind: "action", action: "StandardApiAction_mergeUserAccount", method: "GET", requiresSession: true, params: [jsession, { name: "account", required: true, description: "Account" }, { name: "password", description: "Password" }, { name: "roleId", description: "Role" }, { name: "companyId", description: "Company" }] },
   { id: "findUserAccount", group: "User Management", title: "Find User", kind: "action", action: "StandardApiAction_findUserAccount", method: "GET", requiresSession: true, params: [jsession, { name: "account", description: "Account" }, { name: "id", description: "Id" }] },
   { id: "deleteUserAccount", group: "User Management", title: "Delete User", kind: "action", action: "StandardApiAction_deleteUserAccount", method: "GET", requiresSession: true, params: [jsession, { name: "id", required: true, description: "User id" }] },
-  { id: "getUserDevPermit", group: "User Management", title: "Obtain user device authorization", kind: "action", action: "StandardApiAction_getUserDevPermit", method: "GET", requiresSession: true, params: [jsession, { name: "userId", required: true, description: "User id" }] },
-  { id: "addUserDevPermit", group: "User Management", title: "Increase user device authorization", kind: "action", action: "StandardApiAction_addUserDevPermit", method: "GET", requiresSession: true, params: [jsession, { name: "userId", required: true, description: "User id" }, { name: "devIdno", required: true, description: "Devices" }] },
-  { id: "delUserDevPermit", group: "User Management", title: "Delete user device authorization", kind: "action", action: "StandardApiAction_delUserDevPermit", method: "GET", requiresSession: true, params: [jsession, { name: "userId", required: true, description: "User id" }, { name: "devIdno", required: true, description: "Devices" }] },
+  { id: "getUserDevPermit", group: "User Management", title: "Obtain user device authorization", kind: "action", action: "AccountAction_getUserDeviceAuthorization", method: "GET", requiresSession: true, params: [jsession] },
+  { id: "addUserDevPermit", group: "User Management", title: "Increase user device authorization", kind: "action", action: "AccountAction_addUserDeviceAuthorization", method: "GET", requiresSession: true, params: [jsession, { name: "account", required: true, description: "User account" }, { name: "id", required: true, description: "Vehicle id" }] },
+  { id: "delUserDevPermit", group: "User Management", title: "Delete user device authorization", kind: "action", action: "AccountAction_delUserDeviceAuthorization", method: "GET", requiresSession: true, params: [jsession, { name: "account", required: true, description: "User account" }, { name: "id", required: true, description: "Vehicle id" }] },
 
-  { id: "findDriverInfoByDeviceId", group: "Driver Management", title: "Inquire whether the driver of the vehicle has changed", kind: "action", action: "StandardApiAction_findDriverInfoByDeviceId", method: "GET", requiresSession: true, params: [jsession, { name: "devIdno", required: true, description: "Device" }] },
+  { id: "findDriverInfoByDeviceId", group: "Driver Management", title: "Inquire whether the driver of the vehicle has changed", kind: "action", action: "StandardApiAction_findDriverInfoByDeviceId", method: "GET", requiresSession: true, params: [jsession, { name: "devIdno", required: true, description: "Device" }, { name: "lastUpdateTime", required: true, description: "Last driver list download yyyy-MM-dd HH:mm:ss" }] },
   { id: "findVehicleInfoByDeviceId", group: "Driver Management", title: "Query the driver of the vehicle according to the equipment number", kind: "action", action: "StandardApiAction_findVehicleInfoByDeviceId", method: "GET", requiresSession: true, params: [jsession, { name: "devIdno", required: true, description: "Device" }] },
-  { id: "findVehicleInfoByDeviceJn", group: "Driver Management", title: "Query driver information based on qualification certificate", kind: "action", action: "StandardApiAction_findVehicleInfoByDeviceJn", method: "GET", requiresSession: true, params: [jsession, { name: "jn", required: true, description: "Certificate / licence" }] },
-  { id: "queryPunchCardRecode", group: "Driver Management", title: "Query Details Of Driver's Punch Card Record", kind: "action", action: "StandardApiAction_queryPunchCardRecode", method: "GET", requiresSession: true, params: [jsession, { name: "devIdno", description: "Device" }, ...timeRange, ...page] },
-  { id: "queryIdentifyAlarm", group: "Driver Management", title: "Query Identify Alarm", kind: "action", action: "StandardApiAction_queryIdentifyAlarm", method: "GET", requiresSession: true, params: [jsession, { name: "devIdno", description: "Device" }, ...timeRange, ...page] },
-  { id: "queryDriverList", group: "Driver Management", title: "Query Driver List", kind: "action", action: "StandardApiAction_queryDriverList", method: "GET", requiresSession: true, params: [jsession, { name: "name", description: "Name" }, ...page] },
-  { id: "mergeDriver", group: "Driver Management", title: "Add / modify driver", kind: "action", action: "StandardApiAction_mergeDriver", method: "POST", requiresSession: true, params: [jsession, { name: "name", required: true, description: "Driver name" }, { name: "jn", description: "Certificate" }, { name: "license", description: "Licence" }, { name: "phone", description: "Phone" }] },
-  { id: "findDriver", group: "Driver Management", title: "Find Driver", kind: "action", action: "StandardApiAction_findDriver", method: "GET", requiresSession: true, params: [jsession, { name: "id", description: "Id" }, { name: "name", description: "Name" }] },
-  { id: "deleteDriver", group: "Driver Management", title: "Delete driver", kind: "action", action: "StandardApiAction_deleteDriver", method: "GET", requiresSession: true, params: [jsession, { name: "id", required: true, description: "Driver id" }] },
-  { id: "uploadDriverImage", group: "Driver Management", title: "Upload image", kind: "action", action: "StandardApiAction_uploadImage", method: "POST", requiresSession: true, params: [jsession, { name: "id", required: true, description: "Driver id" }, { name: "image", required: true, description: "Image payload" }] },
+  { id: "findVehicleInfoByDeviceJn", group: "Driver Management", title: "Query driver information based on qualification certificate", kind: "action", action: "StandardApiAction_findVehicleInfoByDeviceJn", method: "GET", requiresSession: true, params: [jsession, { name: "type", required: true, description: "1 certificate code, 2 driver licence number" }, { name: "content", required: true, description: "Certificate code / licence number" }] },
+  { id: "queryPunchCardRecode", group: "Driver Management", title: "Query Details Of Driver's Punch Card Record", kind: "action", action: "StandardApiAction_queryPunchCardRecode", method: "GET", requiresSession: true, params: [jsession, { name: "vehiIdno", description: "Plates, comma separated" }, { name: "dids", description: "Driver ids, comma separated" }, ...timeRange, toMap, { name: "geoaddress", description: "1 resolve address" }, ...page] },
+  { id: "queryIdentifyAlarm", group: "Driver Management", title: "Query Identify Alarm", kind: "action", action: "StandardApiAction_queryIdentifyAlarm", method: "GET", requiresSession: true, params: [jsession, { name: "vehiIdno", description: "Plates, comma separated" }, { name: "dids", description: "Driver ids, comma separated" }, ...timeRange, toMap, { name: "geoaddress", description: "1 resolve address" }, ...page] },
+  { id: "queryDriverList", group: "Driver Management", title: "Query Driver List", kind: "action", action: "StandardApiAction_queryDriverList", method: "GET", requiresSession: true, params: [jsession, { name: "dName", description: "Driver name (fuzzy)" }] },
+  { id: "mergeDriver", group: "Driver Management", title: "Add / modify driver", kind: "action", action: "DriverAction_mergeDriver", method: "POST", requiresSession: true, params: [
+    jsession,
+    { name: "id", description: "Driver id (modify)" },
+    { name: "jobNum", required: true, description: "Driver work number" },
+    { name: "name", required: true, description: "Driver name" },
+    { name: "contact", required: true, description: "Contact" },
+    { name: "cardNumber", required: true, description: "ID number" },
+    { name: "sex", required: true, description: "1 male 2 female" },
+    { name: "licenseNum", required: true, description: "Driver licence number" },
+    { name: "licenseType", required: true, description: "Licence type" },
+    { name: "birth", required: true, description: "Date of birth" },
+    { name: "rushDate", required: true, description: "Licence issue date" },
+    { name: "startTime", required: true, description: "Certificate valid from" },
+    { name: "validity", required: true, description: "Licence expiry date" },
+    { name: "reminderDays", required: true, description: "Expiry reminder days" },
+    { name: "companyName", required: true, description: "Company name" },
+    { name: "vehiIDNO", description: "Plate number" },
+    { name: "facePhotoUrl", description: "Face photo (from upload image)" }
+  ] },
+  { id: "findDriver", group: "Driver Management", title: "Find Driver", kind: "action", action: "DriverAction_loadDriver", method: "GET", requiresSession: true, params: [jsession, { name: "id", required: true, description: "Driver id" }] },
+  { id: "deleteDriver", group: "Driver Management", title: "Delete driver", kind: "action", action: "DriverAction_deleteDriver", method: "GET", requiresSession: true, params: [jsession, { name: "id", required: true, description: "Driver ids, comma separated" }] },
+  { id: "uploadDriverImage", group: "Driver Management", title: "Upload image", kind: "action", action: "WebuploaderApiAction_ajaxAttachUploadDriver", method: "POST", requiresSession: true, params: [jsession, { name: "file", required: true, description: "Image file (multipart)" }] },
 
-  { id: "mergeSIMInfo", group: "SIM Management", title: "Add SIM", kind: "action", action: "StandardApiAction_mergeSIMInfo", method: "GET", requiresSession: true, params: [jsession, { name: "sim", required: true, description: "SIM number" }, { name: "companyId", description: "Company" }] },
-  { id: "findSIMInfo", group: "SIM Management", title: "Find SIM", kind: "action", action: "StandardApiAction_findSIMInfo", method: "GET", requiresSession: true, params: [jsession, { name: "sim", description: "SIM" }, { name: "id", description: "Id" }] },
+  { id: "mergeSIMInfo", group: "SIM Management", title: "Add SIM", kind: "action", action: "StandardApiAction_mergeSIMInfo", method: "GET", requiresSession: true, params: [
+    jsession,
+    { name: "id", description: "SIM id (modify)" },
+    { name: "cardNum", required: true, description: "SIM card number" },
+    { name: "companyName", required: true, description: "Company name" },
+    { name: "registrationTime", description: "yyyy-MM-dd HH:mm:ss" },
+    { name: "status", description: "0 disabled 1 enabled" },
+    { name: "remark", description: "Remark" },
+    { name: "city", description: "Issuing city" },
+    { name: "operator", description: "Operator" },
+    { name: "devIdno", description: "Device to bind" }
+  ] },
+  { id: "findSIMInfo", group: "SIM Management", title: "Find SIM", kind: "action", action: "StandardApiAction_findSIMInfo", method: "GET", requiresSession: true, params: [jsession, { name: "id", required: true, description: "SIM id" }] },
   { id: "deleteSIMInfo", group: "SIM Management", title: "Delete SIM", kind: "action", action: "StandardApiAction_deleteSIMInfo", method: "GET", requiresSession: true, params: [jsession, { name: "id", required: true, description: "SIM id" }] },
-  { id: "loadSIMInfos", group: "SIM Management", title: "Query SIM (paged)", kind: "action", action: "StandardApiAction_loadSIMInfos", method: "GET", requiresSession: true, params: [jsession, ...page, { name: "sim", description: "SIM filter" }] },
-  { id: "unbindingSIM", group: "SIM Management", title: "Unbind sim", kind: "action", action: "StandardApiAction_unbindingSIM", method: "GET", requiresSession: true, params: [jsession, { name: "id", required: true, description: "SIM id" }] },
+  { id: "loadSIMInfos", group: "SIM Management", title: "Query SIM (paged)", kind: "action", action: "StandardApiAction_loadSIMInfos", method: "GET", requiresSession: true, params: [jsession, ...page] },
+  { id: "unbindingSIM", group: "SIM Management", title: "Unbind sim", kind: "action", action: "StandardApiAction_unbindingSIM", method: "GET", requiresSession: true, params: [jsession, { name: "flag", description: "0 by SIM id (default), 1 by device number" }, { name: "id", required: true, description: "SIM id / device number" }] },
 
-  { id: "peopleSummary", group: "Reports", title: "Passenger Summary", kind: "action", action: "StandardApiAction_queryPeopleSummary", method: "GET", requiresSession: true, params: [jsession, { name: "devIdno", description: "Device" }, ...timeRange, ...page] },
-  { id: "peopleDetail", group: "Reports", title: "Passenger Detail", kind: "action", action: "StandardApiAction_queryPeopleDetail", method: "GET", requiresSession: true, params: [jsession, { name: "devIdno", description: "Device" }, ...timeRange, ...page] }
+  { id: "peopleSummary", group: "Reports", title: "Passenger Summary", kind: "action", action: "PeopleAction_peopleSummary", method: "GET", requiresSession: true, params: [jsession, ...timeRange, { name: "vehiIdnos", description: "Plates, comma separated (max 7 days)" }, ...page] },
+  { id: "peopleDetail", group: "Reports", title: "Passenger Detail", kind: "action", action: "PeopleAction_peopleDetail", method: "GET", requiresSession: true, params: [jsession, ...timeRange, { name: "vehiIdnos", required: true, description: "Plates, comma separated (max 7 days)" }, ...page] }
 ];
 
 export const CMSV6_ERROR_CODES: Record<number, string> = {
