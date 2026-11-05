@@ -170,6 +170,8 @@ function decodeConcoxGpsInfo(info: Buffer) {
   const west = (courseStatus & 0x0400) === 0x0400;
   const south = (courseStatus & 0x0800) === 0x0800;
   const heading = Number(courseStatus & 0x03ff);
+  // Course/status bit 12: GPS positioned (real-time fix) — Device Health "Lock state".
+  const valid = (courseStatus & 0x1000) === 0x1000;
   const latAbs = latRaw / 1_800_000;
   const lonAbs = lonRaw / 1_800_000;
 
@@ -180,6 +182,7 @@ function decodeConcoxGpsInfo(info: Buffer) {
     speed,
     heading,
     satellites: sats,
+    valid,
     timestamp
   };
 }
@@ -422,7 +425,12 @@ export function createTelemetryTcpIngestors(deps: CreateTelemetryTcpIngestorsDep
                       provider: "jt808",
                       messageId: parsed.msgId,
                       alarm: location.alarm,
-                      status: location.status
+                      status: location.status,
+                      // Device Health Diagnostics: ignition (ACC bit), GPS lock, odometer (m), GSM CSQ.
+                      ignition: location.ignition,
+                      valid: location.valid,
+                      ...(typeof location.odometerM === "number" ? { odometer: location.odometerM } : {}),
+                      ...(typeof location.rssi === "number" ? { rssi: location.rssi } : {})
                     }
                   };
                   const stored = storeTelemetryEventForTenant(tenant, body);
@@ -694,6 +702,7 @@ export function createTelemetryTcpIngestors(deps: CreateTelemetryTcpIngestorsDep
                   speed: gps.speed,
                   heading: gps.heading,
                   satellites: gps.satellites,
+                  valid: gps.valid,
                   timestamp: gps.timestamp,
                   provider: "concox",
                   protocol: `0x${protocol.toString(16)}`

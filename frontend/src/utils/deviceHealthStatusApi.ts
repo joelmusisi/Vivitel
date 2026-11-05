@@ -9,8 +9,12 @@ import {
   getTraccarGroups,
   getTraccarDevicesDetailed,
   getTraccarEvents,
+  getCmsv6Vehicles,
+  callCmsv6,
+  loadGpsIotLiveDevices,
   type TraccarDevice
 } from "./api";
+import { isCms808Server, isGpsIotServer } from "./regionServers";
 import { NO_SITE_LABEL, normalizeImei, type RawEvent, type RawPosition } from "./deviceHealthStatus";
 import { resolveAssetSiteName } from "./selectionScope";
 
@@ -35,17 +39,69 @@ const asArray = <T>(body: unknown, ...keys: string[]): T[] => {
   return [];
 };
 
-/** Unique IMEIs on all of the tenant's assets, every site, with each one's site (registration / asset ids are not returned). */
-export async function loadAssetImeis(options?: { force?: boolean }): Promise<{ imeis: string[]; siteByImei: Map<string, string> }> {
+/** Unique IMEIs on all of the tenant's assets, every site, with each one's site and asset record (Diagnostics columns). */
+export async function loadAssetImeis(
+  options?: { force?: boolean }
+): Promise<{ imeis: string[]; siteByImei: Map<string, string>; assetByImei: Map<string, Record<string, unknown>> }> {
   const assets = await getAssetsFromApi<Record<string, unknown>>({ force: options?.force }).catch(() => []);
   const siteByImei = new Map<string, string>();
+  const assetByImei = new Map<string, Record<string, unknown>>();
   for (const asset of Array.isArray(assets) ? assets : []) {
     const imei = normalizeImei(asset.imei);
     if (imei.length < MIN_IMEI_DIGITS) continue;
     const site = resolveAssetSiteName(asset);
-    if (!siteByImei.has(imei) || (site && !siteByImei.get(imei))) siteByImei.set(imei, site);
+    if (!siteByImei.has(imei) || (site && !siteByImei.get(imei))) {
+      siteByImei.set(imei, site);
+      assetByImei.set(imei, asset);
+    }
   }
-  return { imeis: [...siteByImei.keys()].sort(), siteByImei };
+  return { imeis: [...siteByImei.keys()].sort(), siteByImei, assetByImei };
+}
+
+/** CMSV6 getDeviceStatus accepts a comma-separated devIdno list; keep each call's URL short. */
+const CMSV6_STATUS_BATCH = 40;
+
+/**
+ * ZA CMS 808 / CMSV6: every vehicle's device with its latest status row (gt, sp, hx, lc, ol, s1 …),
+ * keyed by the device number's digits (an IMEI when the unit reports one). Empty on other servers.
+ */
+export async function loadCmsv6StatusByDevice(): Promise<Map<string, Record<string, unknown>>> {
+  const out = new Map<string, Record<string, unknown>>();
+  if (!isCms808Server()) return out;
+  const listed = await getCmsv6Vehicles().catch(() => null);
+  const vehicles = Array.isArray(listed?.vehicles) ? listed!.vehicles : [];
+  const byDevice = new Map<string, Record<string, unknown>>();
+  for (const vehicle of vehicles) {
+    const devIdno = String(vehicle.devIdno || vehicle.deviceId || "").trim();
+    if (devIdno) byDevice.set(devIdno, { ...vehicle });
+  }
+  const ids = [...byDevice.keys()];
+  for (let index = 0; index < ids.length; index += CMSV6_STATUS_BATCH) {
+    const batch = ids.slice(index, index + CMSV6_STATUS_BATCH);
+    const result = await callCmsv6<{ gps?: unknown }>(`/cmsv6/gps?devIdno=${encodeURIComponent(batch.join(","))}`).catch(() => null);
+    for (const row of asArray<Record<string, unknown>>(result?.gps)) {
+      const id = String(row?.id ?? row?.did ?? row?.devIdno ?? "").trim();
+      const vehicle = byDevice.get(id);
+      if (vehicle) byDevice.set(id, { ...vehicle, ...row });
+    }
+  }
+  for (const [devIdno, row] of byDevice) {
+    const key = normalizeImei(devIdno);
+    if (key.length >= MIN_IMEI_DIGITS) out.set(key, row);
+  }
+  return out;
+}
+
+/** UK hybrid: GPS IoT live devices by IMEI. Empty on other servers. */
+export async function loadGpsIotByImei(): Promise<Map<string, Record<string, unknown>>> {
+  const out = new Map<string, Record<string, unknown>>();
+  if (!isGpsIotServer()) return out;
+  const devices = await loadGpsIotLiveDevices().catch(() => []);
+  for (const device of devices) {
+    const imei = normalizeImei(device.imei);
+    if (imei.length >= MIN_IMEI_DIGITS) out.set(imei, device as unknown as Record<string, unknown>);
+  }
+  return out;
 }
 
 export type FleetDeviceRow = {
@@ -56,6 +112,12 @@ export type FleetDeviceRow = {
   site: string;
   device: TraccarDevice | null;
   position: RawPosition | null;
+  /** VIVI asset record (Diagnostics: description, registration, asset id, SIM). */
+  asset?: Record<string, unknown> | null;
+  /** ZA CMS 808 / CMSV6 status row merged with its vehicle. */
+  cmsv6?: Record<string, unknown> | null;
+  /** UK GPS IoT live device. */
+  gpsiot?: Record<string, unknown> | null;
 };
 
 /**
@@ -65,11 +127,14 @@ export type FleetDeviceRow = {
  */
 export async function loadFleetDevices(
   assetImeis: string[],
-  siteByImei: Map<string, string> = new Map()
+  siteByImei: Map<string, string> = new Map(),
+  assetByImei: Map<string, Record<string, unknown>> = new Map()
 ): Promise<{ rows: FleetDeviceRow[]; serverReachable: boolean }> {
-  const [detailed, groups] = await Promise.all([
+  const [detailed, groups, cmsv6ByDevice, gpsiotByImei] = await Promise.all([
     getTraccarDevicesDetailed().catch(() => ({ devices: [] as TraccarDevice[], unreachable: true })),
-    getTraccarGroups().catch(() => [])
+    getTraccarGroups().catch(() => []),
+    loadCmsv6StatusByDevice().catch(() => new Map<string, Record<string, unknown>>()),
+    loadGpsIotByImei().catch(() => new Map<string, Record<string, unknown>>())
   ]);
   const groupNameById = new Map<number, string>();
   for (const group of groups) {
@@ -92,13 +157,26 @@ export async function loadFleetDevices(
   }
 
   const onAsset = new Set(assetImeis);
-  const imeis = [...new Set([...assetImeis, ...byImei.keys()])].sort();
+  const imeis = [...new Set([...assetImeis, ...byImei.keys(), ...cmsv6ByDevice.keys(), ...gpsiotByImei.keys()])].sort();
   const rows = imeis.map((imei) => {
     const device = byImei.get(imei) ?? null;
     const position = device ? positionsById.get(Number(device.positionId)) ?? null : null;
+    const cmsv6 = cmsv6ByDevice.get(imei) ?? null;
     const site =
-      siteByImei.get(imei) || (device ? groupNameById.get(Number(device.groupId)) ?? "" : "") || NO_SITE_LABEL;
-    return { imei, onAsset: onAsset.has(imei), site, device, position };
+      siteByImei.get(imei) ||
+      (device ? groupNameById.get(Number(device.groupId)) ?? "" : "") ||
+      String(cmsv6?.company ?? "").trim() ||
+      NO_SITE_LABEL;
+    return {
+      imei,
+      onAsset: onAsset.has(imei),
+      site,
+      device,
+      position,
+      asset: assetByImei.get(imei) ?? null,
+      cmsv6,
+      gpsiot: gpsiotByImei.get(imei) ?? null
+    };
   });
   return { rows, serverReachable: !detailed.unreachable };
 }

@@ -29,6 +29,7 @@ import {
   type DeviceFeedStatus
 } from "../utils/deviceHealthStatusApi";
 import { showToast } from "../utils/toast";
+import { DIAG_FIELDS, DIAG_GROUPS, DIAG_GROUP_LABEL, type Diagnostics } from "../utils/deviceDiagnostics";
 import "./DeviceHealthModal.css";
 import "./DeviceHealthStatusModal.css";
 
@@ -39,6 +40,8 @@ type Props = {
   to: string;
   silentAfterMs: number;
   timeZone: string;
+  /** Installer Diagnostics fields from the list row (asset + every device source). */
+  diagnostics?: Diagnostics | null;
   onClose: () => void;
 };
 
@@ -231,7 +234,7 @@ function KeyValueTable({ record, timeZone, summary = [] }: { record: Record<stri
  * attributes (Teltonika IO, GSM, HDOP, voltages, CAN, alarms, raw hex when stored), every
  * event, the device record and the VIVI push-feed state. Nothing is filtered or whitelisted.
  */
-export default function DeviceHealthStatusModal({ imei, from, to, silentAfterMs, timeZone, onClose }: Props) {
+export default function DeviceHealthStatusModal({ imei, from, to, silentAfterMs, timeZone, diagnostics, onClose }: Props) {
   const [tab, setTab] = useState<Tab>("overview");
   const [fromInput, setFromInput] = useState(() => toLocalInput(from));
   const [toInput, setToInput] = useState(() => toLocalInput(to));
@@ -608,6 +611,30 @@ export default function DeviceHealthStatusModal({ imei, from, to, silentAfterMs,
                   )}
                 </div>
 
+
+                {diagnostics && (
+                  <div className="dhs-section">
+                    <div className="dhs-section-title">Diagnostics (installer view)</div>
+                    {DIAG_GROUPS.map((group) => (
+                      <div className="dhs-kv" key={group}>
+                        <div className="dhs-kv-row dhs-kv-summary">
+                          <span className="dhs-kv-key">{DIAG_GROUP_LABEL[group]}</span>
+                          <span className="dhs-kv-value" />
+                        </div>
+                        {DIAG_FIELDS.filter((field) => field.group === group).map((field) => {
+                          const value = diagnostics[field.key];
+                          const tone = value.tone === "good" ? "ok" : value.tone === "warn" || value.tone === "bad" ? value.tone : "";
+                          return (
+                            <div className={`dhs-kv-row${tone ? ` dhs-kv-${tone}` : ""}${value.tone === "na" ? " dhs-kv-na" : ""}`} key={field.key} title={field.help}>
+                              <span className="dhs-kv-key">{field.label}</span>
+                              <span className="dhs-kv-value">{value.text}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 <div className="dhs-section">
                   <div className="dhs-section-title">Device status and latest packet — every field</div>

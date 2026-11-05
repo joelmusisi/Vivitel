@@ -121,7 +121,11 @@ export function decodeJt808Location(body: Buffer) {
   if ((status & (1 << 2)) !== 0) lat = -Math.abs(lat);
   if ((status & (1 << 3)) !== 0) lon = -Math.abs(lon);
 
+  // Additional items (JT/T 808-2013 table 27): 0x01 mileage (0.1 km), 0x30 wireless signal
+  // strength (0–31 CSQ), 0x31 GNSS satellites. Device Health Diagnostics reads these.
   let satellites: number | undefined;
+  let odometerM: number | undefined;
+  let rssi: number | undefined;
   let pos = 28;
   while (pos + 2 <= body.length) {
     const itemId = body.readUInt8(pos);
@@ -131,10 +135,16 @@ export function decodeJt808Location(body: Buffer) {
     const value = body.subarray(pos, pos + len);
     pos += len;
     if (itemId === 0x31 && len >= 1) satellites = value.readUInt8(0);
+    else if (itemId === 0x01 && len >= 4) odometerM = value.readUInt32BE(0) * 100;
+    else if (itemId === 0x30 && len >= 1) rssi = value.readUInt8(0);
   }
 
+  // Status bits: 0 = ACC on (ignition), 1 = positioned (GPS fix).
+  const ignition = (status & 1) === 1;
+  const valid = (status & 2) === 2;
+
   const timestamp = new Date(Date.UTC(2000 + yy, Math.max(0, mm - 1), dd, hh, mi, ss)).toISOString();
-  return { alarm, status, lat, lon, altitude, speed, heading, satellites, timestamp };
+  return { alarm, status, lat, lon, altitude, speed, heading, satellites, timestamp, ignition, valid, odometerM, rssi };
 }
 
 export function parseJt808Frame(framePayload: Buffer) {
