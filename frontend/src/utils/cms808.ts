@@ -1,8 +1,19 @@
-import { callCmsv6, connectCmsv6Sso, formatTimestampForSite, getCmsv6Vehicles, type Cmsv6Vehicle, type SiteTimeZoneSettings } from "./api";
+import {
+  callCmsv6,
+  connectCmsv6Sso,
+  formatTimestampForSite,
+  getAssetsFromApi,
+  getCmsv6Config,
+  getCmsv6Vehicles,
+  type Cmsv6PlatformVehicle,
+  type Cmsv6Vehicle,
+  type SiteTimeZoneSettings
+} from "./api";
 import { movementFromSpeedKph } from "./assetTelemetryFields";
 import { isCms808Server, isTraccarOnlyServer } from "./regionServers";
+import { siteScopesMatch } from "./scopeIsolation";
 import { readScopeNaming } from "./selectionScope";
-import { readActiveSiteName } from "./tenantContext";
+import { readActiveSiteName, readActiveTenantId } from "./tenantContext";
 
 /** 808 GPS cameras belong under this site in the VIVI hierarchy. */
 export const CMS808_HIERARCHY_NAME = "Karongo";
@@ -56,15 +67,110 @@ export function cms808KarongoScopeSelected(extra: unknown[] = []): boolean {
   return karongoSiteSelected || hasExactCms808Hierarchy(extra) || hasExactCms808Hierarchy(namingParts);
 }
 
-export function cms808HierarchyActive(extra: unknown[] = []): boolean {
+/** The original ZA rule: za.* host and the Karongo hierarchy. Kept exactly as before. */
+export function cms808KarongoHierarchyActive(extra: unknown[] = []): boolean {
   if (!isCms808Server()) return false;
   return cms808KarongoScopeSelected(extra);
 }
 
-/** Trip Timeline / Historical: load CMS trips when Karongo is selected, even off za.* hosts. */
+// ---------------------------------------------------------------------------
+// CMSV6 platform per site. A site whose "808 GPS -> Platform" settings are saved and
+// enabled is a CMSV6 site on any server. The flag is cached per tenant + site so the
+// synchronous gates below can read it.
+// ---------------------------------------------------------------------------
+
+const CMSV6_SITE_FLAG_PREFIX = "vivi.cmsv6.platform:";
+
+const cmsv6SiteFlagKey = (site: string, tenantId: string) =>
+  `${CMSV6_SITE_FLAG_PREFIX}${token(tenantId) || "default"}|${token(site)}`;
+
+export function rememberCmsv6SitePlatform(enabled: boolean, site = readActiveSiteName(), tenantId = readActiveTenantId()) {
+  if (typeof window === "undefined" || !text(site)) return;
+  try {
+    if (enabled) window.localStorage.setItem(cmsv6SiteFlagKey(site, tenantId), "1");
+    else window.localStorage.removeItem(cmsv6SiteFlagKey(site, tenantId));
+  } catch {
+    // ignore quota / private mode
+  }
+}
+
+/** True when the selected site has its own enabled CMSV6 platform (any server). */
+export function cmsv6SitePlatformEnabled(site = readActiveSiteName(), tenantId = readActiveTenantId()): boolean {
+  if (typeof window === "undefined" || !text(site)) return false;
+  try {
+    return window.localStorage.getItem(cmsv6SiteFlagKey(site, tenantId)) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** Refresh the cached site flag from the backend (stored site config only, not server defaults). */
+export async function primeCmsv6SitePlatform(site = readActiveSiteName(), tenantId = readActiveTenantId()): Promise<boolean> {
+  if (!text(site)) return false;
+  try {
+    const result = await getCmsv6Config();
+    const enabled = Boolean(result?.ok && result?.platformEnabled);
+    rememberCmsv6SitePlatform(enabled, site, tenantId);
+    return enabled;
+  } catch {
+    return cmsv6SitePlatformEnabled(site, tenantId);
+  }
+}
+
+/**
+ * Standalone CMSV6 for a site off the ZA server. The ZA server keeps its CMS808 rules
+ * exactly as they were, so nothing here applies there.
+ */
+export function cmsv6StandaloneSiteActive(site = readActiveSiteName(), tenantId = readActiveTenantId()): boolean {
+  return !isCms808Server() && cmsv6SitePlatformEnabled(site, tenantId);
+}
+
+/**
+ * Site-level gate: CMSV6 data is in play for the active site. Karongo on ZA as before,
+ * or (off ZA) any site with an enabled CMSV6 platform. Per-asset routing still uses
+ * isCmsv6StandaloneAsset; assets that are not standalone stay on Traccar.
+ */
+export function cms808HierarchyActive(extra: unknown[] = []): boolean {
+  return cms808KarongoHierarchyActive(extra) || cmsv6StandaloneSiteActive();
+}
+
+/**
+ * Trip Timeline / Historical: load CMS trips when Karongo is selected, even off za.* hosts.
+ * Standalone assets on other sites are routed per asset with isCmsv6StandaloneAsset.
+ */
 export function cms808TripSourceAvailable(extra: unknown[] = []): boolean {
   if (isTraccarOnlyServer() && !cms808KarongoScopeSelected(extra)) return false;
   return cms808KarongoScopeSelected(extra) || isCms808Server();
+}
+
+const yesToken = (value: unknown) => ["yes", "true", "1"].includes(token(value));
+
+/**
+ * An asset set up as "Standalone camera" in Assets is a CMSV6 device: GPS, trips,
+ * alarms, video and reports come from CMSV6, never Traccar.
+ */
+export function isCmsv6StandaloneAsset(asset: { standaloneMode?: unknown; id?: unknown } | null | undefined): boolean {
+  if (!asset) return false;
+  return yesToken(asset.standaloneMode) || text(asset.id).toLowerCase().startsWith("cms808:");
+}
+
+/**
+ * Off the ZA server, standalone cameras never go to Traccar (feeds, lookups, compiles).
+ * On ZA nothing changes.
+ */
+export function cmsv6StandaloneBypassesTraccar(asset: { standaloneMode?: unknown; id?: unknown } | null | undefined): boolean {
+  return !isCms808Server() && isCmsv6StandaloneAsset(asset);
+}
+
+/** Assets the Traccar feeds must never touch: platform rows and standalone cameras. */
+export function isCmsv6SourcedAsset(asset: object | null | undefined): boolean {
+  if (!asset) return false;
+  return isCms808LiveAsset(asset as Parameters<typeof isCms808LiveAsset>[0]) || cmsv6StandaloneBypassesTraccar(asset as { standaloneMode?: unknown });
+}
+
+/** Karongo's seed camera is only offered where it always was (the ZA server). */
+export function cms808SeedVehicles(): Cmsv6Vehicle[] {
+  return isCms808Server() ? [CMS808_KNOWN_VEHICLE] : [];
 }
 
 export function cms808VehicleMatchesHierarchy(vehicle: Cmsv6Vehicle | null | undefined): boolean {
@@ -101,9 +207,24 @@ export const CMS808_KNOWN_GPS: Record<string, unknown> = {
 
 const cms808VehicleListCache = new Map<string, { until: number; value: Cmsv6Vehicle[] }>();
 
+/** Standalone assets of the active site (exact site match; scope isolation). */
+async function loadActiveSiteStandaloneAssets(): Promise<Record<string, unknown>[]> {
+  const site = readActiveSiteName();
+  if (!site) return [];
+  const assets = await getAssetsFromApi<Record<string, unknown>>().catch(() => [] as Record<string, unknown>[]);
+  return (Array.isArray(assets) ? assets : []).filter(
+    (asset) => isCmsv6StandaloneAsset(asset) && siteScopesMatch(text(asset.site), site)
+  );
+}
+
 export async function loadCms808VehiclesForActiveHierarchy(extra: unknown[] = []): Promise<Cmsv6Vehicle[]> {
-  // 808 is isolated to the ZA Karongo hierarchy. Other regions must remain empty.
-  if (isTraccarOnlyServer() || !cms808HierarchyActive(extra)) return [];
+  // Karongo on ZA keeps its own path. Any other site needs an enabled CMSV6 platform and
+  // only sees platform vehicles that match its own standalone assets.
+  if (!cms808KarongoHierarchyActive(extra)) {
+    if (!cmsv6StandaloneSiteActive()) return [];
+    return loadCmsv6StandaloneVehiclesForSite();
+  }
+  if (isTraccarOnlyServer()) return [];
 
   const cacheKey = [
     readActiveSiteName(),
@@ -131,10 +252,50 @@ export async function loadCms808VehiclesForActiveHierarchy(extra: unknown[] = []
   return remember(cms808HierarchyActive(extra) ? [CMS808_KNOWN_VEHICLE] : []);
 }
 
+async function loadCmsv6StandaloneVehiclesForSite(): Promise<Cmsv6Vehicle[]> {
+  const cacheKey = `site|${token(readActiveTenantId())}|${token(readActiveSiteName())}`;
+  const cached = cms808VehicleListCache.get(cacheKey);
+  if (cached && cached.until > Date.now()) return cached.value;
+  const assets = await loadActiveSiteStandaloneAssets();
+  let value: Cmsv6Vehicle[] = [];
+  if (assets.length) {
+    let platform: Cmsv6Vehicle[] = [];
+    try {
+      const result = await getCmsv6Vehicles();
+      platform = Array.isArray(result?.vehicles) ? result.vehicles : [];
+    } catch {
+      platform = [];
+    }
+    value = assets
+      .map((asset) => platform.find((vehicle) => cms808MatchesAsset(vehicle, asset)) ?? cmsv6VehicleFromStandaloneAsset(asset))
+      .filter((vehicle): vehicle is Cmsv6Vehicle => Boolean(vehicle));
+  }
+  cms808VehicleListCache.set(cacheKey, { until: Date.now() + 45_000, value });
+  return value;
+}
+
+/** A standalone asset the platform list did not return still polls by its device ID. */
+export function cmsv6VehicleFromStandaloneAsset(asset: Record<string, unknown>): Cmsv6Vehicle | null {
+  const device = [asset.cameraSerial, asset.imei, asset.assetId, asset.id]
+    .map((value) => text(value).replace(/^cms808:/i, ""))
+    .find((value) => /^\d{6,}$/.test(value));
+  if (!device) return null;
+  const plate = text(asset.registration || asset.assetDescription || asset.fleetNumber) || device;
+  return { vehiIdno: plate, vehicleId: plate, devIdno: device, deviceId: device, company: text(asset.site) };
+}
+
 export function cms808SiteName(): string {
   const site = text(readActiveSiteName());
   if (token(site) === token(CMS808_HIERARCHY_NAME)) return site;
+  if (site && cmsv6StandaloneSiteActive(site)) return site;
   return CMS808_HIERARCHY_NAME;
+}
+
+/** Database / organisation label for platform rows (Karongo keeps its fixed parent). */
+function cms808ParentName(site: string): string {
+  if (token(site) === token(CMS808_HIERARCHY_NAME)) return CMS808_PARENT_NAME;
+  const naming = readScopeNaming();
+  return text(naming.database) || text(naming.organisation) || CMS808_PARENT_NAME;
 }
 
 /** CMS 808 platform clocks are East Africa Time (UTC+3). */
@@ -791,6 +952,37 @@ export async function buildCms808PlaybackPlayerUrl(
   return text(opened?.url);
 }
 
+/**
+ * Playback window for one ignition-on trip. The camera stores video in short files; the
+ * CMSV6 player plays across them when given the whole begin/end range, so the trip plays
+ * as one continuous video. Times are in the platform clock like every other 808 range.
+ */
+export function cms808TripPlaybackWindow(
+  trip: { start?: unknown; end?: unknown },
+  paddingMs = 30_000
+): { begintime: string; endtime: string } | null {
+  const startMs = parseCms808TimeMs(trip.start);
+  const endMs = parseCms808TimeMs(trip.end);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return null;
+  const pad = Math.max(0, paddingMs);
+  return {
+    begintime: cms808FormatDateTime(new Date(startMs - pad)),
+    endtime: cms808FormatDateTime(new Date(endMs + pad))
+  };
+}
+
+/** Player URL for a whole trip (continuous, across the camera's recording files). */
+export async function buildCms808TripPlaybackUrl(
+  devIdno: string,
+  vehiIdno: string,
+  trip: { start?: unknown; end?: unknown },
+  channel?: number
+): Promise<string> {
+  const window = cms808TripPlaybackWindow(trip);
+  if (!window) return "";
+  return buildCms808PlaybackPlayerUrl(devIdno, vehiIdno, { ...window, channel });
+}
+
 export async function loadCms808PlaybackTrail(devIdno: string, from: Date, to: Date, vehiIdno = "") {
   const device = text(devIdno);
   if (!device) return [];
@@ -1316,8 +1508,8 @@ export function cms808VehicleToAssetRecord(vehicle: Cmsv6Vehicle, gps?: Record<s
     hasCamera: true,
     standaloneMode: "yes",
     site,
-    organisation: CMS808_PARENT_NAME,
-    database: CMS808_PARENT_NAME,
+    organisation: cms808ParentName(site),
+    database: cms808ParentName(site),
     company: vehicle.company,
     lastPosition,
     lastSeen: lastSeen || undefined,
@@ -1779,4 +1971,156 @@ export function normalizeCms808MovementReportName(reportName: string): string {
   if (/mileage\s*daily|daily\s*monthly/i.test(name)) return "Daily Movement Report";
   if (/mileage\s*monthly/i.test(name)) return "Summary Movement Report";
   return name;
+}
+
+// ---------------------------------------------------------------------------
+// CMSV6 platform servers. Picking one fills Base URL / media host / media port on the
+// 808 GPS → Platform card; "custom" keeps manual entry.
+// ---------------------------------------------------------------------------
+
+export type Cmsv6ServerPreset = {
+  id: string;
+  label: string;
+  baseUrl: string;
+  mediaHost: string;
+  /** Live video (HLS / FLV / RTSP). */
+  mediaPort: number;
+  /** Recorded playback and snapshots (used by the vendor player pages). */
+  playbackPort?: number;
+};
+
+export const CMSV6_SERVER_PRESETS: Cmsv6ServerPreset[] = [
+  {
+    id: "fleetscontrol",
+    label: "FleetsControl (fleetscontrol.com)",
+    baseUrl: "https://fleetscontrol.com",
+    mediaHost: "fleetscontrol.com",
+    mediaPort: 6604,
+    playbackPort: 6611
+  },
+  {
+    id: "hboiot",
+    label: "HBO IoT (legacy)",
+    baseUrl: "https://gps.hboiot.com:8088",
+    mediaHost: "gps.hboiot.com",
+    mediaPort: 6603
+  }
+];
+
+export const CMSV6_CUSTOM_SERVER_ID = "custom";
+
+const presetOrigin = (value: unknown) => {
+  const raw = text(value).replace(/\/+$/, "");
+  if (!raw) return "";
+  try {
+    return new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`).origin.toLowerCase();
+  } catch {
+    return token(raw);
+  }
+};
+
+/** The preset whose Base URL matches the saved config, or null (custom). */
+export function matchCmsv6ServerPreset(config: { baseUrl?: unknown } | null | undefined): Cmsv6ServerPreset | null {
+  const origin = presetOrigin(config?.baseUrl);
+  if (!origin) return null;
+  return CMSV6_SERVER_PRESETS.find((preset) => presetOrigin(preset.baseUrl) === origin) ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// Import CMSV6 vehicles as standalone assets of the selected site (Platform card).
+// ---------------------------------------------------------------------------
+
+export type Cmsv6SiteNaming = { dealer?: string; organisation?: string; database?: string; site: string };
+
+/**
+ * A VIVI standalone asset for one CMSV6 vehicle. The 12-digit device number is the camera
+ * serial (JT808 and API matching use it); MR700 vehicles often use it as the plate too.
+ */
+export function cmsv6StandaloneAssetFromVehicle(vehicle: Cmsv6PlatformVehicle, naming: Cmsv6SiteNaming): Record<string, unknown> | null {
+  const device = text(vehicle.devIdno).replace(/\D+/g, "");
+  if (device.length < 6 || !text(naming.site)) return null;
+  const plate = text(vehicle.vehiIdno) || device;
+  return {
+    id: `asset-cam-${device}`,
+    status: "available",
+    assetDescription: plate,
+    registration: plate,
+    fleetNumber: "",
+    imei: "",
+    cameraSerial: device,
+    standaloneMode: "yes",
+    hasCamera: "yes",
+    camera: "MiTAC",
+    cameraModel: "MR700",
+    cameraPositioningProtocol: "JT/T808",
+    cameraVideoProtocol: "JT/T1078",
+    ...(Number(vehicle.channels) > 0 ? { channelCount: Number(vehicle.channels) } : {}),
+    ...(text(vehicle.installedAt) ? { installDate: text(vehicle.installedAt) } : {}),
+    dealer: text(naming.dealer),
+    organisation: text(naming.organisation),
+    database: text(naming.database),
+    site: text(naming.site),
+    assetId: 0,
+    importedFrom: "cmsv6"
+  };
+}
+
+/** Vehicles the import may add: not yet a VIVI asset anywhere (other sites are never moved). */
+export function cmsv6ImportableVehicles(vehicles: Cmsv6PlatformVehicle[]): Cmsv6PlatformVehicle[] {
+  return (Array.isArray(vehicles) ? vehicles : []).filter((vehicle) => (vehicle.link ?? "free") === "free" && text(vehicle.devIdno));
+}
+
+export type Cmsv6ImportPlan = {
+  /** Existing assets of this site that carry the device id: turned into standalone cameras. */
+  link: Array<{ vehicle: Cmsv6PlatformVehicle; asset: Record<string, unknown>; patch: Record<string, unknown> }>;
+  /** Devices on no asset anywhere: new standalone assets. */
+  create: Cmsv6PlatformVehicle[];
+  /** Already a standalone camera here, or used by another site (left alone). */
+  skipped: Array<{ vehicle: Cmsv6PlatformVehicle; reason: "already-linked" | "other-site" }>;
+};
+
+const deviceKey = (value: unknown) => text(value).replace(/\D+/g, "").replace(/^0+/, "");
+
+/**
+ * Import plan for one site. A device whose 12-digit id is already an asset's IMEI, camera
+ * serial or plate in this site links to that asset (its IMEI is kept), so nothing is
+ * duplicated; only devices on no asset anywhere are created.
+ */
+export function planCmsv6Import(vehicles: Cmsv6PlatformVehicle[], siteAssets: Record<string, unknown>[], site: string): Cmsv6ImportPlan {
+  const plan: Cmsv6ImportPlan = { link: [], create: [], skipped: [] };
+  const inSite = (Array.isArray(siteAssets) ? siteAssets : []).filter((asset) => siteScopesMatch(text(asset.site), site));
+  for (const vehicle of Array.isArray(vehicles) ? vehicles : []) {
+    const key = deviceKey(vehicle.devIdno);
+    if (key.length < 6) continue;
+    if (vehicle.link === "other-site") {
+      plan.skipped.push({ vehicle, reason: "other-site" });
+      continue;
+    }
+    const asset = inSite.find((row) =>
+      [row.cameraSerial, row.imei, row.devIdno, row.registration].some((value) => deviceKey(value) === key)
+    );
+    if (asset) {
+      if (isCmsv6StandaloneAsset(asset) && deviceKey(asset.cameraSerial) === key) {
+        plan.skipped.push({ vehicle, reason: "already-linked" });
+        continue;
+      }
+      plan.link.push({
+        vehicle,
+        asset,
+        patch: {
+          ...asset,
+          standaloneMode: "yes",
+          hasCamera: "yes",
+          device: "",
+          cameraSerial: text(vehicle.devIdno),
+          cameraPositioningProtocol: text(asset.cameraPositioningProtocol) || "JT/T808",
+          cameraVideoProtocol: text(asset.cameraVideoProtocol) || "JT/T1078"
+        }
+      });
+      continue;
+    }
+    if ((vehicle.link ?? "free") === "free") plan.create.push(vehicle);
+    else plan.skipped.push({ vehicle, reason: "already-linked" });
+  }
+  return plan;
 }

@@ -146,11 +146,14 @@ import {
   cms808DisplayTime,
   cms808GpsTime,
   cms808HierarchyActive,
+  cms808KarongoHierarchyActive,
   cms808SiteName,
   cms808VehicleToAssetRecord,
   cms808VehicleToLiveRow,
   findCms808LiveMatch,
   isCms808LiveAsset,
+  isCmsv6SourcedAsset,
+  cmsv6StandaloneBypassesTraccar,
   loadCms808PlaybackTrail,
   buildCms808TimelineTrips,
   overlayCms808LiveFields,
@@ -239,6 +242,8 @@ type AssetRow = {
   telemetryAtMs?: number;
   lastMoveAtMs?: number;
   traccarDeviceId?: number;
+  /** "yes" for standalone CMSV6 cameras; Traccar feeds skip these rows. */
+  standaloneMode?: string;
 };
 
 type LocationRow = {
@@ -3932,7 +3937,7 @@ export default function LiveTracking() {
             })
           )
         ).filter((row): row is AssetRow => Boolean(row));
-        if (!rows.length && cms808HierarchyActive(cmsScope)) {
+        if (!rows.length && cms808KarongoHierarchyActive(cmsScope)) {
           rows.push(formatCms808LiveRow(cms808VehicleToLiveRow(CMS808_KNOWN_VEHICLE, null) as AssetRow, siteTimeZones));
         }
         if (!mounted) return rows;
@@ -4097,7 +4102,10 @@ export default function LiveTracking() {
               lng,
               telemetryAtMs: Number.isFinite(telemetryAtMs) ? telemetryAtMs : undefined,
               lastMoveAtMs,
-              traccarDeviceId: Number((asset as any).traccarDeviceId ?? (asset as any).deviceId) || undefined
+              traccarDeviceId: cmsv6StandaloneBypassesTraccar(asset as any)
+                ? undefined
+                : Number((asset as any).traccarDeviceId ?? (asset as any).deviceId) || undefined,
+              standaloneMode: cmsv6StandaloneBypassesTraccar(asset as any) ? "yes" : undefined
             } as AssetRow;
           })
         : [];
@@ -4219,7 +4227,7 @@ export default function LiveTracking() {
       if (!mounted) return;
       await ensureBindingFuelCache(allMapped);
       const withLive = allMapped.map((row) => {
-        if (isCms808LiveAsset(row)) return row;
+        if (isCmsv6SourcedAsset(row)) return row;
         const imei = normalizeImeiCandidate(row.imei);
         const snapshot = imei ? liveByImei.get(imei) : undefined;
         const merged = mergeTraccarLiveSnapshotIntoAssetRow(row, snapshot, siteTimeZones);
@@ -4351,6 +4359,7 @@ export default function LiveTracking() {
         noteRowWriter("http-live-poll");
         setAssetRows((prev) =>
           prev.map((row) => {
+            if (isCmsv6SourcedAsset(row)) return row;
             const imei = normalizeImeiCandidate(row.imei);
             const snapshot = imei ? liveByImei.get(imei) : undefined;
             const merged = mergeTraccarLiveSnapshotIntoAssetRow(row, snapshot, siteTimeZones);
@@ -4405,6 +4414,7 @@ export default function LiveTracking() {
           noteRowWriter("ws-live");
           setAssetRows((prev) =>
             prev.map((row) => {
+              if (isCmsv6SourcedAsset(row)) return row;
               const imei = normalizeImeiCandidate(row.imei);
               const snapshot = imei ? liveByImei.get(imei) : undefined;
               const merged = mergeTraccarLiveSnapshotIntoAssetRow(row, snapshot, siteTimeZonesRef.current);
@@ -4855,6 +4865,8 @@ export default function LiveTracking() {
   };
 
   const resolveTraccarDeviceId = async (asset: AssetRow): Promise<number | null> => {
+    // Standalone CMSV6 cameras have no Traccar device.
+    if (isCmsv6SourcedAsset(asset)) return null;
     const storedId = Number(asset.traccarDeviceId);
     if (Number.isFinite(storedId) && storedId > 0) return storedId;
 
@@ -5011,7 +5023,8 @@ export default function LiveTracking() {
       let changed = false;
       for (const asset of source) {
         let input = toLiveInput(asset);
-        if (useLiveFeed) {
+        // Standalone CMSV6 cameras off ZA are never fed from Traccar.
+        if (useLiveFeed && !isCmsv6SourcedAsset(asset)) {
           const imei = String(asset.imei ?? "").trim();
           const deviceId = String(asset.traccarDeviceId ?? "").trim();
           const row =

@@ -34,6 +34,7 @@ import {
   type ConfigurationGroupCompileResult,
   type ConfigGroupCompileAcceptanceRecord
 } from "../../utils/traccarBindingSync";
+import { cmsv6StandaloneBypassesTraccar } from "../../utils/cms808";
 import {
   countAssetsForConfigGroups,
   listAssetsForConfigGroup,
@@ -1740,6 +1741,8 @@ export default function ConfigAdmin() {
           current.map((item) => (assetStableKey(item) === row.assetKey ? nextAsset : item))
         );
         // Re-push compiled settings for this asset using effective (override or group) bindings.
+        // Standalone CMSV6 cameras are never compiled to Traccar.
+        if (cmsv6StandaloneBypassesTraccar(nextAsset)) continue;
         const effectiveGroup = effectiveGroupForAsset(group, nextAsset);
         await compileConfigurationGroupAssetToTraccar(effectiveGroup, row.assetKey);
       }
@@ -1831,6 +1834,7 @@ export default function ConfigAdmin() {
         let merged = baseResult;
         for (const assetKey of flaggedKeys) {
           const asset = findTenantAssetByKey(assetKey);
+          if (cmsv6StandaloneBypassesTraccar(asset)) continue;
           const effectiveGroup = effectiveGroupForAsset(group, asset);
           const assetResult = await compileConfigurationGroupAssetToTraccar(effectiveGroup, assetKey);
           if (!merged) {
@@ -1905,6 +1909,10 @@ export default function ConfigAdmin() {
     }
     const key = String(assetKey ?? "").trim();
     if (!key) return;
+    if (cmsv6StandaloneBypassesTraccar(findTenantAssetByKey(key))) {
+      showToast("Standalone cameras are configured on the CMSV6 platform; there is nothing to compile for them.", "info");
+      return;
+    }
     if (compilingGroupId || compilingAssetKey) {
       showToast("A compile is already running. You can keep using the page while it finishes.", "info");
       return;

@@ -15,11 +15,14 @@ export type Cmsv6CallResult = {
 
 const textOf = (value: unknown) => String(value ?? "").trim();
 
-export function cmsv6SessionCacheKey(config: Pick<Cmsv6PlatformConfig, "baseUrl" | "account" | "site">) {
-  return `${config.baseUrl}::${config.account}::${config.site || "default"}`.toLowerCase();
+type SessionScope = Pick<Cmsv6PlatformConfig, "baseUrl" | "account" | "site" | "tenantId">;
+
+/** Cached platform sessions are per tenant + site + account, never shared across tenants. */
+export function cmsv6SessionCacheKey(config: SessionScope) {
+  return `${config.tenantId || "-"}::${config.baseUrl}::${config.account}::${config.site || "default"}`.toLowerCase();
 }
 
-export function clearCmsv6Session(config: Pick<Cmsv6PlatformConfig, "baseUrl" | "account" | "site">) {
+export function clearCmsv6Session(config: SessionScope) {
   sessionCache.delete(cmsv6SessionCacheKey(config));
 }
 
@@ -35,6 +38,61 @@ function encodeParam(value: unknown) {
   return encodeURIComponent(textOf(value));
 }
 
+// ---------------------------------------------------------------------------
+// Backup platform address. With no backupBaseUrl set nothing below changes behaviour.
+// When the main address fails (network error, timeout, HTTP 5xx) the request is retried
+// on the backup, and the main one is skipped for a short while.
+// ---------------------------------------------------------------------------
+
+const PRIMARY_DOWN_MS = 2 * 60 * 1000;
+const FAILOVER_TIMEOUT_MS = 8000;
+const primaryDownUntil = new Map<string, number>();
+
+const baseKey = (value: unknown) => textOf(value).replace(/\/+$/, "").toLowerCase();
+
+function backupBaseOf(config: Pick<Cmsv6PlatformConfig, "baseUrl" | "backupBaseUrl">) {
+  const backup = textOf(config.backupBaseUrl).replace(/\/+$/, "");
+  return backup && baseKey(backup) !== baseKey(config.baseUrl) ? backup : "";
+}
+
+export function markCmsv6PrimaryDown(config: Pick<Cmsv6PlatformConfig, "baseUrl">, now = Date.now()) {
+  primaryDownUntil.set(baseKey(config.baseUrl), now + PRIMARY_DOWN_MS);
+}
+
+export function resetCmsv6Failover() {
+  primaryDownUntil.clear();
+}
+
+/** True while the main address is being skipped in favour of the backup. */
+export function cmsv6UsingBackup(config: Pick<Cmsv6PlatformConfig, "baseUrl" | "backupBaseUrl">, now = Date.now()) {
+  if (!backupBaseOf(config)) return false;
+  return Number(primaryDownUntil.get(baseKey(config.baseUrl)) ?? 0) > now;
+}
+
+/** Base URL and media host to hand to players right now (backup while the main one is down). */
+export function cmsv6ActiveEndpoints(config: Cmsv6PlatformConfig) {
+  if (!cmsv6UsingBackup(config)) return { baseUrl: config.baseUrl, mediaHost: textOf(config.mediaHost) };
+  const baseUrl = backupBaseOf(config);
+  let mediaHost = textOf(config.backupMediaHost);
+  if (!mediaHost) {
+    try {
+      mediaHost = new URL(baseUrl).hostname;
+    } catch {
+      mediaHost = textOf(config.mediaHost);
+    }
+  }
+  return { baseUrl, mediaHost };
+}
+
+function activeMediaHost(config: Cmsv6PlatformConfig) {
+  const active = cmsv6ActiveEndpoints(config);
+  return active.mediaHost || new URL(active.baseUrl).hostname;
+}
+
+/** A failure worth trying the backup for: no answer, or the server itself erroring. */
+const isServerFailure = (result: Cmsv6CallResult & { httpStatus?: number }) =>
+  !result.ok && (result.httpStatus === undefined || result.httpStatus >= 500);
+
 export function cmsv6Message(result: number, fallback = "") {
   return CMSV6_ERROR_CODES[result] || fallback || `Platform result ${result}`;
 }
@@ -45,11 +103,30 @@ export async function cmsv6RawRequest(
   params: Record<string, unknown> = {},
   method: "GET" | "POST" = "GET"
 ): Promise<Cmsv6CallResult> {
+  const backup = backupBaseOf(config);
+  if (!backup) return stripStatus(await requestOnce(config.baseUrl, action, params, method, 0));
+  if (!cmsv6UsingBackup(config)) {
+    const primary = await requestOnce(config.baseUrl, action, params, method, FAILOVER_TIMEOUT_MS);
+    if (!isServerFailure(primary)) return stripStatus(primary);
+    markCmsv6PrimaryDown(config);
+  }
+  return stripStatus(await requestOnce(backup, action, params, method, FAILOVER_TIMEOUT_MS));
+}
+
+const stripStatus = ({ httpStatus: _status, ...result }: Cmsv6CallResult & { httpStatus?: number }): Cmsv6CallResult => result;
+
+async function requestOnce(
+  baseUrl: string,
+  action: string,
+  params: Record<string, unknown>,
+  method: "GET" | "POST",
+  timeoutMs: number
+): Promise<Cmsv6CallResult & { httpStatus?: number }> {
   const fetchFn = (globalThis as any).fetch as typeof fetch | undefined;
   if (!fetchFn) {
     return { ok: false, result: 5, message: "Fetch is not available.", action, data: {} };
   }
-  const base = textOf(config.baseUrl).replace(/\/+$/, "");
+  const base = textOf(baseUrl).replace(/\/+$/, "");
   if (!base) {
     return { ok: false, result: 6, message: "Platform base URL is required.", action, data: {} };
   }
@@ -63,8 +140,11 @@ export async function cmsv6RawRequest(
     else body.set(key, textOf(value));
   }
 
+  const controller = timeoutMs > 0 && typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
     const resp = await fetchFn(url.toString(), {
+      ...(controller ? { signal: controller.signal } : {}),
       method,
       headers: method === "POST"
         ? { "content-type": "application/x-www-form-urlencoded;charset=utf-8", Accept: "application/json,text/plain;q=0.9,*/*;q=0.8" }
@@ -85,7 +165,8 @@ export async function cmsv6RawRequest(
       result: Number.isFinite(result) ? result : 5,
       message: cmsv6Message(Number.isFinite(result) ? result : 5, textOf(data.message ?? data.cmsserver ?? "")),
       action: normalized,
-      data
+      data,
+      httpStatus: resp.status
     };
   } catch (error: any) {
     return {
@@ -95,6 +176,8 @@ export async function cmsv6RawRequest(
       action: normalized,
       data: {}
     };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -151,7 +234,7 @@ export async function cmsv6Call(
 }
 
 export function buildCmsv6HlsUrl(config: Cmsv6PlatformConfig, jsession: string, devIdno: string, channel = 0, stream = 1) {
-  const host = textOf(config.mediaHost) || new URL(config.baseUrl).hostname;
+  const host = activeMediaHost(config);
   const ch = Math.max(0, Math.floor(Number(channel) || 0));
   const st = stream === 0 ? 0 : 1;
   const streamPort = Number(config.mediaPort) === 6603 ? 6604 : config.mediaPort;
@@ -159,21 +242,21 @@ export function buildCmsv6HlsUrl(config: Cmsv6PlatformConfig, jsession: string, 
 }
 
 export function buildCmsv6FlvUrl(config: Cmsv6PlatformConfig, jsession: string, devIdno: string, channel = 0, stream = 1) {
-  const host = textOf(config.mediaHost) || new URL(config.baseUrl).hostname;
+  const host = activeMediaHost(config);
   const ch = Math.max(0, Math.floor(Number(channel) || 0));
   const st = stream === 0 ? 0 : 1;
   return `http://${host}:${config.mediaPort}/3/3?AVType=1&jsession=${encodeParam(jsession)}&DevIDNO=${encodeParam(devIdno)}&Channel=${ch}&Stream=${st}`;
 }
 
 export function buildCmsv6RtspUrl(config: Cmsv6PlatformConfig, jsession: string, devIdno: string, channel = 0, stream = 1) {
-  const host = textOf(config.mediaHost) || new URL(config.baseUrl).hostname;
+  const host = activeMediaHost(config);
   const ch = Math.max(0, Math.floor(Number(channel) || 0));
   const st = stream === 0 ? 0 : 1;
   return `rtsp://${host}:${config.mediaPort}/3/3?AVType=1&jsession=${encodeParam(jsession)}&DevIDNO=${encodeParam(devIdno)}&Channel=${ch}&Stream=${st}`;
 }
 
 export function buildCmsv6RtmpUrl(config: Cmsv6PlatformConfig, jsession: string, devIdno: string, channel = 0, stream = 1) {
-  const host = textOf(config.mediaHost) || new URL(config.baseUrl).hostname;
+  const host = activeMediaHost(config);
   const ch = Math.max(0, Math.floor(Number(channel) || 0));
   const st = stream === 0 ? 0 : 1;
   return `rtmp://${host}:${config.mediaPort}/3/3?AVType=1&jsession=${encodeParam(jsession)}&DevIDNO=${encodeParam(devIdno)}&Channel=${ch}&Stream=${st}`;
@@ -184,7 +267,7 @@ export function buildCmsv6PlayerUrl(
   path: string,
   params: Record<string, unknown>
 ) {
-  const url = new URL(`${config.baseUrl.replace(/\/+$/, "")}/${path.replace(/^\//, "")}`);
+  const url = new URL(`${cmsv6ActiveEndpoints(config).baseUrl.replace(/\/+$/, "")}/${path.replace(/^\//, "")}`);
   for (const [key, value] of Object.entries(params)) {
     if (value === undefined || value === null || value === "") continue;
     url.searchParams.set(key, textOf(value));

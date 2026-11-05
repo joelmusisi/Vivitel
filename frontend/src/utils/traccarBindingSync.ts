@@ -64,6 +64,7 @@ import {
   selectStaleLocationOverspeedLinks
 } from "./locationOverspeed";
 import { isGpsIotServer } from "./regionServers";
+import { cmsv6StandaloneBypassesTraccar } from "./cms808";
 import {
   excludeForeignFuelAttributeIds,
   selectStaleFuelAttributeIds,
@@ -1286,7 +1287,10 @@ export async function syncDeviceBindingForConfigGroup(
     binding,
     libraryItems
   );
-  const groupAssets = listConfigGroupSiteAssets(group, assets ?? (await getAssetsFromApi<any>()));
+  // Standalone CMSV6 cameras are configured on CMSV6; never push them to Traccar.
+  const groupAssets = listConfigGroupSiteAssets(group, assets ?? (await getAssetsFromApi<any>())).filter(
+    (asset) => !cmsv6StandaloneBypassesTraccar(asset)
+  );
   const deviceType = String(binding.deviceType ?? "").trim().toLowerCase();
   const compiledAt = new Date().toISOString();
   const bindingAttrs =
@@ -1921,7 +1925,10 @@ export async function syncConfigurationGroupToTraccar(
     loadNotificationLibraryItemsForSite(site),
     getConfigurationGroups<ConfigGroupRecord>()
   ]);
-  const allGroupAssets = listConfigGroupSiteAssets(group, assets ?? [], allConfigGroups ?? []);
+  const listedGroupAssets = listConfigGroupSiteAssets(group, assets ?? [], allConfigGroups ?? []);
+  // Standalone CMSV6 cameras are configured on CMSV6; never compile them to Traccar.
+  const allGroupAssets = listedGroupAssets.filter((asset) => !cmsv6StandaloneBypassesTraccar(asset));
+  const onlyStandaloneAssets = listedGroupAssets.length > 0 && allGroupAssets.length === 0;
   const assetKeyFilter = new Set(
     (options?.assetKeys ?? []).map((key) => String(key ?? "").trim()).filter(Boolean)
   );
@@ -1934,10 +1941,12 @@ export async function syncConfigurationGroupToTraccar(
   }
   if (!groupAssets.length) {
     return {
-      ok: false,
-      errors: assetKeyFilter.size
-        ? ["Selected asset was not found in this configuration group."]
-        : ["No assets are assigned to this configuration group. Assign assets in Edit, save, then compile."],
+      ok: onlyStandaloneAssets,
+      errors: onlyStandaloneAssets
+        ? []
+        : assetKeyFilter.size
+          ? ["Selected asset was not found in this configuration group."]
+          : ["No assets are assigned to this configuration group. Assign assets in Edit, save, then compile."],
       attributesAttached: 0,
       eventsSynced: 0,
       scopes: 0,

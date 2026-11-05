@@ -35,6 +35,16 @@ import { handleHomeDashboardRequest } from "./shared/homeDashboardService";
 import { planMissingAssetIds } from "./shared/assets";
 import { refreshCms808AssetPositions } from "./shared/cmsv6/assetRefresh";
 import { handleCmsv6Request, resolveLiveStreamFromCmsv6 } from "./shared/cmsv6/handleRequest";
+import { cmsv6ConfigKey } from "./shared/cmsv6/storage";
+import {
+  cms808TelemetryEventId,
+  cmsv6StoredConfigEnabled,
+  isCmsv6StandaloneAssetRecord,
+  normalizeCmsv6DeviceId,
+  standaloneCmsv6RefreshTenants,
+  zaCms808RefreshTenants
+} from "./shared/cmsv6/standalone";
+import { buildCmsv6DeviceScope, cmsv6DeviceLinks, type Cmsv6DeviceScope } from "./shared/cmsv6/deviceScope";
 import { buildTraccarComputedAttributePayload as buildTraccarComputedAttributePayloadShared } from "./shared/traccarNotificationLibrarySync";
 import {
   readViviLibraryIdFromComputedItem,
@@ -2269,13 +2279,17 @@ async function decommissionDeviceForTenant(
     return { ok: false, status: 400, message: "Asset id could not be resolved." };
   }
 
+  // A standalone CMSV6 camera has no Traccar device: decommissioning it never deletes one.
+  const cmsv6Camera = isCmsv6StandaloneAssetRecord(asset);
   try {
     const completed = await completeDeviceDecommission({
       asset,
       assetId: resolvedAssetId,
       imei,
       removeTraccarDevice: (needle) =>
-        deleteTraccarDeviceByImei((path, init) => traccarFetch(env, path, init as RequestInit), needle),
+        cmsv6Camera
+          ? Promise.resolve({ removed: false, skipped: true })
+          : deleteTraccarDeviceByImei((path, init) => traccarFetch(env, path, init as RequestInit), needle),
       purgeOperationalTraces: (needle, assetKey, cameraSerial) =>
         purgeD1OperationalDeviceTraces(
           env.VIVI_D1,
@@ -2507,6 +2521,17 @@ async function processDeviceSyncJobs(env: Env, options?: { limit?: number; inclu
       payload = JSON.parse(String(row.payload ?? "{}"));
     } catch {
       payload = {};
+    }
+
+    // Standalone CMSV6 cameras and Traccar are separate systems: no Traccar device is ever
+    // created, updated or deleted for one (this also clears jobs queued before the switch).
+    if (isCmsv6StandaloneAssetRecord(payload)) {
+      await env.VIVI_D1.prepare(
+        "UPDATE device_sync_jobs SET status = 'done', error = ?1, updated_at = ?2 WHERE job_id = ?3 AND tenant_id = ?4"
+      )
+        .bind("skipped: standalone CMSV6 camera", new Date().toISOString(), String(row.job_id ?? ""), jobTenantId)
+        .run();
+      continue;
     }
 
     try {
@@ -6025,6 +6050,11 @@ async function importAssetsFromTraccar(
     const existingMatches = (await findAssetsByImei(env, tenantId, imei)) as unknown as Record<string, unknown>[];
     const existing = pickBestAssetForImei(existingMatches);
     const existingId = existing ? String((existing as any).id ?? id) : id;
+    // Standalone CMSV6 cameras belong to CMSV6; a Traccar device with the same id never touches them.
+    if (existing && isCmsv6StandaloneAssetRecord(existing)) {
+      skipped += 1;
+      continue;
+    }
 
     if (existing) {
       // Update path: refresh Traccar linkage + fill blank hierarchy only. Keep user edits.
@@ -7704,53 +7734,167 @@ async function refreshZaCms808Fleet(env: Env) {
   let tenants: string[] = [];
   try {
     const listed = await env.VIVI_D1.prepare(`SELECT DISTINCT tenant_id AS tenantId FROM assets`).all<{ tenantId?: string }>();
-    tenants = (listed.results ?? [])
-      .map((row) => String(row?.tenantId ?? "").trim())
-      .filter((id) => id.startsWith("region:za:"))
-      .slice(0, 6);
+    tenants = zaCms808RefreshTenants((listed.results ?? []).map((row) => String(row?.tenantId ?? "")));
   } catch {
     return;
   }
   for (const tenantId of tenants) {
     try {
       const assets = (await listEntity(env, "assets", tenantId)) as Record<string, unknown>[];
-      await refreshCms808AssetPositions({
-        kv: {
-          get: (key) => kvGetWithVpsFallback(env, key, tenantId),
-          set: async (key, value) => {
-            await kvPutWithVpsFallback(env, key, value, tenantId);
-          }
-        },
-        tenantId,
-        assets,
-        persist: async (patch) => {
-          await upsertAssetMerged(env, tenantId, patch);
-          // Keep each new 808 fix so dashboard trends survive beyond what the platform serves.
-          try {
-            const createdAt = String(patch.lastSeen ?? "").trim() || new Date().toISOString();
-            const assetId = String(patch.id ?? "").trim();
-            const eventId = `cms808:${assetId}:${createdAt}`;
-            await env.VIVI_D1.prepare(
-              "INSERT OR REPLACE INTO telemetry_events (id, tenant_id, type, asset_id, imei, created_at, data) VALUES (?, ?, ?, ?, ?, ?, ?)"
-            )
-              .bind(eventId, tenantId, "telemetry", assetId, String(patch.imei ?? ""), createdAt, JSON.stringify({ id: eventId, type: "telemetry", assetId, createdAt, data: patch }))
-              .run();
-          } catch {
-            // History is best effort.
-          }
-        }
-      });
-      // Positions only: clear the list cache but tell clients it is a position refresh,
-      // so open Live Tracking pages do not reload their whole asset list every 2 minutes.
-      await kvDeleteSafe(env, workerAssetsCacheKey(tenantId));
-      try {
-        await notifyRealtimeCatalog(env, tenantId, { reason: "positions" });
-      } catch {
-        // best-effort realtime fan-out
-      }
+      await refreshCmsv6FleetPositions(env, tenantId, assets);
     } catch {
       // One tenant must not stop the live 808 refresh for the others.
     }
+  }
+}
+
+/**
+ * Off ZA: may this caller use the site's CMSV6 data? Same rule as the Traccar device scope:
+ * no tenant access → no; tenant-wide roles → yes; otherwise the site must be one of the
+ * user's assigned sites (users with no site assignments keep tenant-wide access).
+ */
+async function cmsv6SiteAccessDenied(request: Request, env: Env, tenantId: string, site: string): Promise<Response | null> {
+  const actor = await readRbacActorContext(request, env, tenantId);
+  if (!actor) return forbidden();
+  if (actor.isAdmin || actor.isTenantAdmin || actor.isOwnSupport || actor.isDealerSupport || actor.isDatabaseSupport) return null;
+  if (!actor.userId) return forbidden();
+  const assigned = (await readAllAssignedSiteRefsForUser(env, actor.userId))
+    .filter((row) => row.tenantId === tenantId && row.siteName)
+    .map((row) => String(row.siteName));
+  if (!assigned.length) return null;
+  return site && assigned.some((name) => sitesMatch(site, name)) ? null : forbidden();
+}
+
+/** The site's own standalone devices (empty unless the site's CMSV6 platform is enabled). */
+async function loadCmsv6SiteScope(env: Env, tenantId: string, site: string): Promise<Cmsv6DeviceScope> {
+  const empty: Cmsv6DeviceScope = { deviceIds: new Set(), plates: new Set() };
+  if (!site) return empty;
+  const raw = await kvGetWithVpsFallback(env, cmsv6ConfigKey(tenantId, site), tenantId).catch(() => null);
+  if (!cmsv6StoredConfigEnabled(raw)) return empty;
+  const assets = ((await listEntity(env, "assets", tenantId)) ?? []) as Record<string, unknown>[];
+  return buildCmsv6DeviceScope(assets, site);
+}
+
+/** Which device ids are already on an asset (any field, any tenant): here or in another site. */
+async function readCmsv6DeviceLinks(env: Env, tenantId: string, site: string, deviceIds: string[]) {
+  const needles = Array.from(new Set(deviceIds.map((id) => normalizeCmsv6DeviceId(id)).filter(Boolean))).slice(0, 200);
+  const results: Array<{ tenantId?: string; data?: string }> = [];
+  for (let index = 0; index < needles.length; index += 20) {
+    const chunk = needles.slice(index, index + 20);
+    const listed = await env.VIVI_D1.prepare(
+      `SELECT tenant_id AS tenantId, data FROM assets WHERE ${chunk.map(() => "data LIKE ?").join(" OR ")} LIMIT 500`
+    )
+      .bind(...chunk.map((id) => `%${id}%`))
+      .all<{ tenantId?: string; data?: string }>();
+    results.push(...(listed.results ?? []));
+  }
+  const rows = results.map((row) => {
+    let asset: Record<string, unknown> = {};
+    try {
+      asset = JSON.parse(String(row.data ?? "{}"));
+    } catch {
+      asset = {};
+    }
+    return { tenantId: String(row.tenantId ?? ""), asset };
+  });
+  return cmsv6DeviceLinks(rows, tenantId, site);
+}
+
+/** Recent cms808 telemetry rows (API poll + forwarded JT808) for the forwarding status card. */
+async function readCmsv6TelemetryRows(env: Env, tenantId: string, assetIds: string[]) {
+  const ids = Array.from(new Set(assetIds.map((id) => String(id ?? "").trim()).filter(Boolean))).slice(0, 4);
+  if (!ids.length) return [];
+  try {
+    const placeholders = ids.map(() => "?").join(", ");
+    const listed = await env.VIVI_D1.prepare(
+      `SELECT id, created_at, data FROM telemetry_events WHERE tenant_id = ? AND asset_id IN (${placeholders}) AND id LIKE 'cms808:%' ORDER BY created_at DESC LIMIT 40`
+    )
+      .bind(tenantId, ...ids)
+      .all<{ id?: string; created_at?: string; data?: string }>();
+    return listed.results ?? [];
+  } catch {
+    return [];
+  }
+}
+
+/** Env whose KV partition matches the tenant's region (unprefixed ids are the US partition). */
+function envForStorageTenant(env: Env, tenantId: string): Env {
+  const match = String(tenantId ?? "").match(/^region:([a-z0-9]+):/i);
+  const region = match && isRegionId(String(match[1]).toLowerCase()) ? (String(match[1]).toLowerCase() as RegionId) : DEFAULT_REGION;
+  return { ...env, ViviTEL: createRegionScopedKv(env.ViviTEL, region) };
+}
+
+/**
+ * Standalone CMSV6 cameras on any server: API-poll fallback for tenants that have
+ * standalone assets in sites with an enabled CMSV6 platform. ZA tenants keep their own
+ * refresh above. Bounded (tenants, sites, devices) and failure-isolated per tenant.
+ */
+async function refreshStandaloneCmsv6Fleets(env: Env) {
+  let tenants: string[] = [];
+  try {
+    const listed = await env.VIVI_D1.prepare(
+      `SELECT DISTINCT tenant_id AS tenantId FROM assets WHERE data LIKE '%"standaloneMode":"yes"%'`
+    ).all<{ tenantId?: string }>();
+    tenants = standaloneCmsv6RefreshTenants((listed.results ?? []).map((row) => String(row?.tenantId ?? "")));
+  } catch {
+    return;
+  }
+  for (const tenantId of tenants) {
+    try {
+      const tenantEnv = envForStorageTenant(env, tenantId);
+      const assets = ((await listEntity(tenantEnv, "assets", tenantId)) as Record<string, unknown>[]).filter(
+        (asset) => isCmsv6StandaloneAssetRecord(asset)
+      );
+      const sites = Array.from(new Set(assets.map((asset) => String(asset.site ?? "").trim()).filter(Boolean))).slice(0, 6);
+      const enabledSites = new Set<string>();
+      for (const site of sites) {
+        const raw = await kvGetWithVpsFallback(tenantEnv, cmsv6ConfigKey(tenantId, site), tenantId).catch(() => null);
+        if (cmsv6StoredConfigEnabled(raw)) enabledSites.add(site);
+      }
+      const targets = assets.filter((asset) => enabledSites.has(String(asset.site ?? "").trim()));
+      if (!targets.length) continue;
+      await refreshCmsv6FleetPositions(tenantEnv, tenantId, targets);
+    } catch {
+      // One tenant must not stop the standalone refresh for the others.
+    }
+  }
+}
+
+async function refreshCmsv6FleetPositions(env: Env, tenantId: string, assets: Record<string, unknown>[]) {
+  await refreshCms808AssetPositions({
+    kv: {
+      get: (key) => kvGetWithVpsFallback(env, key, tenantId),
+      set: async (key, value) => {
+        await kvPutWithVpsFallback(env, key, value, tenantId);
+      }
+    },
+    tenantId,
+    assets,
+    persist: async (patch) => {
+      await upsertAssetMerged(env, tenantId, patch);
+      // Keep each new 808 fix so dashboard trends survive beyond what the platform serves.
+      // Same id as a forwarded JT808 frame for this fix, so the two paths never duplicate.
+      try {
+        const createdAt = String(patch.lastSeen ?? "").trim() || new Date().toISOString();
+        const assetId = String(patch.id ?? "").trim();
+        const eventId = cms808TelemetryEventId(assetId, createdAt);
+        await env.VIVI_D1.prepare(
+          "INSERT OR REPLACE INTO telemetry_events (id, tenant_id, type, asset_id, imei, created_at, data) VALUES (?, ?, ?, ?, ?, ?, ?)"
+        )
+          .bind(eventId, tenantId, "telemetry", assetId, String(patch.imei ?? ""), createdAt, JSON.stringify({ id: eventId, type: "telemetry", source: "api", assetId, createdAt, data: patch }))
+          .run();
+      } catch {
+        // History is best effort.
+      }
+    }
+  });
+  // Positions only: clear the list cache but tell clients it is a position refresh,
+  // so open Live Tracking pages do not reload their whole asset list every 2 minutes.
+  await kvDeleteSafe(env, workerAssetsCacheKey(tenantId));
+  try {
+    await notifyRealtimeCatalog(env, tenantId, { reason: "positions" });
+  } catch {
+    // best-effort realtime fan-out
   }
 }
 
@@ -7884,6 +8028,8 @@ export default {
       ViviTEL: createRegionScopedKv(env.ViviTEL, "za")
     };
     ctx.waitUntil(refreshZaCms808Fleet(zaEnv));
+    // Standalone CMSV6 cameras on other servers (sites with an enabled CMSV6 platform).
+    ctx.waitUntil(refreshStandaloneCmsv6Fleets(env));
   },
   async queue(batch: MessageBatch<any>, env: Env, ctx: ExecutionContext): Promise<void> {
     routeCloudflareStorage(env);
@@ -8056,13 +8202,25 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
       }
 
       if (url.pathname === "/cmsv6" || url.pathname.startsWith("/cmsv6/")) {
-        if (!regionUsesCms808(region)) {
-          return json({ error: "CMS808 is only available on the South Africa server" }, { status: 404 });
-        }
+        const zaCms808 = regionUsesCms808(region);
+        const cmsv6Path = url.pathname.replace(/\/+$/, "") || "/cmsv6";
         const auth = await requireApiKey(request, env);
         if (auth) return auth;
         const tenantId = getTenantId(request, url) || storageTenantId(region, "default");
         const site = String(request.headers.get("x-site-name") ?? url.searchParams.get("site") ?? "").trim();
+        if (!zaCms808) {
+          // Off ZA: only users with access to this site reach its CMSV6 settings or data.
+          const denied = await cmsv6SiteAccessDenied(request, env, tenantId, site);
+          if (denied) return denied;
+        }
+        // Off ZA, a site needs its own enabled CMSV6 platform. Settings and the catalog stay
+        // reachable so the platform can be configured in the first place.
+        if (!zaCms808 && cmsv6Path !== "/cmsv6/config" && cmsv6Path !== "/cmsv6/catalog") {
+          const raw = site ? await kvGetWithVpsFallback(env, cmsv6ConfigKey(tenantId, site), tenantId).catch(() => null) : null;
+          if (!cmsv6StoredConfigEnabled(raw)) {
+            return json({ error: "CMSV6 is not enabled for this site. Save the 808 GPS platform settings first." }, { status: 404 });
+          }
+        }
         const principal = await getPrincipal(request, env);
         let actor: { userId?: string; email?: string; name?: string } | undefined;
         if (principal.kind === "user") {
@@ -8093,7 +8251,19 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           tenantId,
           site: site || String(body.site ?? "").trim(),
           actor,
-          defaultLogin: { account: env.CMS808_ACCOUNT, password: env.CMS808_PASSWORD, baseUrl: env.CMS808_BASE_URL },
+          // The server's CMS808 login is the ZA Karongo account; other servers use their site's own.
+          defaultLogin: zaCms808 ? { account: env.CMS808_ACCOUNT, password: env.CMS808_PASSWORD, baseUrl: env.CMS808_BASE_URL } : undefined,
+          allowDefaultLogin: zaCms808,
+          telemetryRows: async (assetIds) => readCmsv6TelemetryRows(env, tenantId, assetIds),
+          // Off ZA every list and device request is confined to this site's standalone cameras.
+          deviceScope: zaCms808 ? undefined : () => loadCmsv6SiteScope(env, tenantId, site),
+          platformImport:
+            !zaCms808 && cmsv6Path === "/cmsv6/platform-vehicles"
+              ? {
+                  allowed: (await requireRbacPermission(request, env, tenantId, "/Track/fleet/assets", "edit")) === null,
+                  links: (deviceIds) => readCmsv6DeviceLinks(env, tenantId, site, deviceIds)
+                }
+              : undefined,
           kv: {
             get: (key) => kvGetWithVpsFallback(env, key, tenantId),
             set: async (key, value) => {
@@ -12625,7 +12795,10 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             let deviceSyncJob: { jobId: string; queuedAt: string } | null = null;
             let traccarSynced = false;
             let traccarError = "";
-            if (isSharedDemoDatabaseTenant(tenantId) && String((syncPayload as any).imei ?? "").trim()) {
+            // Off ZA, standalone CMSV6 cameras get their data from CMSV6: never create or sync a
+            // Traccar device for them (ZA keeps its existing path).
+            const cmsv6Camera = !regionUsesCms808(region) && isCmsv6StandaloneAssetRecord(syncPayload);
+            if (!cmsv6Camera && isSharedDemoDatabaseTenant(tenantId) && String((syncPayload as any).imei ?? "").trim()) {
               const syncedNow = await syncDeviceJobToTraccar(env, syncPayload, tenantId);
               traccarSynced = syncedNow.synced;
               traccarError = String(syncedNow.traccarError ?? "");
@@ -12640,7 +12813,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
                 await invalidateAssetsListCache(env, tenantId);
               }
             }
-            if (!traccarSynced) {
+            if (!traccarSynced && !cmsv6Camera) {
               try {
                 deviceSyncJob = await enqueueTraccarDeviceSyncJob(env, tenantId, result.id, syncPayload, "upsert");
               } catch {
@@ -12656,6 +12829,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
               asset: assetForResponse ?? { ...body, id: result.id },
               assetId: assignedAssetId,
               traccarSynced,
+              ...(cmsv6Camera ? { cmsv6Camera: true } : {}),
               ...(traccarError ? { traccarError } : {}),
               traccarSyncQueued: Boolean(deviceSyncJob),
               ...(deviceSyncJob ? { traccarSyncJobId: deviceSyncJob.jobId, traccarSyncQueuedAt: deviceSyncJob.queuedAt } : {}),
@@ -13075,7 +13249,9 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
               site,
               selectedCameraId,
               channel,
-              liveText(request.headers.get("x-vivi-user-id") ?? request.headers.get("x-vivi-user-email"))
+              liveText(request.headers.get("x-vivi-user-id") ?? request.headers.get("x-vivi-user-email")),
+              // Off ZA only the site's own standalone cameras can open a CMSV6 stream.
+              regionUsesCms808(region) ? {} : { deviceScope: () => loadCmsv6SiteScope(env, tenantId, site) }
             );
             if (cmsUrl) {
               streamUrl = cmsUrl;
