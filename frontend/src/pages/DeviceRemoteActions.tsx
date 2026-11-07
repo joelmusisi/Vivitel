@@ -1558,6 +1558,8 @@ import { readActiveSiteName } from "../utils/tenantContext";
 import { readScopeNaming } from "../utils/selectionScope";
 import { computeAssetDotStatus } from "../utils/assetStatus";
 import { showToast } from "../utils/toast";
+import { isCms808Server } from "../utils/regionServers";
+import { Cmsv6CompanyPanel } from "../components/Cmsv6CompanyPanel";
 import "../index.css";
 
 const formatForwardingTime = (value: string) => {
@@ -3465,6 +3467,10 @@ export default function DeviceRemoteActions() {
                                 Notification settings
                               </button>
                             </div>
+                            {/* Off ZA only: the site's CMSV6 company (VIVI hierarchy → CMSV6 companies). */}
+                            {!isCms808Server() && cms808PasswordSet ? (
+                              <Cmsv6CompanyPanel site={readActiveSiteName()} disabled={cms808Busy} />
+                            ) : null}
                           </div>
                         ) : null}
                         {active808Sub === "Device Settings" ? (

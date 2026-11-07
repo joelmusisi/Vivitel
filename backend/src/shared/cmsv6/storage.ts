@@ -1,4 +1,5 @@
 import { buildScopedKvKey } from "../scopeIsolation";
+import { normalizeCmsv6CompanyLink, type Cmsv6CompanyLink } from "./companyTypes";
 
 export const CMSV6_KV_BASE = "platform:cmsv6";
 
@@ -23,6 +24,11 @@ export type Cmsv6PlatformConfig = {
   positioningProtocol: string;
   videoProtocol: string;
   updatedAt?: string;
+  /**
+   * The CMSV6 company this site's standalone cameras sit under (off ZA). Stored by id;
+   * only the company-link routes change it, never a settings save from the browser.
+   */
+  companyLink?: Cmsv6CompanyLink;
   /** Runtime only (never stored): the tenant this config was loaded for. */
   tenantId?: string;
 };
@@ -112,8 +118,14 @@ export function normalizeCmsv6Config(input: Record<string, unknown>, previous?: 
     toMap: Number.isFinite(toMap) ? Math.floor(toMap) : 2,
     positioningProtocol: String(input.positioningProtocol ?? previous?.positioningProtocol ?? "JT/T808").trim() || "JT/T808",
     videoProtocol: String(input.videoProtocol ?? previous?.videoProtocol ?? "JT/T1078").trim() || "JT/T1078",
+    ...companyLinkField(input.companyLink === undefined ? previous?.companyLink : input.companyLink),
     updatedAt: new Date().toISOString()
   };
+}
+
+function companyLinkField(raw: unknown): { companyLink?: Cmsv6CompanyLink } {
+  const link = normalizeCmsv6CompanyLink(raw);
+  return link ? { companyLink: link } : {};
 }
 
 export function parseCmsv6Config(raw: string | null | undefined): Cmsv6PlatformConfig | null {

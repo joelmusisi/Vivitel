@@ -128,7 +128,7 @@ function looksLikeCmsAsset(asset: Record<string, unknown>) {
   return /808|mdvr|jtt808|jt\/t808|1078/.test(hay);
 }
 
-async function loadPlatformConfig(kv: Kv, tenantId: string, site: string, actor?: Cms808Actor): Promise<Cmsv6PlatformConfig | null> {
+export async function loadPlatformConfig(kv: Kv, tenantId: string, site: string, actor?: Cms808Actor): Promise<Cmsv6PlatformConfig | null> {
   const raw = await kv.get(cmsv6ConfigKey(tenantId, site));
   const parsed = parseCmsv6Config(raw ?? null);
   const config = parsed ? { ...parsed, site: parsed.site || site } : null;

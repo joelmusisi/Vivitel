@@ -20,6 +20,8 @@ import { cmsv6ObjectRows } from "./rows";
 import { flattenCmsv6Vehicles } from "./vehicles";
 import { cmsv6StoredConfigEnabled, normalizeCmsv6DeviceId, padCmsv6DeviceId, summarizeCmsv6Forwarding } from "./standalone";
 import { checkCmsv6RequestScope, cmsv6VehicleInScope, type Cmsv6DeviceLink, type Cmsv6DeviceScope } from "./deviceScope";
+import { cmsv6PassthroughRefused, handleCmsv6RuleRoute, type Cmsv6RuleRouteContext } from "./ruleRoutes";
+import { handleCmsv6CompanyRoute, isCmsv6CompanyPath, type Cmsv6CompanyAdmin } from "./companyRoutes";
 
 export type Cmsv6Kv = {
   get: (key: string) => Promise<string | null | undefined>;
@@ -57,6 +59,11 @@ export type Cmsv6HandleInput = {
   deviceScope?: () => Promise<Cmsv6DeviceScope>;
   /** "Import CMSV6 vehicles" on the Platform card: needs asset edit rights on the site. */
   platformImport?: { allowed: boolean; links: (deviceIds: string[]) => Promise<Map<string, Cmsv6DeviceLink>> };
+  /** Off ZA: VIVI linkage rules (per-site registry) and stored CMSV6 alarm events. */
+  rules?: Cmsv6RuleRouteContext["rules"];
+  alarmEvents?: Cmsv6RuleRouteContext["alarmEvents"];
+  /** Off ZA: the site's CMSV6 company link (VIVI hierarchy → CMSV6 companies). Unset on ZA. */
+  companyAdmin?: Cmsv6CompanyAdmin;
 };
 
 export type Cmsv6HandleOutput = {
@@ -342,7 +349,9 @@ export async function handleCmsv6Request(input: Cmsv6HandleInput): Promise<Cmsv6
       return { status: 400, body: { ok: false, error: "Site is required. CMS 808 platform settings are stored per site." } };
     }
     const previous = await loadConfig({ ...input, site });
-    const next = normalizeCmsv6Config({ ...payload, site, enabled: payload.enabled ?? true, authMode: "sso" }, previous);
+    // The company link only changes through /cmsv6/company/*, never through a settings save.
+    const { companyLink: _companyLink, ...settings } = payload;
+    const next = normalizeCmsv6Config({ ...settings, site, enabled: payload.enabled ?? true, authMode: "sso" }, previous);
     await input.kv.set(cmsv6ConfigKey(input.tenantId, site), JSON.stringify(next));
     return { status: 200, body: { ok: true, stored: true, authMode: "sso", config: publicCmsv6Config(next) } };
   }
@@ -428,8 +437,25 @@ export async function handleCmsv6Request(input: Cmsv6HandleInput): Promise<Cmsv6
     return listPlatformVehiclesForImport(input, config);
   }
 
+  if (isCmsv6CompanyPath(path)) {
+    return handleCmsv6CompanyRoute({ ...input, site }, config, path, method, payload);
+  }
+
   // Site isolation: every request below must name only this site's own devices.
   const scope = input.deviceScope ? await input.deviceScope() : null;
+  const ruleRoute = await handleCmsv6RuleRoute({
+    path,
+    method,
+    payload,
+    tenantId: input.tenantId,
+    site,
+    config,
+    scope,
+    context: { rules: input.rules, alarmEvents: input.alarmEvents }
+  });
+  if (ruleRoute) return ruleRoute;
+  const passthroughRefused = cmsv6PassthroughRefused(path, payload, Boolean(scope));
+  if (passthroughRefused) return passthroughRefused;
   if (scope) {
     const checked = checkCmsv6RequestScope(path, payload, scope);
     if (!checked.ok) return { status: checked.status, body: { ok: false, error: checked.error } };
