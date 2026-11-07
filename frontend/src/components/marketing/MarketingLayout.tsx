@@ -132,7 +132,8 @@ export default function MarketingLayout() {
 
         <div className="marketing-footer__legal">
           <Link to="/company/about">Site map</Link>
-          <Link to="/company/about">Terms & privacy</Link>
+          {/* Static page (frontend/public/privacy.html), so a full page load rather than a router link. */}
+          <a href="/privacy">Privacy policy</a>
           <Link to="/support">Digital accessibility</Link>
         </div>
 

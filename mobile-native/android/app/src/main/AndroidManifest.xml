@@ -51,6 +51,11 @@
         </intent-filter>
       </activity>
 
+      <!-- Google Maps SDK key for the live map (react-native-maps); value comes from app/build.gradle. -->
+      <meta-data
+        android:name="com.google.android.geo.API_KEY"
+        android:value="${mapsApiKey}" />
+
       <!-- Default look for FCM notifications drawn by the OS while the app is backgrounded. -->
       <meta-data
         android:name="com.google.firebase.messaging.default_notification_color"

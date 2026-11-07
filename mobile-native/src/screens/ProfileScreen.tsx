@@ -11,7 +11,7 @@ import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { refreshAuthMe } from "../api/auth";
 import { fetchHierarchy, type HierarchyDealer } from "../api/fleet";
-import { APP_NAME } from "../config";
+import { APP_NAME, PRIVACY_POLICY_URL } from "../config";
 import { useAuth } from "../context/AuthContext";
 import type { MainStackParamList } from "../navigation/types";
 import { getLastLoginEmail } from "../storage/session";

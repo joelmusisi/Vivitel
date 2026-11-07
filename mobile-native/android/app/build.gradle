@@ -22,6 +22,21 @@ if (keystorePropertiesFile.exists()) {
     if (System.getenv(envName)) keystoreProperties[key] = System.getenv(envName)
 }
 
+// Google Maps SDK key. react-native-maps draws the live map with the Google Maps SDK on Android, which
+// crashes on start without a com.google.android.geo.API_KEY entry. Set VIVI_MAPS_API_KEY, or
+// viviMapsApiKey in android/gradle.properties or ~/.gradle/gradle.properties. Without one, local builds
+// get a placeholder (so the map opens instead of crashing) and bundleRelease stops.
+def viviMapsApiKey = System.getenv("VIVI_MAPS_API_KEY") ?: findProperty("viviMapsApiKey") ?: ""
+
+// Play bundles must have a real Maps key and the upload key; fail early instead of shipping a broken bundle.
+gradle.taskGraph.whenReady { graph ->
+    if (!graph.allTasks.any { it.name.startsWith("bundleRelease") }) return
+    def missing = []
+    if (!viviMapsApiKey) missing << "VIVI_MAPS_API_KEY (or viviMapsApiKey)"
+    if (!keystoreProperties["storeFile"]) missing << "upload key (android/keystore.properties or VIVI_UPLOAD_*)"
+    if (missing) throw new GradleException("bundleRelease needs: " + missing.join(", ") + ". See mobile-native/PLAY_STORE_CHECKLIST.md.")
+}
+
 // Play release version. versionCode must go up by one for every upload to Play Console;
 // override per build with -PviviVersionCode=2 -PviviVersionName=1.0.1.
 def viviVersionCode = (findProperty("viviVersionCode") ?: "1").toInteger()

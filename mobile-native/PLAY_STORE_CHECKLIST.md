@@ -5,15 +5,18 @@ Steps marked **(you)** happen in your Google accounts; nothing here uploads or s
 
 ## 0. Before the first upload
 
-- [ ] **Privacy policy page (blocker).** Play needs a public URL. There is no privacy policy page yet
-      (the marketing footer's "Terms & privacy" points at `/company/about`). Publish one, for example
-      `https://us.vivitelematics.ca/privacy`. Don't use `https://vivitelematics.com` until its SSL
-      certificate is renewed. The policy must cover what is listed in the Data safety section below,
-      plus the contact `care@vivitelematics.com`.
-- [ ] **Live map on a real phone.** `react-native-maps` on Android runs on the Google Maps SDK, and
-      there is no `com.google.android.geo.API_KEY` in `AndroidManifest.xml`. If the Live map tab
-      crashes or stays blank, add a Maps SDK for Android key (restricted to `com.vivitel.telematics`
-      and the upload and Play signing SHA-1s) before release.
+- [ ] **Privacy policy.** It's in `frontend/public/privacy.html`, served at
+      **`https://us.vivitelematics.ca/privacy`** once the frontend is deployed, and linked from the website
+      footer and the app's Profile screen. Open the URL after deploying and give it to Play Console.
+      Have someone responsible for legal read it first, especially retention and the countries you operate in.
+- [ ] **Google Maps key (needed for the live map).** On Android, `react-native-maps` uses the Google Maps SDK, which
+      crashes without a key. The build now always adds the manifest entry: local builds get a placeholder so
+      nothing crashes, and `bundleRelease` stops until you provide a real key:
+      1. In Google Cloud Console (the Firebase project works), enable **Maps SDK for Android** and create an API key.
+         Restrict it to Android apps, `com.vivitel.telematics`, with the SHA-1 of the upload key and of the Play app
+         signing key. Mobile Maps SDK map loads are free of charge.
+      2. Add `viviMapsApiKey=AIza...` to `~/.gradle/gradle.properties` (keeps it out of git), or set the
+         `VIVI_MAPS_API_KEY` environment variable.
 - [ ] **Firebase (for push).** Create the Firebase project and Android app `com.vivitel.telematics`,
       put `google-services.json` in `mobile-native/android/app/` and rebuild (see README → Push).
       Without it the app works but receives no fleet alerts.
@@ -43,7 +46,8 @@ This machine has JDK 17 but no Android SDK, so the `.aab` hasn't been built yet.
    ```bash
    cd android && ./gradlew bundleRelease
    ```
-   The output is `android/app/build/outputs/bundle/release/app-release.aab`. For each later upload,
+   The output is `android/app/build/outputs/bundle/release/app-release.aab`. If the Maps key or
+   upload key is missing, the build stops and says which one. For each later upload,
    raise the version: `./gradlew bundleRelease -PviviVersionCode=2 -PviviVersionName=1.0.1`.
 7. Install a release build on a phone before uploading it. Release builds use R8 minification and
    resource shrinking, so check sign-in, Live map, Assets and push. One way: `npx react-native run-android --mode release`.
@@ -61,7 +65,7 @@ plus `shrinkResources`, an adaptive icon, and release signing from `keystore.pro
 - [ ] **Play App Signing**: keep the default (Google manages the app signing key) and upload the first `.aab`.
       Then copy the **SHA-256 of the app signing key** and of the upload key from *Test and release → App integrity*
       into `frontend/public/.well-known/assetlinks.json`, and deploy the frontend so the
-      `https://us.vivitelematics.ca` app links verify. If you use a Maps API key, add those SHA-1s to it too.
+      `https://us.vivitelematics.ca` app links verify. Add the matching SHA-1s to the Maps API key restriction too.
 
 ### Store listing (Grow users → Store presence → Main store listing)
 - [ ] App name: `VIVI Mobile` (30 chars max)
@@ -75,7 +79,7 @@ plus `shrinkResources`, an adaptive icon, and release signing from `keystore.pro
       Website `https://us.vivitelematics.ca`.
 
 ### App content (Policy → App content)
-- [ ] **Privacy policy URL**: the page from step 0.
+- [ ] **Privacy policy URL**: `https://us.vivitelematics.ca/privacy`
 - [ ] **App access**: the app is login-only, so choose "All or some functionality is restricted" and give
       Google a **demo login** with sample fleet data, plus instructions. Without it the review gets rejected.
 - [ ] **Ads**: No ads.
