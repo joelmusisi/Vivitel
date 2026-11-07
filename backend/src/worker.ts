@@ -34,8 +34,13 @@ import { filterHierarchyForActorScope, validateAssignmentForRoleScope, validateA
 import { handleHomeDashboardRequest } from "./shared/homeDashboardService";
 import { planMissingAssetIds } from "./shared/assets";
 import { refreshCms808AssetPositions } from "./shared/cmsv6/assetRefresh";
+import { CMSV6_ALARM_EVENTS_TABLE_SQL, CMSV6_ALARM_EVENT_UPSERT_SQL, cmsv6AlarmEventParams, pollCmsv6TenantAlarms } from "./shared/cmsv6/alarmIntake";
+import { cmsv6RuleRegistryStore } from "./shared/cmsv6/rules";
 import { handleCmsv6Request, resolveLiveStreamFromCmsv6 } from "./shared/cmsv6/handleRequest";
 import { cmsv6ConfigKey } from "./shared/cmsv6/storage";
+import { cmsv6Call } from "./shared/cmsv6/client";
+import { carryCmsv6SiteRename, renameCmsv6RegisteredCompanies, resolveCmsv6HierarchyPath } from "./shared/cmsv6/companyLink";
+import { isCmsv6CompanyPath } from "./shared/cmsv6/companyRoutes";
 import {
   cms808TelemetryEventId,
   cmsv6StoredConfigEnabled,
@@ -7749,6 +7754,69 @@ async function refreshZaCms808Fleet(env: Env) {
 }
 
 /**
+ * Off ZA, after a hierarchy rename: keep the CMSV6 side in step. A renamed site carries its
+ * CMSV6 settings to the new name and renames its linked company by id; a renamed dealer,
+ * organisation or database renames the company VIVI registered for it. Never throws.
+ */
+async function syncCmsv6CompaniesAfterHierarchyRename(
+  request: Request,
+  env: Env,
+  hierarchy: HierarchyRoot,
+  segment: "dealer" | "organisation" | "database" | "site",
+  id: string,
+  name: string,
+  oldSiteName: string
+): Promise<Record<string, unknown> | null> {
+  const region = resolveRequestRegion(request);
+  if (regionUsesCms808(region)) return null;
+  const dbTenant = (dealerId: string, orgId: string, dbId: string) => storageTenantId(region, [dealerId, orgId, dbId].join(":"));
+  const kvFor = (tenantId: string) => ({
+    get: (key: string) => kvGetWithVpsFallback(env, key, tenantId),
+    set: async (key: string, value: string) => {
+      await kvPutWithVpsFallback(env, key, value, tenantId);
+    }
+  });
+  const callFor = (config: Parameters<typeof cmsv6Call>[0]) => (action: string, params: Record<string, unknown>) => cmsv6Call(config, action, params);
+  try {
+    if (segment === "site") {
+      const found = findSiteInHierarchy(hierarchy, id);
+      if (!found || !oldSiteName) return null;
+      const tenantId = dbTenant(found.dealer.id, found.org.id, found.db.id);
+      const result = await carryCmsv6SiteRename({ kv: kvFor(tenantId), tenantId, oldName: oldSiteName, newName: name, callFor });
+      return result.moved || result.renamed || result.code ? result : null;
+    }
+    const databases: Array<{ tenantId: string; sites: Array<{ id: string; name: string }> }> = [];
+    for (const dealer of hierarchy.dealers) {
+      for (const org of dealer.organisations) {
+        for (const db of org.databases) {
+          const under = segment === "dealer" ? dealer.id === id : segment === "organisation" ? org.id === id : db.id === id;
+          if (!under) continue;
+          databases.push({ tenantId: dbTenant(dealer.id, org.id, db.id), sites: db.sites.map((site) => ({ id: site.id, name: site.name })) });
+        }
+      }
+    }
+    if (!databases.length) return null;
+    const results = { renamed: 0, errors: [] as string[] };
+    for (const database of databases) {
+      const one = await renameCmsv6RegisteredCompanies({
+        kv: kvFor(database.tenantId),
+        level: segment,
+        viviId: id,
+        newName: name,
+        databases: [database],
+        callFor
+      });
+      results.renamed += one.renamed;
+      results.errors.push(...one.errors);
+    }
+    return results.renamed || results.errors.length ? results : null;
+  } catch (error) {
+    console.warn("[hierarchy] CMSV6 company rename failed", error);
+    return { error: String((error as any)?.message ?? error) };
+  }
+}
+
+/**
  * Off ZA: may this caller use the site's CMSV6 data? Same rule as the Traccar device scope:
  * no tenant access → no; tenant-wide roles → yes; otherwise the site must be one of the
  * user's assigned sites (users with no site assignments keep tenant-wide access).
@@ -7798,6 +7866,35 @@ async function readCmsv6DeviceLinks(env: Env, tenantId: string, site: string, de
     return { tenantId: String(row.tenantId ?? ""), asset };
   });
   return cmsv6DeviceLinks(rows, tenantId, site);
+}
+
+/** Stored CMSV6 alarm events (cron intake) for one standalone camera of this site. */
+async function readCmsv6AlarmEvents(env: Env, tenantId: string, site: string, devIdno: string, fromIso: string, toIso: string) {
+  const assets = ((await listEntity(env, "assets", tenantId)) ?? []) as Record<string, unknown>[];
+  const ids = assets
+    .filter((asset) => isCmsv6StandaloneAssetRecord(asset) && sitesMatch(String(asset.site ?? ""), site))
+    .filter((asset) => [asset.cameraSerial, asset.devIdno, asset.imei].some((raw) => normalizeCmsv6DeviceId(raw) === devIdno))
+    .map((asset) => String(asset.id ?? "").trim())
+    .filter(Boolean)
+    .slice(0, 4);
+  if (!ids.length) return [];
+  try {
+    await env.VIVI_D1.prepare(CMSV6_ALARM_EVENTS_TABLE_SQL).run();
+    const listed = await env.VIVI_D1.prepare(
+      `SELECT id, created_at, data FROM cmsv6_alarm_events WHERE tenant_id = ? AND asset_id IN (${ids.map(() => "?").join(", ")}) AND created_at >= ? AND created_at <= ? ORDER BY created_at DESC LIMIT 500`
+    )
+      .bind(tenantId, ...ids, fromIso, toIso)
+      .all<{ id?: string; created_at?: string; data?: string }>();
+    return (listed.results ?? []).flatMap((row) => {
+      try {
+        return [JSON.parse(String(row.data ?? "{}")) as Record<string, unknown>];
+      } catch {
+        return [];
+      }
+    });
+  } catch {
+    return [];
+  }
 }
 
 /** Recent cms808 telemetry rows (API poll + forwarded JT808) for the forwarding status card. */
@@ -7854,6 +7951,26 @@ async function refreshStandaloneCmsv6Fleets(env: Env) {
       const targets = assets.filter((asset) => enabledSites.has(String(asset.site ?? "").trim()));
       if (!targets.length) continue;
       await refreshCmsv6FleetPositions(tenantEnv, tenantId, targets);
+      // CMSV6 alarms for these cameras → VIVI notification events (own table).
+      let alarmTableReady = false;
+      await pollCmsv6TenantAlarms({
+        kv: {
+          get: (key) => kvGetWithVpsFallback(tenantEnv, key, tenantId),
+          set: async (key, value) => {
+            await kvPutWithVpsFallback(tenantEnv, key, value, tenantId);
+          }
+        },
+        tenantId,
+        sites: Array.from(enabledSites),
+        assets: targets,
+        persist: async (event) => {
+          if (!alarmTableReady) {
+            await tenantEnv.VIVI_D1.prepare(CMSV6_ALARM_EVENTS_TABLE_SQL).run();
+            alarmTableReady = true;
+          }
+          await tenantEnv.VIVI_D1.prepare(CMSV6_ALARM_EVENT_UPSERT_SQL).bind(...cmsv6AlarmEventParams(event)).run();
+        }
+      }).catch(() => undefined);
     } catch {
       // One tenant must not stop the standalone refresh for the others.
     }
@@ -8257,6 +8374,34 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           telemetryRows: async (assetIds) => readCmsv6TelemetryRows(env, tenantId, assetIds),
           // Off ZA every list and device request is confined to this site's standalone cameras.
           deviceScope: zaCms808 ? undefined : () => loadCmsv6SiteScope(env, tenantId, site),
+          // Off ZA: VIVI linkage rules on CMSV6 (own registry per site) and stored CMSV6 alarms.
+          rules: zaCms808
+            ? undefined
+            : {
+                allowed:
+                  cmsv6Path === "/cmsv6/rules/sync" || cmsv6Path === "/cmsv6/rules/delete"
+                    ? (await requireRbacPermission(request, env, tenantId, "/Control/config/configuration-groups", "edit")) === null
+                    : false,
+                registry: cmsv6RuleRegistryStore(
+                  {
+                    get: (key) => kvGetWithVpsFallback(env, key, tenantId),
+                    set: async (key, value) => {
+                      await kvPutWithVpsFallback(env, key, value, tenantId);
+                    }
+                  },
+                  tenantId,
+                  site
+                )
+              },
+          alarmEvents: zaCms808 ? undefined : (devIdno, fromIso, toIso) => readCmsv6AlarmEvents(env, tenantId, site, devIdno, fromIso, toIso),
+          // Off ZA: the site's CMSV6 company (VIVI hierarchy → CMSV6 company tree).
+          companyAdmin:
+            !zaCms808 && isCmsv6CompanyPath(cmsv6Path)
+              ? {
+                  allowed: (await requireRbacPermission(request, env, tenantId, "/Track/fleet/assets", "edit")) === null,
+                  hierarchyPath: async () => resolveCmsv6HierarchyPath(await readHierarchy(env, tenantId), tenantId, site)
+                }
+              : undefined,
           platformImport:
             !zaCms808 && cmsv6Path === "/cmsv6/platform-vehicles"
               ? {
@@ -14601,6 +14746,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
 
             const hierarchy = await readHierarchy(env, tenantId);
             let gpsIotError = "";
+            let oldSiteName = "";
             if (segment === "dealer") {
               const dealer = findDealerInHierarchy(hierarchy, id);
               if (!dealer) return notFound();
@@ -14622,6 +14768,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
                 return json({ ok: false, error: gps.error || "Client exists. Please choose another name!" }, { status: 409 });
               }
               if (gps.error) gpsIotError = gps.error;
+              oldSiteName = found.site.name;
               found.site.name = name;
               if (found.site.traccarGroupId) {
                 await traccarFetch(env, `/api/groups/${found.site.traccarGroupId}`, {
@@ -14638,6 +14785,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             }
 
             await saveHierarchy(env, tenantId, hierarchy);
+            const cmsv6Company = await syncCmsv6CompaniesAfterHierarchyRename(request, env, hierarchy, hierarchySegment, id, name, oldSiteName);
             if (segment !== "site") {
               try {
                 const scope =
@@ -14657,6 +14805,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
               name,
               type: segment,
               hierarchy,
+              ...(cmsv6Company ? { cmsv6Company } : {}),
               ...(segment === "site"
                 ? {
                     traccarGroupId: findSiteInHierarchy(hierarchy, id)?.site.traccarGroupId ?? null,

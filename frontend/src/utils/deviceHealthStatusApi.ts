@@ -13,6 +13,8 @@ import {
 } from "./api";
 import { NO_SITE_LABEL, normalizeImei, type RawEvent, type RawPosition } from "./deviceHealthStatus";
 import { resolveAssetSiteName } from "./selectionScope";
+import { cmsv6StandaloneBypassesTraccar } from "./cms808";
+import { standaloneCameraHealthRows } from "./cmsv6DeviceHealth";
 
 /**
  * Data for Device Health Status (Admin / Own Support only). The IMEI list does not depend on
@@ -36,16 +38,22 @@ const asArray = <T>(body: unknown, ...keys: string[]): T[] => {
 };
 
 /** Unique IMEIs on all of the tenant's assets, every site, with each one's site (registration / asset ids are not returned). */
-export async function loadAssetImeis(options?: { force?: boolean }): Promise<{ imeis: string[]; siteByImei: Map<string, string> }> {
+export async function loadAssetImeis(
+  options?: { force?: boolean }
+): Promise<{ imeis: string[]; siteByImei: Map<string, string>; cameraRows: FleetDeviceRow[] }> {
   const assets = await getAssetsFromApi<Record<string, unknown>>({ force: options?.force }).catch(() => []);
+  const list = Array.isArray(assets) ? assets : [];
+  // Off ZA, standalone CMSV6 cameras are listed from CMSV6 (by device id), not the tracking server.
+  const cameraRows: FleetDeviceRow[] = standaloneCameraHealthRows(list, (asset) => resolveAssetSiteName(asset) || NO_SITE_LABEL);
   const siteByImei = new Map<string, string>();
-  for (const asset of Array.isArray(assets) ? assets : []) {
+  for (const asset of list) {
+    if (cmsv6StandaloneBypassesTraccar(asset)) continue;
     const imei = normalizeImei(asset.imei);
     if (imei.length < MIN_IMEI_DIGITS) continue;
     const site = resolveAssetSiteName(asset);
     if (!siteByImei.has(imei) || (site && !siteByImei.get(imei))) siteByImei.set(imei, site);
   }
-  return { imeis: [...siteByImei.keys()].sort(), siteByImei };
+  return { imeis: [...siteByImei.keys()].sort(), siteByImei, cameraRows };
 }
 
 export type FleetDeviceRow = {
@@ -56,6 +64,8 @@ export type FleetDeviceRow = {
   site: string;
   device: TraccarDevice | null;
   position: RawPosition | null;
+  /** "cmsv6": a standalone camera; its status comes from CMSV6, not the tracking server. */
+  source?: "cmsv6";
 };
 
 /**
@@ -65,7 +75,8 @@ export type FleetDeviceRow = {
  */
 export async function loadFleetDevices(
   assetImeis: string[],
-  siteByImei: Map<string, string> = new Map()
+  siteByImei: Map<string, string> = new Map(),
+  cameraRows: FleetDeviceRow[] = []
 ): Promise<{ rows: FleetDeviceRow[]; serverReachable: boolean }> {
   const [detailed, groups] = await Promise.all([
     getTraccarDevicesDetailed().catch(() => ({ devices: [] as TraccarDevice[], unreachable: true })),
@@ -92,7 +103,9 @@ export async function loadFleetDevices(
   }
 
   const onAsset = new Set(assetImeis);
-  const imeis = [...new Set([...assetImeis, ...byImei.keys()])].sort();
+  const cameraIds = new Set(cameraRows.map((row) => row.imei));
+  for (const id of cameraIds) byImei.delete(id);
+  const imeis = [...new Set([...assetImeis, ...byImei.keys()])].filter((imei) => !cameraIds.has(imei)).sort();
   const rows = imeis.map((imei) => {
     const device = byImei.get(imei) ?? null;
     const position = device ? positionsById.get(Number(device.positionId)) ?? null : null;
@@ -100,7 +113,7 @@ export async function loadFleetDevices(
       siteByImei.get(imei) || (device ? groupNameById.get(Number(device.groupId)) ?? "" : "") || NO_SITE_LABEL;
     return { imei, onAsset: onAsset.has(imei), site, device, position };
   });
-  return { rows, serverReachable: !detailed.unreachable };
+  return { rows: [...rows, ...cameraRows], serverReachable: !detailed.unreachable };
 }
 
 /** Every stored position for one device in the window, unthinned and with all attributes. */

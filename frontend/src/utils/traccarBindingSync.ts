@@ -66,6 +66,11 @@ import {
 import { isGpsIotServer } from "./regionServers";
 import { cmsv6StandaloneBypassesTraccar } from "./cms808";
 import {
+  compileConfigGroupToCmsv6Rules,
+  splitConfigGroupAssetsBySource,
+  standaloneCameraDeviceId
+} from "./cmsv6RuleCompile";
+import {
   excludeForeignFuelAttributeIds,
   selectStaleFuelAttributeIds,
   syncFuelCapacityComputedAttributeFromDeviceBinding
@@ -1867,7 +1872,149 @@ export type ConfigurationGroupCompileOptions = {
   assetKeys?: string[];
 };
 
+/**
+ * Compile a configuration group. Assets are split by source: tracking devices take the
+ * existing compile below unchanged; off the ZA server, standalone CMSV6 cameras get the
+ * notification binding as CMSV6 linkage rules (cmsv6RuleCompile.ts).
+ */
 export async function syncConfigurationGroupToTraccar(
+  group: ConfigGroupRecord,
+  options?: ConfigurationGroupCompileOptions
+): Promise<ConfigurationGroupCompileResult> {
+  const site = String(group.site ?? "").trim();
+  const tenantId = readActiveTenantId();
+  if (!site || !tenantId || !isDatabaseTenant(tenantId)) return syncConfigurationGroupTrackingAssets(group, options);
+  const [assets, allConfigGroups] = await Promise.all([
+    getAssetsFromApi<any>().catch(() => [] as any[]),
+    getConfigurationGroups<ConfigGroupRecord>().catch(() => [] as ConfigGroupRecord[])
+  ]);
+  const listed = listConfigGroupSiteAssets(group, assets ?? [], allConfigGroups ?? []);
+  const { standalone } = splitConfigGroupAssetsBySource(listed);
+  if (!standalone.length) return syncConfigurationGroupTrackingAssets(group, options);
+
+  const filterKeys = (options?.assetKeys ?? []).map((key) => String(key ?? "").trim()).filter(Boolean);
+  const standaloneKeys = new Set(standalone.map((asset) => buildCompileAssetKey(asset ?? {})));
+  const trackingKeys = filterKeys.filter((key) => !standaloneKeys.has(key));
+  const tracking: ConfigurationGroupCompileResult = filterKeys.length && !trackingKeys.length
+    ? emptyCompileResult()
+    : await syncConfigurationGroupTrackingAssets(group, filterKeys.length ? { ...options, assetKeys: trackingKeys } : options);
+
+  const cameras = await compileStandaloneCamerasToCmsv6(group, site, standalone, filterKeys);
+  if (!cameras.outcomes.length) return tracking;
+  const assetOutcomes = [...tracking.assetOutcomes, ...cameras.outcomes];
+  const errors = [...tracking.errors, ...cameras.errors];
+  const acceptedCount = assetOutcomes.filter((row) => row.accepted).length;
+  const totalCount = tracking.compileAcceptance.totalCount + cameras.outcomes.length;
+  const compileAcceptance: ConfigGroupCompileAcceptanceRecord = {
+    compiledAt: new Date().toISOString(),
+    acceptedCount,
+    totalCount,
+    assets: assetOutcomes,
+    sourceSnapshot: tracking.compileAcceptance.sourceSnapshot ?? buildConfigGroupSourceSnapshot(group)
+  };
+  const trackingOk = tracking.assetOutcomes.length ? tracking.ok : !tracking.errors.length;
+  return {
+    ...tracking,
+    ok: trackingOk && cameras.ok,
+    errors,
+    assetsInGroup: tracking.assetsInGroup + cameras.outcomes.length,
+    acceptedCount,
+    assetOutcomes,
+    compileAcceptance
+  };
+}
+
+function emptyCompileResult(): ConfigurationGroupCompileResult {
+  return {
+    ok: true,
+    errors: [],
+    attributesAttached: 0,
+    eventsSynced: 0,
+    scopes: 0,
+    devicesPushed: 0,
+    devicesTraccarUpdated: 0,
+    geofencesLinked: 0,
+    devicesLinked: 0,
+    assetsInGroup: 0,
+    acceptedCount: 0,
+    assetOutcomes: [],
+    compileAcceptance: { acceptedCount: 0, totalCount: 0, assets: [] }
+  };
+}
+
+const isOverrideFlagged = (asset: Record<string, unknown>) =>
+  asset?.configBindingOverrideFlag === true || String(asset?.configBindingOverrideFlag ?? "").trim() === "true";
+
+/**
+ * Standalone cameras → CMSV6 rules. Cameras on the group binding share one rule set (the
+ * group id); a camera with its own notification binding override gets its own set. With an
+ * asset filter, only the sets holding a filtered camera are rewritten, always with every
+ * camera of that set, so compiling one camera never drops the others from its rules.
+ */
+async function compileStandaloneCamerasToCmsv6(
+  group: ConfigGroupRecord,
+  site: string,
+  standalone: any[],
+  filterKeys: string[]
+): Promise<{ ok: boolean; errors: string[]; outcomes: ConfigGroupAssetCompileOutcome[] }> {
+  const buckets = new Map<string, { ruleGroupId: string; bindingRef: string; assets: any[] }>();
+  for (const asset of standalone) {
+    const key = buildCompileAssetKey(asset ?? {});
+    const override = isOverrideFlagged(asset) ? String(asset?.notificationBindingOverride ?? "").trim() : "";
+    const bucketId = override ? `${group.id}~${key}` : String(group.id);
+    const bucket = buckets.get(bucketId) ?? { ruleGroupId: bucketId, bindingRef: override || String(group.notificationBinding ?? "").trim(), assets: [] };
+    bucket.assets.push(asset);
+    buckets.set(bucketId, bucket);
+  }
+  const filter = new Set(filterKeys);
+  const wanted = Array.from(buckets.values()).filter(
+    (bucket) => !filter.size || bucket.assets.some((asset) => filter.has(buildCompileAssetKey(asset ?? {})))
+  );
+  if (!wanted.length) return { ok: true, errors: [], outcomes: [] };
+
+  const [bindings, libraryItems] = await Promise.all([
+    getBindings<NotificationBindingRecord>("notifications", { refresh: true }).catch(() => [] as NotificationBindingRecord[]),
+    loadNotificationLibraryItemsForSite(site)
+  ]);
+  const errors: string[] = [];
+  const outcomes: ConfigGroupAssetCompileOutcome[] = [];
+  let ok = true;
+  for (const bucket of wanted) {
+    const binding = bucket.bindingRef ? resolveBindingByRef(bindings, bucket.bindingRef, site) : null;
+    const monitored = Array.isArray(binding?.monitoredEvents) ? binding!.monitoredEvents! : [];
+    const items = monitored
+      .map((description) => findLibraryItem(libraryItems, description))
+      .filter((row): row is NotificationRow => Boolean(row));
+    const result = await compileConfigGroupToCmsv6Rules({
+      groupId: bucket.ruleGroupId,
+      site,
+      standaloneAssets: bucket.assets,
+      libraryItems: items
+    });
+    if (bucket.bindingRef && !binding) result.errors.push(`Notification binding "${bucket.bindingRef}" not found for site "${site}".`);
+    if (result.unmapped.length) {
+      // Not an error: these alerts have no CMSV6 alarm type and stay in VIVI only.
+      console.info(`[cmsv6] Alerts without a CMSV6 alarm type (VIVI only): ${result.unmapped.join(", ")}`);
+    }
+    if (!result.ok) ok = false;
+    errors.push(...result.errors);
+    const compiledAt = new Date().toISOString();
+    for (const asset of bucket.assets) {
+      outcomes.push({
+        assetKey: buildCompileAssetKey(asset ?? {}),
+        label: buildCompileAssetLabel(asset ?? {}),
+        imei: standaloneCameraDeviceId(asset ?? {}),
+        registration: String(asset?.registration ?? "").trim(),
+        accepted: result.ok,
+        ...(result.ok ? {} : { error: result.errors[0] ?? "CMSV6 did not accept the rules." }),
+        compiledAt
+      });
+    }
+  }
+  return { ok, errors, outcomes };
+}
+
+async function syncConfigurationGroupTrackingAssets(
   group: ConfigGroupRecord,
   options?: ConfigurationGroupCompileOptions
 ): Promise<ConfigurationGroupCompileResult> {

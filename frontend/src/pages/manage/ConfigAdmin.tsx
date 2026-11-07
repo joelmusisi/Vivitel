@@ -34,7 +34,8 @@ import {
   type ConfigurationGroupCompileResult,
   type ConfigGroupCompileAcceptanceRecord
 } from "../../utils/traccarBindingSync";
-import { cmsv6StandaloneBypassesTraccar } from "../../utils/cms808";
+import { cmsv6StandaloneSiteActive } from "../../utils/cms808";
+import { deleteConfigGroupCmsv6Rules } from "../../utils/cmsv6RuleCompile";
 import {
   countAssetsForConfigGroups,
   listAssetsForConfigGroup,
@@ -1741,8 +1742,7 @@ export default function ConfigAdmin() {
           current.map((item) => (assetStableKey(item) === row.assetKey ? nextAsset : item))
         );
         // Re-push compiled settings for this asset using effective (override or group) bindings.
-        // Standalone CMSV6 cameras are never compiled to Traccar.
-        if (cmsv6StandaloneBypassesTraccar(nextAsset)) continue;
+        // Standalone CMSV6 cameras compile to CMSV6 rules inside the same call.
         const effectiveGroup = effectiveGroupForAsset(group, nextAsset);
         await compileConfigurationGroupAssetToTraccar(effectiveGroup, row.assetKey);
       }
@@ -1834,7 +1834,6 @@ export default function ConfigAdmin() {
         let merged = baseResult;
         for (const assetKey of flaggedKeys) {
           const asset = findTenantAssetByKey(assetKey);
-          if (cmsv6StandaloneBypassesTraccar(asset)) continue;
           const effectiveGroup = effectiveGroupForAsset(group, asset);
           const assetResult = await compileConfigurationGroupAssetToTraccar(effectiveGroup, assetKey);
           if (!merged) {
@@ -1909,10 +1908,6 @@ export default function ConfigAdmin() {
     }
     const key = String(assetKey ?? "").trim();
     if (!key) return;
-    if (cmsv6StandaloneBypassesTraccar(findTenantAssetByKey(key))) {
-      showToast("Standalone cameras are configured on the CMSV6 platform; there is nothing to compile for them.", "info");
-      return;
-    }
     if (compilingGroupId || compilingAssetKey) {
       showToast("A compile is already running. You can keep using the page while it finishes.", "info");
       return;
@@ -1950,6 +1945,13 @@ export default function ConfigAdmin() {
     if (!confirmDelete) return;
     const deleted = await deleteConfigurationGroup(rowId);
     if (!deleted) return;
+    {
+      // Off ZA: remove the CMSV6 rules this group wrote for its standalone cameras (best effort).
+      const groupSite = String(configGroups[rowId]?.site ?? "").trim();
+      if (groupSite && cmsv6StandaloneSiteActive(groupSite)) {
+        void deleteConfigGroupCmsv6Rules(rowId, groupSite).catch(() => undefined);
+      }
+    }
     setSelectedSidebarGroupId((current) => (current === rowId ? "all" : current));
     setRowsByPath((current) => {
       const rows = current[configGroupPath] ?? [];

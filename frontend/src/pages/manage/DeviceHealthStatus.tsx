@@ -147,14 +147,17 @@ export default function DeviceHealthStatus() {
     if (loadInFlight.current) return;
     loadInFlight.current = true;
     try {
-      const { imeis: assetImeis, siteByImei } = await loadAssetImeis({ force: options?.force });
+      const { imeis: assetImeis, siteByImei, cameraRows } = await loadAssetImeis({ force: options?.force });
       // Show asset IMEIs straight away; server-only devices and status fill in when the tracking server answers.
       setFleet((current) =>
         current.length
           ? current
-          : assetImeis.map((imei) => ({ imei, onAsset: true, site: siteByImei.get(imei) || NO_SITE_LABEL, device: null, position: null }))
+          : [
+              ...assetImeis.map((imei) => ({ imei, onAsset: true, site: siteByImei.get(imei) || NO_SITE_LABEL, device: null, position: null })),
+              ...cameraRows
+            ]
       );
-      const result = await loadFleetDevices(assetImeis, siteByImei);
+      const result = await loadFleetDevices(assetImeis, siteByImei, cameraRows);
       setImeis(result.rows.map((row) => row.imei));
       setFleet(result.rows);
       setServerReachable(result.serverReachable);
@@ -312,7 +315,8 @@ export default function DeviceHealthStatus() {
     const rangeChanged = statsRangeKey.current !== key;
     statsRangeKey.current = key;
     const known = rangeChanged ? {} : stats;
-    const pending = visible.filter((row) => row.device && !known[row.imei]);
+    // Standalone CMSV6 cameras have no tracking-server history to read.
+    const pending = visible.filter((row) => row.device && row.source !== "cmsv6" && !known[row.imei]);
     if (rangeChanged) setStats({});
     if (!pending.length) return;
     // In-flight reads keep running when the page or sort changes; results for an old range are dropped.
@@ -626,7 +630,7 @@ export default function DeviceHealthStatus() {
                   const siteSummary = startsSite ? filteredBySite.find((item) => item.site === row.site) : undefined;
                   const entry = stats[row.imei];
                   const ready = entry?.state === "ready" ? entry.stats : null;
-                  const pendingCell = !row.device ? "—" : entry?.state === "error" ? "error" : ready ? null : "…";
+                  const pendingCell = !row.device || row.source === "cmsv6" ? "—" : entry?.state === "error" ? "error" : ready ? null : "…";
                   const sats = attrNum(row.position, SATELLITE_KEYS);
                   const signal = attrNum(row.position, SIGNAL_KEYS);
                   const power = attrNum(row.position, POWER_KEYS);
@@ -655,6 +659,7 @@ export default function DeviceHealthStatus() {
                       <td className="dhs-imei">
                         {row.imei}
                         {!row.onAsset && <div className="dhs-sub" title="Registered on the tracking server but not on any VIVI asset">server only</div>}
+                        {row.source === "cmsv6" && <div className="dhs-sub" title="Standalone camera: status from the CMSV6 platform">CMSV6 camera</div>}
                       </td>
                       <td>
                         <span className={`dhs-state dhs-state-${row.health}`}>{HEALTH_STATE_LABEL[row.health]}</span>
@@ -674,7 +679,7 @@ export default function DeviceHealthStatus() {
                       <td className="is-num" title={ready?.serverConfig?.port != null ? "Read back from the device" : "VIVI port for this protocol"}>
                         {ready?.serverConfig?.port ?? protocolPort(row.position?.protocol) ?? "—"}
                       </td>
-                      <td className="dhs-imei dhs-iccid">{iccidOf(row, ready) ?? (row.device && !ready ? "…" : "—")}</td>
+                      <td className="dhs-imei dhs-iccid">{iccidOf(row, ready) ?? (row.device && row.source !== "cmsv6" && !ready ? "…" : "—")}</td>
                       <td>
                         <div>{formatDeviceTime(row.device?.lastUpdate, timeZone)}</div>
                         <div className="dhs-sub">{age(row.lastCommunicationMs)}</div>
@@ -714,9 +719,13 @@ export default function DeviceHealthStatus() {
                       <td className="is-num">{pendingCell ?? formatDuration(ready!.maxGapSec === null ? null : ready!.maxGapSec * 1000)}</td>
                       <td className="is-num">{pendingCell ?? ready!.events.toLocaleString()}</td>
                       <td className="dhs-col-more">
-                        <button type="button" className="admin-btn ghost dhs-more-btn" onClick={() => setModalImei(row.imei)} title="All raw data for this IMEI">
-                          More…
-                        </button>
+                        {row.source === "cmsv6" ? (
+                          <span className="dhs-sub" title="Raw packets for standalone cameras are on the CMSV6 platform">—</span>
+                        ) : (
+                          <button type="button" className="admin-btn ghost dhs-more-btn" onClick={() => setModalImei(row.imei)} title="All raw data for this IMEI">
+                            More…
+                          </button>
+                        )}
                       </td>
                     </tr>
                     </Fragment>
