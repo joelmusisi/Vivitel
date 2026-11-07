@@ -181,6 +181,11 @@ import {
   serializeLocationAlerts
 } from "./shared/locationAlertsMerge";
 import {
+  authorizeOperationalRequest,
+  pinOperationalTenant,
+  readRawOperationalTenant
+} from "./shared/operationalProxyAuth";
+import {
   deleteEntityOnVps,
   isOperationalD1Path,
   listRealtimePresenceFromVps,
@@ -8133,8 +8138,10 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
 
         const auth = await requireApiKey(authedRequest, env);
         if (auth) return auth;
-        // Any authenticated session may open the socket; channel payloads stay tenant-scoped.
-        // Live Tracking RBAC is enforced on the underlying data sources / REST fallbacks.
+        // The hub trusts the service key and joins whatever tenant it is told: only a caller
+        // with rights on that tenant may open its socket.
+        const wsActor = await readRbacActorContext(authedRequest, env, tenantId);
+        if (!wsActor) return forbidden();
         const principal = await getPrincipal(authedRequest, env);
         // requireApiKey already validated the token; never block the upgrade if principal
         // resolution lags (e.g. permanent API key variants).
@@ -8701,11 +8708,22 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
       if (isOperationalD1Path(url.pathname)) {
         try {
           // Sessions live in the worker (D1); the VPS only knows the service key.
-          // Validate the caller here, then forward with the service key.
-          const callerAuth = await requireApiKey(request, env);
-          const method = request.method.toUpperCase();
-          if (callerAuth && method !== "GET" && method !== "HEAD") return callerAuth;
-          const proxied = await proxyOperationalRequestToVps(request, env, { useServiceKey: !callerAuth });
+          // Every method (reads too) needs a valid caller with rights on the named tenant;
+          // only then is the request forwarded with the service key, pinned to that tenant.
+          const access = await authorizeOperationalRequest({
+            authenticate: () => requireApiKey(request, env),
+            resolveActor: (tenantId) => readRbacActorContext(request, env, tenantId),
+            storageTenantId: getTenantId(request, url),
+            rawTenantId: readRawOperationalTenant(request, url),
+            forbidden: () => forbidden(),
+            badRequest: (message) => badRequest(message)
+          });
+          if (!access.ok) return access.response;
+          const proxied = await proxyOperationalRequestToVps(request, env, {
+            useServiceKey: true,
+            tenantId: access.tenantId,
+            search: pinOperationalTenant(url, access.tenantId)
+          });
           if (proxied) return proxied;
         } catch (err: any) {
           return json(
@@ -11985,6 +12003,8 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         }
       case "/pat":
         if (request.method === "GET") {
+          const auth = await requireApiKey(request, env);
+          if (auth) return auth;
           const tokens = await listPats(env);
           return json({ tokens });
         }
@@ -12320,6 +12340,11 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         });
       }
       case "/support/chat": {
+        // Conversations are tenant data; the chat widget is only shown to signed-in users.
+        {
+          const chatAuth = await requireApiKey(request, env);
+          if (chatAuth) return chatAuth;
+        }
         const tenantId = getTenantId(request, url);
         if (request.method === "GET") {
           const id = normalizeId(url.searchParams.get("id"));
@@ -12484,6 +12509,11 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         }
       }
       case "/support/chat/end": {
+        // Conversations are tenant data; the chat widget is only shown to signed-in users.
+        {
+          const chatAuth = await requireApiKey(request, env);
+          if (chatAuth) return chatAuth;
+        }
         const tenantId = getTenantId(request, url);
         if (request.method !== "POST") return badRequest("Use POST with a JSON payload.");
         try {
@@ -15062,6 +15092,8 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           });
         }
         if (url.pathname.startsWith("/pat/") && url.pathname.endsWith("/revoke")) {
+          const auth = await requireApiKey(request, env);
+          if (auth) return auth;
           const parts = url.pathname.split("/");
           const id = parts[2];
           const revoked = await revokePat(env, id);
@@ -15070,6 +15102,9 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         }
 
         if (url.pathname.startsWith("/kv/")) {
+          // Stored settings (libraries, hierarchy, …) are tenant data: signed-in callers only.
+          const kvAuth = await requireApiKey(request, env);
+          if (kvAuth) return kvAuth;
           const rawKey = url.pathname.replace("/kv/", "");
           let key = rawKey;
           try {

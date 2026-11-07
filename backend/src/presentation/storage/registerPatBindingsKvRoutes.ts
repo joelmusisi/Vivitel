@@ -30,7 +30,8 @@ export function registerPatBindingsKvRoutes(deps: RegisterPatBindingsKvRoutesDep
     inMemoryKv,
   } = deps;
 
-  app.get("/pat", (_req, res) => {
+  app.get("/pat", (req, res) => {
+    if (!requireApiKey(req, res)) return res.status(401).json({ error: "Unauthorized" });
     const rows = db.prepare("SELECT id, token, description, organisationName, organisationGroup, expiryDate, status, daysToExpiry, username, createdAt FROM pats").all();
     res.json({ tokens: rows });
   });
@@ -49,6 +50,7 @@ export function registerPatBindingsKvRoutes(deps: RegisterPatBindingsKvRoutesDep
   });
 
   app.get("/d1/bindings", (req, res) => {
+    if (!requireApiKey(req, res)) return res.status(401).json({ error: "Unauthorized" });
     const { tenant } = readTenant(req as any);
     const type = String(req.query.type ?? "");
     const rows = loadBindingsFromDb(type || undefined, tenant || "default");

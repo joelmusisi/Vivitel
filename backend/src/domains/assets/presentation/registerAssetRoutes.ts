@@ -56,6 +56,7 @@ export function registerAssetRoutes(deps: RegisterAssetRoutesDeps): void {
   } = deps;
 
   app.get("/d1/assets", async (req, res) => {
+    if (!requireApiKey(req, res)) return res.status(401).json({ error: "Unauthorized" });
     const { raw, tenant } = readTenant(req);
     const cacheKey = `vivi:${tenant}:${raw ?? ""}:assets`;
     const cached = await cache.get(cacheKey);
@@ -107,6 +108,7 @@ export function registerAssetRoutes(deps: RegisterAssetRoutesDeps): void {
   });
 
   app.get("/d1/assets/anchors", (req, res) => {
+    if (!requireApiKey(req, res)) return res.status(401).json({ error: "Unauthorized" });
     const { raw, tenant } = readTenant(req);
     const stmt = raw && raw !== tenant
       ? db.prepare("SELECT data FROM assets WHERE tenant_id = ? OR tenant_id = ? ORDER BY updated_at DESC")
@@ -136,6 +138,7 @@ export function registerAssetRoutes(deps: RegisterAssetRoutesDeps): void {
   });
 
   app.get("/d1/assets/anchors/:id", (req, res) => {
+    if (!requireApiKey(req, res)) return res.status(401).json({ error: "Unauthorized" });
     const { raw, tenant } = readTenant(req);
     const id = String(req.params.id ?? "").trim();
     if (!id) return res.status(400).json({ error: "id is required" });

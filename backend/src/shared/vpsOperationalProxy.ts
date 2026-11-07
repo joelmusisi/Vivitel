@@ -86,7 +86,17 @@ const HOP_BY_HOP = new Set([
 export async function proxyOperationalRequestToVps(
   request: Request,
   env: VpsProxyEnv,
-  options?: { pathname?: string; search?: string; useServiceKey?: boolean }
+  options?: {
+    pathname?: string;
+    search?: string;
+    /**
+     * Attach the Worker's service key. Only pass true after the caller has been authenticated
+     * (and tenant-checked) in the Worker: the VPS trusts this key for every tenant.
+     */
+    useServiceKey?: boolean;
+    /** Tenant the Worker checked; overrides whatever x-tenant-id the caller sent. */
+    tenantId?: string;
+  }
 ): Promise<Response | null> {
   const origin = resolveVpsOrigin(env);
   if (!origin) return null;
@@ -101,11 +111,14 @@ export async function proxyOperationalRequestToVps(
     if (HOP_BY_HOP.has(key.toLowerCase())) return;
     headers.set(key, value);
   });
+  // Never add the service key on the caller's behalf unless the Worker vouched for them:
+  // a caller who sent no key must reach the VPS with no key.
   const apiKey = workerApiKey(env);
-  if (apiKey && (options?.useServiceKey || !headers.get("x-api-key"))) {
+  if (apiKey && options?.useServiceKey === true) {
     headers.set("x-api-key", apiKey);
-    if (options?.useServiceKey) headers.delete("authorization");
+    headers.delete("authorization");
   }
+  if (options?.tenantId) headers.set("x-tenant-id", options.tenantId);
   headers.set("x-vivi-forwarded-by", "cloudflare-worker");
 
   const method = String(request.method ?? "GET").toUpperCase();

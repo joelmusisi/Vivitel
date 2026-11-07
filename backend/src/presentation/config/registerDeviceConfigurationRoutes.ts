@@ -23,6 +23,7 @@ export function registerDeviceConfigurationRoutes(deps: RegisterDeviceConfigurat
   } = deps;
 
   app.get("/d1/device-reporting-settings", async (req, res) => {
+    if (!requireApiKey(req, res)) return res.status(401).json({ error: "Unauthorized" });
     const tenant = String(req.header("x-tenant-id") ?? req.query.tenant ?? "");
     const cacheKey = `vivi:${tenant}:device-reporting-settings`;
     const cached = await valkeyGet(cacheKey);
@@ -45,6 +46,7 @@ export function registerDeviceConfigurationRoutes(deps: RegisterDeviceConfigurat
   });
 
   app.get("/d1/configuration-groups", async (req, res) => {
+    if (!requireApiKey(req, res)) return res.status(401).json({ error: "Unauthorized" });
     const tenant = String(req.header("x-tenant-id") ?? req.query.tenant ?? "");
     const cacheKey = `vivi:${tenant}:cfg-groups`;
     const cached = await valkeyGet(cacheKey);
