@@ -2884,9 +2884,15 @@ export default function Bindings() {
                                   <span
                                     className="bindings-wire-dot"
                                     style={{
-                                      background: harnessWireForLine(line.id)?.color2
-                                        ? `linear-gradient(135deg, ${line.color ?? "#94a3b8"} 50%, ${harnessWireForLine(line.id)!.color2} 50%)`
-                                        : line.color ?? "#94a3b8",
+                                      // Twisted pair (CAN 1 red/white, CAN 2 blue/yellow): a short wire with diagonal stripes
+                                      // alternating the two colours, like the real twisted cable.
+                                      ...(harnessWireForLine(line.id)?.color2
+                                        ? {
+                                            width: 28,
+                                            height: 9,
+                                            background: `repeating-linear-gradient(120deg, ${line.color ?? "#94a3b8"} 0 3px, ${harnessWireForLine(line.id)!.color2} 3px 6px)`
+                                          }
+                                        : { background: line.color ?? "#94a3b8" }),
                                       borderColor:
                                         /(White|Black)/.test(String(line.wire ?? ""))
                                           ? "rgba(15, 23, 42, 0.45)"
