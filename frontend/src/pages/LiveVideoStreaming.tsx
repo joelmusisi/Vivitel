@@ -115,6 +115,8 @@ const FALLBACK_CHANNEL_LABELS = [
 
 const DEFAULT_ACTIVE_CHANNEL_LABELS = ["Road Cam", "Incab", "DMS"];
 const ADDITIONAL_COMPONENT_LABELS = ["External L", "External R"];
+/** Forward, DMS, In cab, External L and External R. */
+const STANDALONE_CAMERA_COLUMNS = 5;
 
 const isNonEmptyValue = (value: unknown) => {
   const raw = String(value ?? "").trim().toLowerCase();
@@ -360,14 +362,17 @@ const toStreamAsset = (asset: Record<string, unknown>): StreamAsset | null => {
   const additionalComponentKeys = parseAdditionalComponents(
     asset.cameraComponents ?? asset.cameraChannelsSelected ?? asset.selectedChannels
   );
-  const activeChannelKeys = Array.from(
-    new Set([
-      ...DEFAULT_ACTIVE_CHANNEL_LABELS.map((label) => normalizeChannelKey(label)),
-      ...additionalComponentKeys
-    ])
-  ).filter(Boolean);
+  // Off ZA every channel of the camera can be opened. An empty list means no channel is restricted.
+  const activeChannelKeys = isCms808Server()
+    ? Array.from(
+        new Set([
+          ...DEFAULT_ACTIVE_CHANNEL_LABELS.map((label) => normalizeChannelKey(label)),
+          ...additionalComponentKeys
+        ])
+      ).filter(Boolean)
+    : [];
   const channelCount = Math.max(
-    isStandaloneAsset(asset) ? 1 : 0,
+    isStandaloneAsset(asset) ? (isCms808Server() ? 1 : STANDALONE_CAMERA_COLUMNS) : 0,
     resolveChannelCount(asset),
     derivedLabels.length
   );
