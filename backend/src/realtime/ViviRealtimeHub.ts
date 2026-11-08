@@ -18,7 +18,15 @@ import {
   registerTraccarLiveInterest
 } from "./TraccarSocketBridge";
 import type { TraccarLivePayload } from "./traccarLivePayload";
-import { alertInSite, buildRealtimeScope, inScope, type RealtimeScope } from "./realtimeScope";
+import {
+  ALLOWED_SITES_HEADER,
+  alertInSite,
+  buildRealtimeScope,
+  clampSocketSite,
+  inScope,
+  parseAllowedSites,
+  type RealtimeScope
+} from "./realtimeScope";
 import { isVerifiedRealtimeUser } from "./realtimeRouting";
 
 export type RealtimeChannel = "live" | "streams" | "support";
@@ -28,6 +36,8 @@ type SocketAttachment = {
   tenantId: string;
   channels: RealtimeChannel[];
   site: string;
+  /** Sites a site-limited user may see (set by the Worker); null = whole tenant. */
+  allowedSites: string[] | null;
   userId: string;
   /** The Worker verified this user: subscribe/heartbeat never switch to another user id. */
   userLocked: boolean;
@@ -45,6 +55,7 @@ const emptyAttachment = (): SocketAttachment => ({
   tenantId: "",
   channels: [],
   site: "",
+  allowedSites: null,
   userId: "",
   userLocked: false,
   telemetrySince: new Date().toISOString(),
@@ -97,8 +108,8 @@ export class ViviRealtimeHub implements DurableObject {
   }
 
   /** Devices this tenant (and site, when one is selected) may see, cached for a minute. */
-  private async scopeFor(site: string): Promise<RealtimeScope> {
-    const key = String(site ?? "").trim().toLowerCase();
+  private async scopeFor(site: string, allowedSites: string[] | null = null): Promise<RealtimeScope> {
+    const key = `${String(site ?? "").trim().toLowerCase()}|${allowedSites ? allowedSites.join(",").toLowerCase() : "*"}`;
     const hit = this.scopeCache.get(key);
     if (hit && Date.now() - hit.at < SCOPE_CACHE_MS) return hit.scope;
     if (!this.devicesCache || Date.now() - this.devicesCache.at >= SCOPE_CACHE_MS) {
@@ -106,7 +117,7 @@ export class ViviRealtimeHub implements DurableObject {
       this.devicesCache = { at: Date.now(), devices: devices.length ? devices : this.devicesCache?.devices ?? [] };
     }
     const assets = this.tenantId ? await fetchTenantAssets(this.env, this.tenantId) : [];
-    const scope = buildRealtimeScope(assets, this.devicesCache.devices, site);
+    const scope = buildRealtimeScope(assets, this.devicesCache.devices, site, allowedSites);
     if (this.scopeCache.size > 100) this.scopeCache.clear();
     this.scopeCache.set(key, { at: Date.now(), scope });
     return scope;
@@ -362,6 +373,7 @@ export class ViviRealtimeHub implements DurableObject {
       tenantId,
       userId,
       userLocked: isVerifiedRealtimeUser(userId),
+      allowedSites: parseAllowedSites(request.headers.get(ALLOWED_SITES_HEADER)),
       telemetrySince: new Date().toISOString()
     });
     sendJson(server, "ready", { ok: true, tenantId });
@@ -397,7 +409,7 @@ export class ViviRealtimeHub implements DurableObject {
 
     if (type === "subscribe") {
       attachment.channels = parseChannels(body?.channels);
-      attachment.site = String(body?.site ?? "").trim();
+      attachment.site = clampSocketSite(body?.site, attachment.allowedSites ?? null);
       if (body?.userId && !attachment.userLocked) attachment.userId = String(body.userId).trim();
       this.writeAttachment(ws, attachment);
       if (attachment.channels.includes("support") && attachment.userId) {
@@ -531,7 +543,7 @@ export class ViviRealtimeHub implements DurableObject {
       let pushed = false;
       const scope =
         (attachment.channels.includes("live") && livePayload) || (attachment.channels.includes("streams") && traccarEvents)
-          ? await this.scopeFor(attachment.site)
+          ? await this.scopeFor(attachment.site, attachment.allowedSites ?? null)
           : null;
 
       if (attachment.channels.includes("live") && livePayload && scope) {
@@ -550,7 +562,7 @@ export class ViviRealtimeHub implements DurableObject {
         if (events.length) {
           attachment.telemetrySince = newestAt || attachment.telemetrySince;
           // Tenant rows already; with a site selected keep that site's devices only.
-          const siteEvents = attachment.site
+          const siteEvents = attachment.site || attachment.allowedSites
             ? events.filter((event: any) => inScope(scope, event?.deviceId, event?.imei ?? event?.data?.imei))
             : events;
           if (siteEvents.length) {
@@ -564,7 +576,7 @@ export class ViviRealtimeHub implements DurableObject {
         const alerts = (attachment.userId
           ? await fetchUserAlerts(this.env, this.tenantId, attachment.userId)
           : []
-        ).filter((alert: any) => alertInSite(alert, attachment.site));
+        ).filter((alert: any) => alertInSite(alert, attachment.site, attachment.allowedSites ?? null));
         const events = traccarEvents.filter((event: any) => inScope(scope, event?.deviceId));
         const payload = { events, alerts, tenantId: this.tenantId };
         const hash = stablePayloadHash({
@@ -625,7 +637,7 @@ export class ViviRealtimeHub implements DurableObject {
     for (const ws of this.state.getWebSockets()) {
       const attachment = this.readAttachment(ws);
       if (!attachment.channels.includes("live")) continue;
-      const scoped = scopeLivePayload(livePayload, await this.scopeFor(attachment.site));
+      const scoped = scopeLivePayload(livePayload, await this.scopeFor(attachment.site, attachment.allowedSites ?? null));
       const hash = stablePayloadHash(scoped.live);
       if (hash === attachment.lastLiveHash) continue;
       attachment.lastLiveHash = hash;
@@ -655,9 +667,9 @@ export class ViviRealtimeHub implements DurableObject {
     for (const ws of this.state.getWebSockets()) {
       const attachment = this.readAttachment(ws);
       if (!attachment.channels.includes("streams")) continue;
-      const scope = await this.scopeFor(attachment.site);
+      const scope = await this.scopeFor(attachment.site, attachment.allowedSites ?? null);
       const siteEvents = events.filter((event) => inScope(scope, event?.deviceId));
-      const siteAlerts = alerts.filter((alert) => alertInSite(alert, attachment.site));
+      const siteAlerts = alerts.filter((alert) => alertInSite(alert, attachment.site, attachment.allowedSites ?? null));
       if (!siteEvents.length && !siteAlerts.length) continue;
       const hash = stablePayloadHash({
         events: siteEvents.map((e) => e?.id ?? e),
@@ -678,7 +690,7 @@ export class ViviRealtimeHub implements DurableObject {
       void registerTraccarLiveInterest(this.env, this.tenantId);
       const livePayload = scopeLivePayload(
         (await fetchTraccarLiveFromBridge(this.env)) ?? (await fetchTraccarLivePayload(this.env)),
-        await this.scopeFor(attachment.site)
+        await this.scopeFor(attachment.site, attachment.allowedSites ?? null)
       );
       const hash = stablePayloadHash(livePayload.live);
       if (force || hash !== attachment.lastLiveHash) {
@@ -687,14 +699,14 @@ export class ViviRealtimeHub implements DurableObject {
       }
     }
     if (attachment.channels.includes("streams")) {
-      const scope = await this.scopeFor(attachment.site);
+      const scope = await this.scopeFor(attachment.site, attachment.allowedSites ?? null);
       const events = (await fetchTraccarEventsWindow(this.env, 15_000)).filter((event: any) =>
         inScope(scope, event?.deviceId)
       );
       const alerts = (attachment.userId
         ? await fetchUserAlerts(this.env, this.tenantId, attachment.userId)
         : []
-      ).filter((alert: any) => alertInSite(alert, attachment.site));
+      ).filter((alert: any) => alertInSite(alert, attachment.site, attachment.allowedSites ?? null));
       sendJson(ws, "streams.events", { events, alerts, tenantId: this.tenantId });
       attachment.lastStreamsHash = stablePayloadHash({ events: events.length, alerts: alerts.length });
     }

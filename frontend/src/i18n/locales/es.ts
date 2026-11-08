@@ -40,7 +40,7 @@ const es: Messages = {
     "Introduzca su nombre, correo, contraseña y la organización, distribuidor, base de datos y sede.",
   "Password must be at least 8 characters.": "La contraseña debe tener al menos 8 caracteres.",
   "Could not create the demo account.": "No se pudo crear la cuenta de demostración.",
-  "Demo account created. Sign in to start your 14 days.": "Cuenta de demostración creada. Inicie sesión para empezar sus 14 días.",
+  "Demo account created. Your 14 days have started. Sign in to begin.": "Cuenta de demostración creada. Sus 14 días ya han comenzado. Inicie sesión para empezar.",
   "Login token was not saved.": "No se guardó el token de sesión.",
   "Enter email and password.": "Introduzca el correo y la contraseña.",
   "Login failed.": "Error al iniciar sesión.",

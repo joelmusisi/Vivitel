@@ -661,7 +661,7 @@ export async function refreshAuthMe(): Promise<{
           !allowedSiteNames.length ||
           allowedSiteNames.some((name: string) => siteScopesMatch(name, currentSite));
         // Demo and site-scoped users: never keep a site from another account's browser session.
-        if (body?.demo?.active || (allowedSiteNames.length > 0 && !currentSiteAllowed)) {
+        if ((body?.demo?.active && !body?.demo?.activated) || (allowedSiteNames.length > 0 && !currentSiteAllowed)) {
           const parts = resolvedTenantId.split(":").map((part: string) => part.trim()).filter(Boolean);
           if (parts.length >= 3) {
             window.localStorage.setItem("vivi.activeDealerId", parts[0]);
@@ -2910,7 +2910,8 @@ export async function confirmTelemetryForImei(imei: string): Promise<{
   if (!needle) return { ok: false, received: false, error: "imei is required" };
 
   // 1) Preferred: ask the telemetry lookup endpoint (Worker environments).
-  const lookup = await telemetryLookupByImeiDetailed(needle);
+  // refreshLive: units reporting through Traccar only show up once the lookup asks Traccar.
+  const lookup = await telemetryLookupByImeiDetailed(needle, { refreshLive: true });
   if (lookup.ok && lookup.body) {
     const events = Array.isArray(lookup.body.events) ? lookup.body.events : [];
     const assets = Array.isArray(lookup.body.assets) ? lookup.body.assets : [];
@@ -2929,7 +2930,8 @@ export async function confirmTelemetryForImei(imei: string): Promise<{
       .reverse();
     const lastSeenAt = assetTimes[0] ?? "";
 
-    const lastAt = lastEventAt || lastSeenAt;
+    const latestAt = tryGetIsoTime(lookup.body.latest?.at);
+    const lastAt = [lastEventAt, lastSeenAt, latestAt].filter(Boolean).sort().reverse()[0] ?? "";
     return { ok: true, received: Boolean(lastAt), lastAt: lastAt || undefined, source: "telemetry-lookup" };
   }
 
@@ -2968,7 +2970,14 @@ export async function confirmTelemetryForImei(imei: string): Promise<{
   return { ok: false, received: false, status, error: lookup.error || `HTTP ${status}` };
 }
 
-export async function pushDeviceSettings(imei: string, settings?: unknown): Promise<{ queued: boolean; id?: string; error?: string }> {
+export async function pushDeviceSettings(imei: string, settings?: unknown): Promise<{
+  queued: boolean;
+  id?: string;
+  error?: string;
+  traccarRegistered?: boolean;
+  traccarDeviceId?: number;
+  traccarError?: string;
+}> {
   try {
     const tenantId = getTenantId();
     const apiKey = getApiKey();
@@ -2991,7 +3000,13 @@ export async function pushDeviceSettings(imei: string, settings?: unknown): Prom
     if (!response.ok) {
       return { queued: false, error: extractErrorMessage(body, text) };
     }
-    return { queued: Boolean(body?.queued), id: body?.id };
+    return {
+      queued: Boolean(body?.queued),
+      id: body?.id,
+      ...(typeof body?.traccarRegistered === "boolean" ? { traccarRegistered: body.traccarRegistered } : {}),
+      ...(body?.traccarDeviceId ? { traccarDeviceId: Number(body.traccarDeviceId) } : {}),
+      ...(body?.traccarError ? { traccarError: String(body.traccarError) } : {})
+    };
   } catch (err: any) {
     return { queued: false, error: String(err?.message ?? err) };
   }
@@ -3155,6 +3170,10 @@ export async function commissionDeviceDetailed(imei: string): Promise<{
 
   const push = await pushDeviceSettings(needle);
   if (!push.queued) return { queued: false, error: push.error ?? "Failed to queue settings" };
+  // An unregistered unit is rejected by the VIVI server, so it can never report: don't call that commissioned.
+  if (push.traccarError) {
+    return { queued: false, error: `Device could not be registered on the VIVI server: ${push.traccarError}` };
+  }
 
   // Best-effort prompt: not all deployments expose /device/kick-avl.
   let kickQueued: boolean | undefined = undefined;
@@ -4818,6 +4837,9 @@ export type Cmsv6Config = {
   language?: string;
   mediaHost?: string;
   mediaPort?: number;
+  /** Second address of the same CMSV6 platform, used while the main one is down. */
+  backupBaseUrl?: string;
+  backupMediaHost?: string;
   toMap?: number;
   positioningProtocol?: string;
   videoProtocol?: string;
@@ -4837,7 +4859,7 @@ export type Cmsv6Vehicle = {
 };
 
 export async function getCmsv6Config() {
-  return fetchJson<{ ok: boolean; config: Cmsv6Config; site?: string; authMode?: string; ssoUser?: string; ssoConnected?: boolean }>("/cmsv6/config");
+  return fetchJson<{ ok: boolean; config: Cmsv6Config; site?: string; authMode?: string; ssoUser?: string; ssoConnected?: boolean; platformEnabled?: boolean }>("/cmsv6/config");
 }
 
 export async function saveCmsv6Config(payload: Cmsv6Config) {
@@ -4865,6 +4887,38 @@ export async function connectCmsv6Sso(input?: { account?: string; password?: str
       ...(String(input?.password ?? "").trim() ? { password: String(input?.password ?? "").trim() } : {})
     })
   });
+}
+
+export type Cmsv6ForwardingStatus = {
+  ok: boolean;
+  devIdno?: string;
+  /** Newest fix that arrived as forwarded JT/T 808 on the VPS listener. */
+  lastJt808At?: string | null;
+  /** Newest fix stored by the API poll. */
+  lastApiFixAt?: string | null;
+  lastApiPoll?: { fetchedAt: string; fixAt: string | null } | null;
+  source?: "jt808" | "api" | "none";
+  error?: string;
+};
+
+export async function getCmsv6Forwarding(input: { devIdno: string; assetId?: string }) {
+  const params = new URLSearchParams({ devIdno: input.devIdno });
+  if (input.assetId) params.set("assetId", input.assetId);
+  return fetchJson<Cmsv6ForwardingStatus>(`/cmsv6/forwarding?${params.toString()}`);
+}
+
+export type Cmsv6PlatformVehicle = {
+  vehiIdno?: string;
+  devIdno?: string;
+  channels?: number;
+  installedAt?: string;
+  /** free = not a VIVI asset yet; this-site = already here; other-site = used by another site. */
+  link?: "free" | "this-site" | "other-site";
+};
+
+/** Account vehicles for the Platform card import (needs asset edit rights on the site). */
+export async function getCmsv6PlatformVehicles() {
+  return fetchJson<{ ok: boolean; vehicles?: Cmsv6PlatformVehicle[]; count?: number; error?: string }>("/cmsv6/platform-vehicles");
 }
 
 export async function getCmsv6Catalog() {

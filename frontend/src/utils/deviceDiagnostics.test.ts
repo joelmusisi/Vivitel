@@ -79,6 +79,11 @@ describe("buildDiagnostics", () => {
     expect(diag.engineHours.text).toBe(NA);
   });
 
+  it("reads standalone camera speed as km/h and Traccar speed as knots", () => {
+    expect(buildDiagnostics({ imei: "1", position: { speed: 10 }, positionSpeedKph: true, now: NOW }).gpsVelocity.text).toBe("10 km/h");
+    expect(buildDiagnostics({ imei: "1", position: { speed: 10 }, now: NOW }).gpsVelocity.text).toBe("19 km/h");
+  });
+
   it("maps a CMS 808 / CMSV6 status row", () => {
     const diag = buildDiagnostics({
       imei: "020262202629",

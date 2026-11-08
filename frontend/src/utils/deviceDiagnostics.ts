@@ -161,6 +161,8 @@ export type DiagnosticsInput = {
   cmsv6?: Record<string, unknown> | null;
   /** GPS IoT live device. */
   gpsiot?: Record<string, unknown> | null;
+  /** `position.speed` is already km/h (standalone CMSV6 camera rows), not Traccar knots. */
+  positionSpeedKph?: boolean;
   now?: number;
 };
 
@@ -493,7 +495,7 @@ export function buildDiagnostics(input: DiagnosticsInput, timeZone = "Africa/Nai
   const iotSpeed = numOf(iot?.speed);
   const speedKph: Picked<number> =
     knots !== null
-      ? { value: knots * 1.852, source: "traccar" }
+      ? { value: input.positionSpeedKph ? knots : knots * 1.852, source: "traccar" }
       : cmsSpeed !== null
         ? { value: cmsSpeed / 10, source: "cmsv6" }
         : iotSpeed !== null

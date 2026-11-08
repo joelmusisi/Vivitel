@@ -1,4 +1,5 @@
 import { buildScopedKvKey } from "../scopeIsolation";
+import { normalizeCmsv6CompanyLink, type Cmsv6CompanyLink } from "./companyTypes";
 
 export const CMSV6_KV_BASE = "platform:cmsv6";
 
@@ -15,10 +16,21 @@ export type Cmsv6PlatformConfig = {
   language: string;
   mediaHost: string;
   mediaPort: number;
+  /** Optional second platform address (same CMSV6 system on another IP/host) used when the main one is down. */
+  backupBaseUrl?: string;
+  /** Media host to pair with backupBaseUrl; defaults to its hostname. */
+  backupMediaHost?: string;
   toMap: number;
   positioningProtocol: string;
   videoProtocol: string;
   updatedAt?: string;
+  /**
+   * The CMSV6 company this site's standalone cameras sit under (off ZA). Stored by id;
+   * only the company-link routes change it, never a settings save from the browser.
+   */
+  companyLink?: Cmsv6CompanyLink;
+  /** Runtime only (never stored): the tenant this config was loaded for. */
+  tenantId?: string;
 };
 
 export const CMSV6_DEFAULT_CONFIG: Cmsv6PlatformConfig = {
@@ -78,6 +90,15 @@ export function normalizeCmsv6Config(input: Record<string, unknown>, previous?: 
       mediaHost = CMSV6_DEFAULT_CONFIG.mediaHost;
     }
   }
+  const backupBaseUrl = String(input.backupBaseUrl ?? previous?.backupBaseUrl ?? "").trim().replace(/\/+$/, "");
+  let backupMediaHost = String(input.backupMediaHost ?? previous?.backupMediaHost ?? "").trim();
+  if (!backupMediaHost && backupBaseUrl) {
+    try {
+      backupMediaHost = new URL(backupBaseUrl).hostname;
+    } catch {
+      backupMediaHost = "";
+    }
+  }
   const enabledRaw = input.enabled ?? previous?.enabled ?? false;
   const enabled = enabledRaw === true || String(enabledRaw).toLowerCase() === "true" || String(enabledRaw) === "1";
   const authMode = String(input.authMode ?? previous?.authMode ?? "sso").trim().toLowerCase() === "password" ? "password" : "sso";
@@ -92,11 +113,19 @@ export function normalizeCmsv6Config(input: Record<string, unknown>, previous?: 
     language: String(input.language ?? previous?.language ?? "en").trim() || "en",
     mediaHost: mediaHost || CMSV6_DEFAULT_CONFIG.mediaHost,
     mediaPort: Number.isFinite(mediaPort) && mediaPort > 0 ? Math.floor(mediaPort) : CMSV6_DEFAULT_CONFIG.mediaPort,
+    backupBaseUrl: backupBaseUrl && backupBaseUrl !== (baseUrl || CMSV6_DEFAULT_CONFIG.baseUrl) ? backupBaseUrl : "",
+    backupMediaHost: backupBaseUrl ? backupMediaHost : "",
     toMap: Number.isFinite(toMap) ? Math.floor(toMap) : 2,
     positioningProtocol: String(input.positioningProtocol ?? previous?.positioningProtocol ?? "JT/T808").trim() || "JT/T808",
     videoProtocol: String(input.videoProtocol ?? previous?.videoProtocol ?? "JT/T1078").trim() || "JT/T1078",
+    ...companyLinkField(input.companyLink === undefined ? previous?.companyLink : input.companyLink),
     updatedAt: new Date().toISOString()
   };
+}
+
+function companyLinkField(raw: unknown): { companyLink?: Cmsv6CompanyLink } {
+  const link = normalizeCmsv6CompanyLink(raw);
+  return link ? { companyLink: link } : {};
 }
 
 export function parseCmsv6Config(raw: string | null | undefined): Cmsv6PlatformConfig | null {

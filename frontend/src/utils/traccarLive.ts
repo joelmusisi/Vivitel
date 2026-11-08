@@ -1,5 +1,6 @@
 import { getTraccarLive, loadGpsIotLiveDevices, type TraccarLivePosition } from "./api";
 import { isGpsIotServer } from "./regionServers";
+import { cmsv6StandaloneBypassesTraccar } from "./cms808";
 import { resolveLastMoveAtMs } from "./assetStatus";
 import { movementFromSpeedKph } from "./assetTelemetryFields";
 import {
@@ -320,6 +321,8 @@ export async function applyTraccarLiveSnapshotsToAssets<T extends { imei?: unkno
   const liveByImei = await fetchTraccarLiveSnapshotsByImei();
   if (!liveByImei.size) return rows;
   return rows.map((asset) => {
+    // Standalone CMSV6 cameras never take Traccar data, even when an IMEI matches.
+    if (cmsv6StandaloneBypassesTraccar(asset as { standaloneMode?: unknown; id?: unknown })) return asset;
     const imei = normalizeTraccarImei(asset.imei);
     return applyTraccarLiveSnapshotToAsset(asset as T & Record<string, unknown>, imei ? liveByImei.get(imei) : undefined);
   });

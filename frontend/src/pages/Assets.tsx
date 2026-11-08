@@ -4443,7 +4443,10 @@ export default function Assets() {
       // keep current UI state if refresh fails
     }
 
-    if (result.body?.traccarError) {
+    if (result.body?.cmsv6Camera) {
+      // Standalone cameras get positions and video from CMSV6, not Traccar.
+      showToast("Asset saved. Standalone camera: data comes from CMSV6, no VIVI device sync needed.", "success");
+    } else if (result.body?.traccarError) {
       // Keep Done as the primary success signal; sync detail stays as info toast.
       showToast(`VIVI sync: ${String(result.body.traccarError)}`, "info");
     } else if (result.body?.traccarSynced !== true && result.body?.traccarSyncQueued) {
@@ -6518,10 +6521,10 @@ export default function Assets() {
                     <div className="assets-mobile-setup-mode" role="radiogroup" aria-label="Device setup">
                       {(
                         [
-                          { mode: "tracker", title: "Tracker only", hint: "GPS tracking device" },
-                          { mode: "tracker-camera", title: "Tracker + camera", hint: "Tracking device with a camera" },
-                          { mode: "standalone", title: "Standalone camera", hint: "Camera is the only device" }
-                        ] as Array<{ mode: MobileSetupMode; title: string; hint: string }>
+                          { mode: "tracker", title: "Tracker only" },
+                          { mode: "tracker-camera", title: "Tracker + camera" },
+                          { mode: "standalone", title: "Standalone camera" }
+                        ] as Array<{ mode: MobileSetupMode; title: string }>
                       ).map((option) => (
                         <button
                           key={option.mode}
@@ -6532,7 +6535,6 @@ export default function Assets() {
                           onClick={() => selectMobileSetupMode(option.mode)}
                         >
                           <span className="assets-mobile-setup-option-title">{option.title}</span>
-                          <span className="assets-mobile-setup-option-hint">{option.hint}</span>
                         </button>
                       ))}
                     </div>
@@ -6750,11 +6752,6 @@ export default function Assets() {
                       <div className="assets-device-card-title">
                         {isStandaloneModeInModal ? "Standalone camera" : "Camera"}
                       </div>
-                      {isStandaloneModeInModal ? (
-                        <small className="assets-device-card-note">
-                          Only the camera is used. Tracker device fields are hidden and cleared.
-                        </small>
-                      ) : null}
                       {isStandaloneModeInModal ? imeiFieldInModal : null}
                       <label>
                         Camera

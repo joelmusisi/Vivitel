@@ -15,8 +15,11 @@ import {
   type TraccarDevice
 } from "./api";
 import { isCms808Server, isGpsIotServer } from "./regionServers";
+import { readActiveSiteName } from "./tenantContext";
 import { NO_SITE_LABEL, normalizeImei, type RawEvent, type RawPosition } from "./deviceHealthStatus";
 import { resolveAssetSiteName } from "./selectionScope";
+import { cmsv6StandaloneBypassesTraccar } from "./cms808";
+import { standaloneCameraHealthRows, standaloneCameraId } from "./cmsv6DeviceHealth";
 
 /**
  * Data for Device Health Status (Admin / Own Support only). The IMEI list does not depend on
@@ -42,11 +45,19 @@ const asArray = <T>(body: unknown, ...keys: string[]): T[] => {
 /** Unique IMEIs on all of the tenant's assets, every site, with each one's site and asset record (Diagnostics columns). */
 export async function loadAssetImeis(
   options?: { force?: boolean }
-): Promise<{ imeis: string[]; siteByImei: Map<string, string>; assetByImei: Map<string, Record<string, unknown>> }> {
+): Promise<{ imeis: string[]; siteByImei: Map<string, string>; cameraRows: FleetDeviceRow[]; assetByImei: Map<string, Record<string, unknown>> }> {
   const assets = await getAssetsFromApi<Record<string, unknown>>({ force: options?.force }).catch(() => []);
+  const list = Array.isArray(assets) ? assets : [];
+  // Off ZA, standalone CMSV6 cameras are listed from CMSV6 (by device id), not the tracking server.
+  const cameraRows: FleetDeviceRow[] = standaloneCameraHealthRows(list, (asset) => resolveAssetSiteName(asset) || NO_SITE_LABEL);
   const siteByImei = new Map<string, string>();
   const assetByImei = new Map<string, Record<string, unknown>>();
-  for (const asset of Array.isArray(assets) ? assets : []) {
+  for (const asset of list) {
+    if (cmsv6StandaloneBypassesTraccar(asset)) {
+      const cameraId = standaloneCameraId(asset);
+      if (cameraId && !assetByImei.has(cameraId)) assetByImei.set(cameraId, asset);
+      continue;
+    }
     const imei = normalizeImei(asset.imei);
     if (imei.length < MIN_IMEI_DIGITS) continue;
     const site = resolveAssetSiteName(asset);
@@ -55,19 +66,23 @@ export async function loadAssetImeis(
       assetByImei.set(imei, asset);
     }
   }
-  return { imeis: [...siteByImei.keys()].sort(), siteByImei, assetByImei };
+  return { imeis: [...siteByImei.keys()].sort(), siteByImei, cameraRows, assetByImei };
 }
 
 /** CMSV6 getDeviceStatus accepts a comma-separated devIdno list; keep each call's URL short. */
 const CMSV6_STATUS_BATCH = 40;
 
-/**
- * ZA CMS 808 / CMSV6: every vehicle's device with its latest status row (gt, sp, hx, lc, ol, s1 …),
- * keyed by the device number's digits (an IMEI when the unit reports one). Empty on other servers.
- */
-export async function loadCmsv6StatusByDevice(): Promise<Map<string, Record<string, unknown>>> {
-  const out = new Map<string, Record<string, unknown>>();
-  if (!isCms808Server()) return out;
+/** The page reloads every minute; CMS 808 is read at most this often. */
+const CMSV6_STATUS_CACHE_MS = 5 * 60_000;
+/** The list never waits longer than this for CMS 808; a slow read fills the columns on a later refresh. */
+const CMSV6_STATUS_WAIT_MS = 5_000;
+
+type Cmsv6StatusMap = Map<string, Record<string, unknown>>;
+let cmsv6StatusCache: { key: string; at: number; rows: Cmsv6StatusMap } | null = null;
+let cmsv6StatusInflight: { key: string; promise: Promise<Cmsv6StatusMap> } | null = null;
+
+async function readCmsv6StatusByDevice(): Promise<Cmsv6StatusMap> {
+  const out: Cmsv6StatusMap = new Map();
   const listed = await getCmsv6Vehicles().catch(() => null);
   const vehicles = Array.isArray(listed?.vehicles) ? listed!.vehicles : [];
   const byDevice = new Map<string, Record<string, unknown>>();
@@ -90,6 +105,38 @@ export async function loadCmsv6StatusByDevice(): Promise<Map<string, Record<stri
     if (key.length >= MIN_IMEI_DIGITS) out.set(key, row);
   }
   return out;
+}
+
+/**
+ * ZA CMS 808 / CMSV6: each vehicle's device with its latest status row (gt, sp, hx, lc, ol, s1),
+ * keyed by the device number's digits. Empty on other servers. Read-only and cached.
+ */
+export async function loadCmsv6StatusByDevice(): Promise<Cmsv6StatusMap> {
+  if (!isCms808Server()) return new Map();
+  const key = `${getTenantId()}|${readActiveSiteName()}`;
+  const cached = cmsv6StatusCache?.key === key ? cmsv6StatusCache : null;
+  if (cached && Date.now() - cached.at < CMSV6_STATUS_CACHE_MS) return cached.rows;
+  if (cmsv6StatusInflight?.key !== key) {
+    const promise = readCmsv6StatusByDevice()
+      .then((rows) => {
+        cmsv6StatusCache = { key, at: Date.now(), rows };
+        return rows;
+      })
+      .finally(() => {
+        if (cmsv6StatusInflight?.promise === promise) cmsv6StatusInflight = null;
+      });
+    cmsv6StatusInflight = { key, promise };
+  }
+  const stale = cached?.rows ?? new Map<string, Record<string, unknown>>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<Cmsv6StatusMap>((resolve) => {
+    timer = setTimeout(() => resolve(stale), CMSV6_STATUS_WAIT_MS);
+  });
+  try {
+    return await Promise.race([cmsv6StatusInflight!.promise, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** UK hybrid: GPS IoT live devices by IMEI. Empty on other servers. */
@@ -118,6 +165,8 @@ export type FleetDeviceRow = {
   cmsv6?: Record<string, unknown> | null;
   /** UK GPS IoT live device. */
   gpsiot?: Record<string, unknown> | null;
+  /** "cmsv6": a standalone camera; its status comes from CMSV6, not the tracking server. */
+  source?: "cmsv6";
 };
 
 /**
@@ -128,6 +177,7 @@ export type FleetDeviceRow = {
 export async function loadFleetDevices(
   assetImeis: string[],
   siteByImei: Map<string, string> = new Map(),
+  cameraRows: FleetDeviceRow[] = [],
   assetByImei: Map<string, Record<string, unknown>> = new Map()
 ): Promise<{ rows: FleetDeviceRow[]; serverReachable: boolean }> {
   const [detailed, groups, cmsv6ByDevice, gpsiotByImei] = await Promise.all([
@@ -157,16 +207,16 @@ export async function loadFleetDevices(
   }
 
   const onAsset = new Set(assetImeis);
-  const imeis = [...new Set([...assetImeis, ...byImei.keys(), ...cmsv6ByDevice.keys(), ...gpsiotByImei.keys()])].sort();
+  const cameraIds = new Set(cameraRows.map((row) => row.imei));
+  for (const id of cameraIds) byImei.delete(id);
+  // CMS 808 status only fills Diagnostics columns on rows that already exist, so the ZA list is unchanged.
+  const imeis = [...new Set([...assetImeis, ...byImei.keys(), ...gpsiotByImei.keys()])].filter((imei) => !cameraIds.has(imei)).sort();
   const rows = imeis.map((imei) => {
     const device = byImei.get(imei) ?? null;
     const position = device ? positionsById.get(Number(device.positionId)) ?? null : null;
     const cmsv6 = cmsv6ByDevice.get(imei) ?? null;
     const site =
-      siteByImei.get(imei) ||
-      (device ? groupNameById.get(Number(device.groupId)) ?? "" : "") ||
-      String(cmsv6?.company ?? "").trim() ||
-      NO_SITE_LABEL;
+      siteByImei.get(imei) || (device ? groupNameById.get(Number(device.groupId)) ?? "" : "") || NO_SITE_LABEL;
     return {
       imei,
       onAsset: onAsset.has(imei),
@@ -178,7 +228,10 @@ export async function loadFleetDevices(
       gpsiot: gpsiotByImei.get(imei) ?? null
     };
   });
-  return { rows, serverReachable: !detailed.unreachable };
+  return {
+    rows: [...rows, ...cameraRows.map((row) => ({ ...row, asset: assetByImei.get(row.imei) ?? null }))],
+    serverReachable: !detailed.unreachable
+  };
 }
 
 /** Every stored position for one device in the window, unthinned and with all attributes. */

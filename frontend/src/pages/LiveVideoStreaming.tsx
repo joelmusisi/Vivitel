@@ -368,9 +368,15 @@ const toStreamAsset = (asset: Record<string, unknown>): StreamAsset | null => {
   );
   if (channelCount < 1) return null;
 
+  // Off ZA, standalone cameras on a CMSV6 site stream from the CMSV6 player by device ID.
+  const cmsv6Device = isStandaloneAsset(asset) && !isCms808Server() && cms808HierarchyActive()
+    ? String(asset.cameraSerial ?? asset.imei ?? "").trim()
+    : "";
   return {
     id: String(asset.id ?? asset.assetId ?? asset.registration ?? asset.assetDescription ?? Math.random()),
-    streamId: `asset:${String(asset.id ?? asset.assetId ?? asset.registration ?? asset.assetDescription ?? Math.random())}`,
+    streamId: cmsv6Device
+      ? `cms808:${cmsv6Device}`
+      : `asset:${String(asset.id ?? asset.assetId ?? asset.registration ?? asset.assetDescription ?? Math.random())}`,
     description: String(asset.assetDescription ?? asset.description ?? asset.name ?? ""),
     registration: String(asset.registration ?? asset.registrationNumber ?? ""),
     channelCount,
@@ -1182,14 +1188,14 @@ export default function LiveVideoStreaming({ embed = false }: LiveVideoStreaming
                   <button
                     className="live-stream-action"
                     type="button"
-                    disabled={!isCms808Server()}
+                    disabled={!(isCms808Server() || isCms808StreamId(asset.streamId))}
                     title={
-                      isCms808Server()
+                      isCms808Server() || isCms808StreamId(asset.streamId)
                         ? "Request a video clip of up to 2 minutes"
-                        : "Video requests are currently available for ZA/CMS808"
+                        : "Video requests are available for CMSV6 (808) cameras"
                     }
                     onClick={() => {
-                      if (isCms808Server()) {
+                      if (isCms808Server() || isCms808StreamId(asset.streamId)) {
                         openVideoRequest(asset, 1, tableChannelLabels[0] || "Road Cam");
                       }
                     }}

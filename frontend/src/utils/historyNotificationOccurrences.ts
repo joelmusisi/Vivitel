@@ -1,7 +1,8 @@
 import type { NotificationRow } from "../data/notificationLibrary";
 import { getForwardedTraccarRoute, getTraccarEvents, type TraccarEvent, type TraccarRoutePoint } from "./api";
-import { cms808HierarchyActive, loadCms808Alarms, mapCms808AlarmTypeToVt, parseCms808TimeMs, resolveCms808DeviceId } from "./cms808";
+import { cms808KarongoHierarchyActive, cmsv6StandaloneBypassesTraccar, isCmsv6StandaloneAsset, loadCms808Alarms, mapCms808AlarmTypeToVt, parseCms808TimeMs, resolveCms808DeviceId } from "./cms808";
 import { formatTraccarEventValue, resolveTraccarNotificationEvent } from "./notificationEventMatch";
+import { loadCmsv6StandaloneOccurrences } from "./cmsv6HistoryAlarms";
 import { isCms808Server, isGpsIotServer } from "./regionServers";
 import { mapPool } from "./traccarNotificationLibrarySync";
 
@@ -20,6 +21,8 @@ export type HistoryOccurrenceAsset = {
   id: string;
   registration?: string;
   assetDescription?: string;
+  /** "yes" for standalone CMSV6 cameras (alarms come from CMSV6, not Traccar). */
+  standaloneMode?: string;
 };
 
 const finite = (value: unknown): number | undefined => {
@@ -183,7 +186,7 @@ const mergeOccurrences = (
 };
 
 const isCms808Asset = (asset: HistoryOccurrenceAsset) =>
-  String(asset.id ?? "").startsWith("cms808:") || isCms808Server() || cms808HierarchyActive();
+  isCmsv6StandaloneAsset(asset) || isCms808Server() || cms808KarongoHierarchyActive();
 
 /**
  * Load bound-notification occurrences for History rows over [fromIso, toIso].
@@ -216,6 +219,11 @@ export async function loadHistoryNotificationOccurrences(opts: {
       }).catch(() => "");
       const devIdno = device || (/^\d{6,}$/.test(fallback) ? fallback : "");
       if (!devIdno) return;
+      if (cmsv6StandaloneBypassesTraccar(asset)) {
+        // Off ZA: named by the bound VIVI alert each CMSV6 alarm type maps to, plus stored alarms.
+        out[assetId] = await loadCmsv6StandaloneOccurrences({ assetId, devIdno, from, to, catalog: opts.catalog }).catch(() => []);
+        return;
+      }
       const alarms = await loadCms808Alarms(devIdno, from, to).catch(() => []);
       out[assetId] = fromCms808Alarms(assetId, alarms, opts.catalog);
       return;

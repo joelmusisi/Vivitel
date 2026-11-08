@@ -1,5 +1,6 @@
 import net from "net";
 import { parseJt808Frame, buildJt808CommonAck, decodeJt808Location } from "../../../shared/jt808";
+import { buildJt808LocationTelemetry, type StandaloneTerminalMatch } from "../../../shared/cmsv6/standalone";
 import {
   buildTeltonikaAck,
   isTeltonikaGpsFixValid,
@@ -91,6 +92,8 @@ interface CreateTelemetryTcpIngestorsDeps {
   pushConcoxTcpEvent: (evt: TcpEvent) => void;
   pushQueclinkTcpEvent: (evt: TcpEvent) => void;
   pushJt808Event: (evt: TcpEvent) => void;
+  /** Standalone CMSV6 camera for a JT808 terminal ID (CMSV6 808 forwarding), if any. */
+  resolveJt808StandaloneTerminal?: (terminalId: string) => StandaloneTerminalMatch | null;
 }
 
 type TeltonikaAvlRecord = {
@@ -355,6 +358,7 @@ export function createTelemetryTcpIngestors(deps: CreateTelemetryTcpIngestorsDep
     pushConcoxTcpEvent,
     pushQueclinkTcpEvent,
     pushJt808Event,
+    resolveJt808StandaloneTerminal,
   } = deps;
 
   function startTeltonikaTcpIngest() {
@@ -411,36 +415,25 @@ export function createTelemetryTcpIngestors(deps: CreateTelemetryTcpIngestorsDep
                 const location = decodeJt808Location(parsed.body);
                 if (location) {
                   jt808Diagnostics.locations += 1;
-                  const tenant = findTenantForImeiWithDefault(imei, jt808DefaultTenant);
-                  const body: any = {
-                    data: {
-                      imei,
-                      lat: location.lat,
-                      lon: location.lon,
-                      speed: location.speed,
-                      heading: location.heading,
-                      satellites: typeof location.satellites === "number" ? location.satellites : undefined,
-                      altitude: location.altitude,
-                      timestamp: location.timestamp,
-                      provider: "jt808",
-                      messageId: parsed.msgId,
-                      alarm: location.alarm,
-                      status: location.status,
-                      // Device Health Diagnostics: ignition (ACC bit), GPS lock, odometer (m), GSM CSQ.
-                      ignition: location.ignition,
-                      valid: location.valid,
-                      ...(typeof location.odometerM === "number" ? { odometer: location.odometerM } : {}),
-                      ...(typeof location.rssi === "number" ? { rssi: location.rssi } : {})
-                    }
-                  };
+                  // A CMSV6 server forwarding 808 multiplexes cameras on one socket: use the frame's terminal.
+                  const frameImei = String(parsed.terminalId ?? "").trim() || imei;
+                  const { tenant, body, standalone } = buildJt808LocationTelemetry({
+                    terminalId: frameImei,
+                    location,
+                    messageId: parsed.msgId,
+                    defaultTenant: jt808DefaultTenant,
+                    findTenantForImei: findTenantForImeiWithDefault,
+                    resolveStandalone: resolveJt808StandaloneTerminal
+                  });
                   const stored = storeTelemetryEventForTenant(tenant, body);
                   if (stored.ok && stored.stored !== false) {
                     forwardTelemetryToWorker(body, tenant);
                   }
-                  pushTeltonikaTcpEvent({ at: new Date().toISOString(), event: "jt808_location", port, remote, imei: imei || undefined });
-                  pushJt808Event({ at: new Date().toISOString(), event: "location", port, remote, imei: imei || undefined });
-                  if (imei) {
-                    jt808Diagnostics.lastByImei[imei] = {
+                  const detail = standalone ? `cmsv6 ${standalone.deviceId} -> ${standalone.assetId}` : undefined;
+                  pushTeltonikaTcpEvent({ at: new Date().toISOString(), event: "jt808_location", port, remote, imei: frameImei || undefined, detail });
+                  pushJt808Event({ at: new Date().toISOString(), event: "location", port, remote, imei: frameImei || undefined, detail });
+                  if (frameImei) {
+                    jt808Diagnostics.lastByImei[frameImei] = {
                       at: new Date().toISOString(),
                       port,
                       remote,

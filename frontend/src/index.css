@@ -27770,11 +27770,6 @@ label.vivi-required-missing select,
   font-size: 0.9rem;
 }
 
-.assets-mobile-setup-option-hint {
-  font-size: 0.78rem;
-  color: #64748b;
-}
-
 .assets-device-card {
   background: #ffffff;
   border: 1px solid rgba(15, 23, 42, 0.08);
@@ -27789,12 +27784,6 @@ label.vivi-required-missing select,
   color: #0f172a;
   padding-bottom: 10px;
   border-bottom: 1px solid rgba(15, 23, 42, 0.08);
-}
-
-.assets-device-card-note {
-  color: #64748b;
-  font-size: 0.8rem;
-  margin-top: -6px;
 }
 
 @media (max-width: 760px) {

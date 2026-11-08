@@ -4,12 +4,14 @@ interface RegisterSupportChatRoutesDeps {
   app: Express;
   db: any;
   generateId: () => string;
+  requireApiKey: (req: any, res: any) => boolean;
 }
 
 export function registerSupportChatRoutes(deps: RegisterSupportChatRoutesDeps): void {
-  const { app, db, generateId } = deps;
+  const { app, db, generateId, requireApiKey } = deps;
 
   app.post("/support/chat", (req, res) => {
+    if (!requireApiKey(req, res)) return res.status(401).json({ error: "Unauthorized" });
     const tenant = String(req.header("x-tenant-id") ?? req.query.tenant ?? "");
     const body = req.body ?? {};
     const message = String((body as any).message ?? "").trim();
@@ -96,6 +98,7 @@ export function registerSupportChatRoutes(deps: RegisterSupportChatRoutesDeps): 
   });
 
   app.get("/support/chat", (req, res) => {
+    if (!requireApiKey(req, res)) return res.status(401).json({ error: "Unauthorized" });
     const tenant = String(req.header("x-tenant-id") ?? req.query.tenant ?? "");
     const id = String(req.query.id ?? "");
     if (!id) return res.status(400).json({ error: "Conversation id is required." });
@@ -124,6 +127,7 @@ export function registerSupportChatRoutes(deps: RegisterSupportChatRoutesDeps): 
   });
 
   app.post("/support/chat/end", (req, res) => {
+    if (!requireApiKey(req, res)) return res.status(401).json({ error: "Unauthorized" });
     const tenant = String(req.header("x-tenant-id") ?? req.query.tenant ?? "");
     const body = req.body ?? {};
     const conversationId = String((body as any).conversationId ?? "");
@@ -135,6 +139,7 @@ export function registerSupportChatRoutes(deps: RegisterSupportChatRoutesDeps): 
   });
 
   app.post("/support/chat/reply", (req, res) => {
+    if (!requireApiKey(req, res)) return res.status(401).json({ error: "Unauthorized" });
     const tenant = String(req.header("x-tenant-id") ?? req.query.tenant ?? "");
     const body = req.body ?? {};
     const conversationId = String((body as any).conversationId ?? "").trim();
@@ -170,6 +175,7 @@ export function registerSupportChatRoutes(deps: RegisterSupportChatRoutesDeps): 
   });
 
   app.get("/support/chat/inbox", (req, res) => {
+    if (!requireApiKey(req, res)) return res.status(401).json({ error: "Unauthorized" });
     const tenant = String(req.header("x-tenant-id") ?? req.query.tenant ?? "");
     const limit = Math.max(1, Math.min(100, Number(req.query.limit ?? 50) || 50));
     const rows = db

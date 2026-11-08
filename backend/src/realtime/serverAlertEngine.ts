@@ -15,6 +15,7 @@ import { bindingCoversSiteEvent } from "../shared/siteNotificationScope";
 import { resolveUserAlertDeliveryFromParameters } from "../shared/notificationAlertDelivery";
 import { bindingHasExplicitRecipients, type UserAlertDispatchEnv } from "../shared/userAlertDispatch";
 import { createVpsKvNamespace, routeOperationalD1ToVps } from "../shared/vpsWorkerStorage";
+import { tenantSeparatedKvKey } from "../shared/tenantAccess";
 import {
   allowedDeviceActions,
   createTraccarSender,
@@ -144,7 +145,7 @@ export class ServerAlertEngine {
     const kv = this.scopedEnv(tenantId).ViviTEL;
     const value = Promise.all([
       kv.get(buildScopedKvKey("libraries:notification", tenantId, site)),
-      kv.get("libraries:parameters"),
+      kv.get(tenantSeparatedKvKey("libraries:parameters", tenantId)).then((own) => own ?? kv.get("libraries:parameters")),
       this.loadBindings(tenantId)
     ])
       .then(([libraryRaw, catalogRaw, bindings]) => {

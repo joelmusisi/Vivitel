@@ -41,7 +41,7 @@ export const LOGIN_STRINGS = [
   "Enter your name, email, password, and the organisation, dealer, database, and site.",
   "Password must be at least 8 characters.",
   "Could not create the demo account.",
-  "Demo account created. Sign in to start your 14 days.",
+  "Demo account created. Your 14 days have started. Sign in to begin.",
   "Login token was not saved.",
   "Enter email and password.",
   "Login failed.",

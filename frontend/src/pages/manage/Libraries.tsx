@@ -2592,7 +2592,7 @@ export default function Libraries({
                     <button
                       type="button"
                       className="libraries-icon-btn libraries-remove-unavailable-btn"
-                      title="Remove Unavailable notifications from VIVI (Traccar notifications and attributes)"
+                      title="Remove Unavailable notifications from VIVI (server notifications and attributes)"
                       disabled={removingUnavailable}
                       onClick={() => void removeUnavailableFromVivi()}
                     >

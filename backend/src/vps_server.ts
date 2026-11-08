@@ -32,6 +32,7 @@ import { registerAssetRoutes } from "./domains/assets/presentation/registerAsset
 import { registerDeviceCommandRoutes } from "./domains/device/presentation/registerDeviceCommandRoutes";
 import { registerCameraLiveSessionRoute } from "./domains/device/presentation/registerCameraLiveSessionRoute";
 import { registerCmsv6Routes, resolveLiveStreamFromCmsv6 } from "./domains/device/presentation/registerCmsv6Routes";
+import { matchStandaloneAssetForTerminal, type StandaloneAssetCandidate } from "./shared/cmsv6/standalone";
 import { registerIntercomAudioIngestRoute } from "./domains/device/presentation/registerIntercomAudioIngestRoute";
 import { registerDeviceOpsRoutes } from "./domains/device/presentation/registerDeviceOpsRoutes";
 import { registerSupportChatRoutes } from "./domains/device/presentation/registerSupportChatRoutes";
@@ -101,6 +102,8 @@ import { liveText, liveHasValue, liveNormalizeChannelKey, liveChannelLabelByInde
 import { liveNormalizeUrlCandidate, liveReadChannelUrl, liveResolveSessionUrl, liveReadUrlFromUnknown } from "./shared/live-url";
 import { resolveLiveStreamFromDeviceServer, resolveLiveStreamFromProvider, liveBuildChannels, liveFindRecordByNeedle, probeStreamQuality, liveResolveBoundCameraIdForAsset } from "./shared/live-stream";
 import { requireApiKey, isLoopbackRequest, getAdminSessionHotCacheStats } from "./shared/api-key";
+import { createOperationalVpsGuard } from "./shared/operationalProxyAuth";
+import { isOperationalD1Path } from "./shared/vpsOperationalProxy";
 import { sendRbacInviteEmail } from "./shared/mail";
 import { createGzipJsonMiddleware, gzipBuffer } from "./shared/performance/gzip";
 import { buildIoNamedSnapshotFromTelemetry, extractMonitoredValue, normalizeTelemetryKey } from "./shared/teltonika-io";
@@ -513,6 +516,10 @@ if (VPS_RATE_LIMIT_ENABLED) {
   );
 }
 
+// Operational storage (/d1/assets, /d1/bindings, …): this host is public, so every method
+// needs the Worker's service key. The Worker checks the user session and tenant first.
+app.use(createOperationalVpsGuard(isOperationalD1Path, requireApiKey));
+
 const normalizeNumber = (value: unknown) => {
   const num = typeof value === "number" ? value : Number(String(value ?? "").trim());
   return Number.isFinite(num) ? num : null;
@@ -823,6 +830,46 @@ function storeTelemetryEventForTenant(tenant: string, body: any) {
   return telemetryServices.storeTelemetryEventForTenant(tenant, body);
 }
 
+// Standalone CMSV6 cameras: the CMSV6 server forwards their raw JT/T 808 to this listener.
+// Each frame's terminal ID resolves to its standalone asset and tenant; the candidate list
+// is re-read from sqlite at most once a minute.
+let standaloneAssetCandidates: { at: number; rows: StandaloneAssetCandidate[] } = { at: 0, rows: [] };
+
+function readStandaloneAssetCandidates(): StandaloneAssetCandidate[] {
+  if (Date.now() - standaloneAssetCandidates.at < 60_000) return standaloneAssetCandidates.rows;
+  let rows = standaloneAssetCandidates.rows;
+  try {
+    const listed = db
+      .prepare(`SELECT id, tenant_id, data, updated_at FROM assets WHERE data LIKE '%"standaloneMode":"yes"%' LIMIT 5000`)
+      .all() as Array<{ id?: string; tenant_id?: string; data?: string; updated_at?: string }>;
+    rows = listed.map((row) => {
+      const asset = (parseStoredJson(row.data) ?? {}) as Record<string, unknown>;
+      return {
+        tenantId: String(row.tenant_id ?? "").trim(),
+        asset: { ...asset, id: asset.id ?? row.id },
+        updatedAt: String(row.updated_at ?? "")
+      };
+    });
+  } catch {
+    // keep the previous list (sqlite unavailable or busy)
+  }
+  standaloneAssetCandidates = { at: Date.now(), rows };
+  return rows;
+}
+
+// One warning per ambiguous device every 10 minutes (frames arrive every few seconds).
+const ambiguousJt808LoggedAt = new Map<string, number>();
+
+function resolveJt808StandaloneTerminal(terminalId: string) {
+  return matchStandaloneAssetForTerminal(readStandaloneAssetCandidates(), terminalId, (matches) => {
+    const last = ambiguousJt808LoggedAt.get(terminalId) ?? 0;
+    if (Date.now() - last < 10 * 60_000) return;
+    ambiguousJt808LoggedAt.set(terminalId, Date.now());
+    const owners = matches.map((row) => `${row.tenantId}/${String(row.asset.site ?? "")}/${String(row.asset.id ?? "")}`);
+    console.warn(`[jt808] dropped frame for ${terminalId}: device id is on ${matches.length} standalone assets (${owners.join(", ")})`);
+  });
+}
+
 const telemetryTcpIngestors = createTelemetryTcpIngestors({
   teltonikaPort: TELEMETRY_TCP_PRIMARY_PORT,
   teltonikaDuplicatePorts: TELEMETRY_TCP_DUPLICATE_PORTS,
@@ -845,6 +892,7 @@ const telemetryTcpIngestors = createTelemetryTcpIngestors({
   pushConcoxTcpEvent,
   pushQueclinkTcpEvent,
   pushJt808Event,
+  resolveJt808StandaloneTerminal,
 });
 
 function startTeltonikaTcpIngest() {
@@ -1062,6 +1110,7 @@ registerJt808HealthRoutes({
   parseStoredJson,
   coerceNumber,
   postgresTelemetryMirror,
+  requireApiKey,
 });
 
 registerAuthRoutes({
@@ -1466,7 +1515,8 @@ registerSupportAgentRoutes({
 registerSupportChatRoutes({
   app,
   db,
-  generateId: cryptoRandom
+  generateId: cryptoRandom,
+  requireApiKey
 });
 }
 

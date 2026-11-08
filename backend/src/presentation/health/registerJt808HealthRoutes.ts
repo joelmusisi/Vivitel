@@ -6,6 +6,7 @@ interface RegisterJt808HealthRoutesDeps {
   findTenantForImeiWithDefault: (imei: string, fallback: string) => string;
   jt808DefaultTenant: string;
   db: any;
+  requireApiKey: (req: any, res: any) => boolean;
   parseStoredJson: (input: any) => any;
   coerceNumber: (value: unknown) => number | null;
   postgresTelemetryMirror?: {
@@ -23,6 +24,7 @@ export function registerJt808HealthRoutes(deps: RegisterJt808HealthRoutesDeps): 
     parseStoredJson,
     coerceNumber,
     postgresTelemetryMirror,
+    requireApiKey,
   } = deps;
 
   app.get("/health/jt808", (req, res) => {
@@ -48,6 +50,7 @@ export function registerJt808HealthRoutes(deps: RegisterJt808HealthRoutesDeps): 
   });
 
   app.get("/jt808/last-location", async (req, res) => {
+    if (!requireApiKey(req, res)) return res.status(401).json({ error: "Unauthorized" });
     const imei = String(req.query.imei ?? "").trim();
 
     if (!imei) {

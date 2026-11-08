@@ -227,8 +227,9 @@ async function loadCms808TripSources(
   startMs: number,
   endMs: number
 ): Promise<{ sources: TripSource[]; failed: number }> {
-  if (!isCms808Server()) return { sources: [], failed: 0 };
   const cms = await import("./cms808");
+  // ZA as before, or any site with its own CMSV6 platform (standalone cameras).
+  if (!isCms808Server() && !cms.cmsv6StandaloneSiteActive()) return { sources: [], failed: 0 };
   if (!cms.cms808HierarchyActive()) return { sources: [], failed: 0 };
   const vehicles = await cms.loadCms808VehiclesForActiveHierarchy().catch(() => []);
   const assetByPlate = new Map(

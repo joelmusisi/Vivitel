@@ -73,9 +73,12 @@ import {
 } from "../utils/historyNotificationOccurrences";
 import {
   cms808HierarchyActive,
+  cms808KarongoHierarchyActive,
   cms808MatchesAsset,
+  cms808SeedVehicles,
   cms808SiteName,
-  CMS808_KNOWN_VEHICLE,
+  cmsv6StandaloneBypassesTraccar,
+  isCmsv6StandaloneAsset,
   loadCms808PlaybackTrail,
   loadCms808TrackRange,
   loadCms808VehiclesForActiveHierarchy,
@@ -101,6 +104,8 @@ type HistoryAssetRow = {
   hasTrips: boolean;
   hasEvents: boolean;
   trips: HistoryTrip[];
+  /** "yes" when the row's trips came from CMSV6 (standalone / 808 camera). */
+  standaloneMode?: string;
 };
 
 type HistoryTrip = {
@@ -1919,7 +1924,8 @@ export default function HistoricalTracking() {
       assets: historyAssetsData.map((row) => ({
         id: row.id,
         registration: row.registration,
-        assetDescription: row.assetDescription
+        assetDescription: row.assetDescription,
+        standaloneMode: row.standaloneMode
       })),
       fromIso,
       toIso,
@@ -2211,13 +2217,17 @@ export default function HistoricalTracking() {
       // Never fall back to other sites when the active site/path has no match.
       // ZA CMS 808 can still hydrate trips from platform vehicles when the asset library is empty.
       if (targetAssets.length === 0 && !(cms808HierarchyActive() || isCms808Server())) return false;
+      // Standalone CMSV6 cameras never resolve against Traccar; the CMS block below loads them.
+      const traccarTargetAssets = targetAssets.filter((asset) => !cmsv6StandaloneBypassesTraccar(asset));
+      // On ZA every library asset may be an 808 camera (unchanged). Elsewhere only standalone ones.
+      const cmsTargetAssets = isCms808Server() ? targetAssets : targetAssets.filter((asset) => isCmsv6StandaloneAsset(asset));
 
       let lookupUnreachable = false;
       // One /devices list call instead of a uniqueId lookup per asset; misses still fall back below.
       const deviceIdByImei = isGpsIotServer()
         ? new Map<string, number>()
         : await resolveTraccarDeviceIdsByUniqueId(
-            targetAssets
+            traccarTargetAssets
               .filter((asset) => !(Number(asset?.traccarDeviceId ?? asset?.deviceId) > 0))
               .map((asset) => toImei(asset?.imei ?? asset?.uniqueId ?? "")),
             { lookupMissing: false }
@@ -2295,7 +2305,7 @@ export default function HistoricalTracking() {
       };
 
       const resolvedDevices = (
-        await mapPool(targetAssets, 6, async (asset) => {
+        await mapPool(traccarTargetAssets, 6, async (asset) => {
           if (controller.signal.aborted) return null;
           return resolveHistoryDevice(asset);
         })
@@ -2414,6 +2424,8 @@ export default function HistoricalTracking() {
       const nextMapAssets: HistoryMapAsset[] = [];
       const nextTrails: Record<string, HistoryTrailPoint[]> = {};
       const nextSamples: Record<string, HistoryTrailSample[]> = {};
+      // Rows the CMS block below fills; mixed CMSV6 sites only prune these.
+      const cmsTrailAssetIds = new Set<string>();
       const nextStarts: Record<string, HistoryTrailPoint[]> = {};
 
       for (const result of settled) {
@@ -2668,7 +2680,7 @@ export default function HistoricalTracking() {
           // Active site is not the CMS 808 hierarchy site — do not leak tracks across sites.
         } else {
           let cmsVehicles = await loadCms808VehiclesForActiveHierarchy();
-          if (!cmsVehicles.length) cmsVehicles = [CMS808_KNOWN_VEHICLE];
+          if (!cmsVehicles.length) cmsVehicles = cms808SeedVehicles();
           const fromDate = new Date(fromIso);
           const toDate = new Date(toIso);
           const vehicleLimit = hasExplicitAsset ? 24 : Math.min(Math.max(cmsVehicles.length, 1), HISTORY_SITE_DEVICE_LIMIT);
@@ -2683,7 +2695,7 @@ export default function HistoricalTracking() {
                 (normalizedSelectedRegistration && plate.toLowerCase() === normalizedSelectedRegistration) ||
                 (normalizedSelectedAsset && `${plate} ${device}`.toLowerCase().includes(normalizedSelectedAsset)) ||
                 (normalizedSelectedImei && device.toLowerCase() === normalizedSelectedImei) ||
-                targetAssets.some((asset) => cms808MatchesAsset(vehicle, asset as any));
+                cmsTargetAssets.some((asset) => cms808MatchesAsset(vehicle, asset as any));
               if (!matchesSelection) continue;
             }
 
@@ -2725,7 +2737,7 @@ export default function HistoricalTracking() {
                 String(row.registration ?? "").trim().toLowerCase() === plate.toLowerCase()
               );
             });
-            const libraryMatch = targetAssets.find((asset) => cms808MatchesAsset(vehicle, asset as any));
+            const libraryMatch = cmsTargetAssets.find((asset) => cms808MatchesAsset(vehicle, asset as any));
             const libraryLabels = libraryMatch
               ? resolveHistoryAssetLabels(libraryMatch, {
                   imei: device,
@@ -2770,7 +2782,8 @@ export default function HistoricalTracking() {
               events: 0,
               hasTrips: mappedTrips.length > 0,
               hasEvents: false,
-              trips: mappedTrips
+              trips: mappedTrips,
+              standaloneMode: "yes"
             };
 
             if (matchIdx >= 0) {
@@ -2802,11 +2815,12 @@ export default function HistoricalTracking() {
 
             nextTrails[assetId] = trail.length >= 2 ? trail : points;
             nextSamples[assetId] = samples;
+            cmsTrailAssetIds.add(assetId);
             nextStarts[assetId] = starts;
           }
 
           // Also hydrate library assets that match CMS devices but were missed above.
-          for (const asset of targetAssets.slice(0, vehicleLimit)) {
+          for (const asset of cmsTargetAssets.slice(0, vehicleLimit)) {
             if (controller.signal.aborted) break;
             const assetSite = String((asset as any)?.site ?? (asset as any)?.group ?? cmsSite).trim();
             if (!matchesStoredSiteSelection(assetSite, selection) && selection.activeSite) continue;
@@ -2878,7 +2892,8 @@ export default function HistoricalTracking() {
               events: 0,
               hasTrips: true,
               hasEvents: false,
-              trips: mappedTrips
+              trips: mappedTrips,
+              standaloneMode: "yes"
             };
             if (matchIdx >= 0) nextAssets[matchIdx] = row;
             else nextAssets.push(row);
@@ -2904,14 +2919,17 @@ export default function HistoricalTracking() {
             else nextMapAssets.push(mapRow);
             nextTrails[assetId] = trail.length >= 2 ? trail : points;
             nextSamples[assetId] = samples;
+            cmsTrailAssetIds.add(assetId);
             nextStarts[assetId] = buildTripStartFlagsFromTrips(tripStartMsList, samples);
           }
 
           // Guard: under the CMS 808 hierarchy, drop rows with no trail samples (blank-map "trips").
           if (cms808HierarchyActive()) {
+            const pruneAllRows = cms808KarongoHierarchyActive();
             for (let i = nextAssets.length - 1; i >= 0; i -= 1) {
               const id = nextAssets[i].id;
               if ((nextSamples[id] ?? []).length >= 2) continue;
+              if (!pruneAllRows && !cmsTrailAssetIds.has(id)) continue;
               nextAssets.splice(i, 1);
               const mapIdx = nextMapAssets.findIndex((row) => row.id === id);
               if (mapIdx >= 0) nextMapAssets.splice(mapIdx, 1);
@@ -3776,7 +3794,7 @@ export default function HistoricalTracking() {
       const fromIso = toValidIsoOrFallback(rangeStart, fallbackStartMs);
       const toIso = toValidIsoOrFallback(rangeEnd, fallbackEndMs);
 
-      if (cms808HierarchyActive() || isCms808Server() || String(asset.id ?? "").startsWith("cms808:")) {
+      if (isCms808Server() || isCmsv6StandaloneAsset(asset as any)) {
         const plate = String(asset.registration ?? "").trim();
         const device = await resolveCms808DeviceId({
           imei: asset.id,

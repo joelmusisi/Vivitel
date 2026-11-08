@@ -13,7 +13,10 @@ import {
   loadCms808MovementTrips,
   loadCms808VehiclesForActiveHierarchy,
   normalizeCms808MovementReportName,
-  CMS808_KNOWN_VEHICLE
+  CMS808_KNOWN_VEHICLE,
+  cms808SeedVehicles,
+  cmsv6VehicleFromStandaloneAsset,
+  cmsv6StandaloneBypassesTraccar
 } from "../../utils/cms808";
 import {
   formatGpsIotFuelStamp,
@@ -1404,7 +1407,7 @@ const loadMovementSummaryForAsset = async (
   to: string
 ): Promise<{ trips: TraccarTrip[]; summary: TraccarSummary | null }> => {
   const deviceToken = String(asset.deviceId ?? "").replace(/^cms808:/i, "");
-  if ((cms808HierarchyActive() || isCms808Server()) && (/^cms808:/i.test(String(asset.deviceId ?? "")) || /^\d{6,}$/.test(deviceToken))) {
+  if ((cms808HierarchyActive() || isCms808Server()) && (/^cms808:/i.test(String(asset.deviceId ?? "")) || (isCms808Server() && /^\d{6,}$/.test(deviceToken)))) {
     const fromDate = new Date(from);
     const toDate = new Date(to);
     const plate = String(asset.registration ?? asset.assetLabel ?? "").trim();
@@ -2600,10 +2603,24 @@ export default function Reports() {
 
     const deviceIdByImei = await resolveTraccarDeviceIdsByUniqueId(
       filteredAssets
-        .filter((asset) => !(Number(asset?.traccarDeviceId) > 0))
+        .filter((asset) => !cmsv6StandaloneBypassesTraccar(asset) && !(Number(asset?.traccarDeviceId) > 0))
         .map((asset) => String(asset?.imei ?? "").trim())
     );
     const resolved = filteredAssets.map((asset): ScopedReportAsset | null => {
+      // Off ZA, standalone CMSV6 cameras report from CMSV6 by device ID, never Traccar.
+      if (cmsv6StandaloneBypassesTraccar(asset)) {
+        const vehicle = cmsv6VehicleFromStandaloneAsset(asset);
+        if (!vehicle?.devIdno) return null;
+        return {
+          registration: String(asset?.registration ?? asset?.assetDescription ?? asset?.name ?? vehicle.vehiIdno ?? "").trim(),
+          assetLabel: String(asset?.assetDescription ?? asset?.name ?? asset?.registration ?? "Asset").trim(),
+          siteName: String(asset?.site ?? selectedSite ?? "Default Site").trim() || "Default Site",
+          driverName: extractScopedDriverName(asset) || "Unknown",
+          driverId: extractDriverIdentifier(asset),
+          deviceId: `cms808:${vehicle.devIdno}`,
+          fleetNumber: String(asset?.fleetNumber ?? vehicle.devIdno).trim()
+        };
+      }
       const directId = Number(asset?.traccarDeviceId);
       if (Number.isFinite(directId) && directId > 0) {
         return {
@@ -2635,7 +2652,7 @@ export default function Reports() {
 
     if ((cms808HierarchyActive() || isCms808Server()) && rows.length === 0) {
       let vehicles = await loadCms808VehiclesForActiveHierarchy().catch(() => []);
-      if (!vehicles.length) vehicles = [CMS808_KNOWN_VEHICLE];
+      if (!vehicles.length) vehicles = cms808SeedVehicles();
       rows = vehicles.map((vehicle) => {
         const device = String(vehicle.devIdno || vehicle.deviceId || "").trim();
         const plate = String(vehicle.vehiIdno || device).trim();
@@ -5003,7 +5020,10 @@ export default function Reports() {
         ? await getGpsIotMovementBundle({ deviceIds: assets.map((asset) => asset.deviceId), from, to })
         : null;
       const cmsActive = cms808HierarchyActive() || isCms808Server();
-      const traccarDeviceIds = gpsLegBundle || cmsActive ? [] : assets.map((asset) => asset.deviceId);
+      // ZA is CMS-only (unchanged). Elsewhere only standalone (cms808:) rows skip Traccar.
+      const traccarDeviceIds = gpsLegBundle || isCms808Server()
+        ? []
+        : assets.filter((asset) => !/^cms808:/i.test(String(asset.deviceId ?? ""))).map((asset) => asset.deviceId);
       const tripsByDevice = groupByDeviceId(
         gpsLegBundle
           ? gpsLegBundle.trips
@@ -5014,7 +5034,7 @@ export default function Reports() {
 
       const sections = await mapWithLimit(assets, 4, async (asset): Promise<MovementAssetSection> => {
         const cmsDevice = String(asset.deviceId ?? "").replace(/^cms808:/i, "");
-        const useCms = cmsActive && (/^cms808:/i.test(String(asset.deviceId ?? "")) || /^\d{6,}$/.test(cmsDevice));
+        const useCms = cmsActive && (/^cms808:/i.test(String(asset.deviceId ?? "")) || (isCms808Server() && /^\d{6,}$/.test(cmsDevice)));
         const trips = useCms
           ? ((await loadCms808MovementTrips(cmsDevice, new Date(from), new Date(to), asset.registration).catch(() => [])) as unknown as TraccarTrip[])
           : (tripsByDevice.get(String(asset.deviceId)) ?? []);
@@ -5100,7 +5120,7 @@ export default function Reports() {
     const isCmsAsset = (asset: { deviceId: string }) => {
       const cmsDevice = String(asset.deviceId ?? "").replace(/^cms808:/i, "");
       return (cms808HierarchyActive() || isCms808Server()) && (
-        /^cms808:/i.test(String(asset.deviceId ?? "")) || /^\d{6,}$/.test(cmsDevice)
+        /^cms808:/i.test(String(asset.deviceId ?? "")) || (isCms808Server() && /^\d{6,}$/.test(cmsDevice))
       );
     };
     // One fleet trips load (chunked, finished days cached) instead of a trips + stops call per asset.

@@ -40,7 +40,7 @@ const de: Messages = {
     "Geben Sie Ihren Namen, Ihre E-Mail-Adresse, Ihr Passwort sowie Organisation, Händler, Datenbank und Standort ein.",
   "Password must be at least 8 characters.": "Das Passwort muss mindestens 8 Zeichen lang sein.",
   "Could not create the demo account.": "Das Demokonto konnte nicht erstellt werden.",
-  "Demo account created. Sign in to start your 14 days.": "Demokonto erstellt. Melden Sie sich an, um Ihre 14 Tage zu starten.",
+  "Demo account created. Your 14 days have started. Sign in to begin.": "Demokonto erstellt. Ihre 14 Tage haben begonnen. Melden Sie sich an, um loszulegen.",
   "Login token was not saved.": "Das Anmeldetoken wurde nicht gespeichert.",
   "Enter email and password.": "Geben Sie E-Mail-Adresse und Passwort ein.",
   "Login failed.": "Anmeldung fehlgeschlagen.",

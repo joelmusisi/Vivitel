@@ -5,14 +5,18 @@ import {
   claimDemoNotifications,
   createPendingDemoRecord,
   demoBlocksAccess,
+  demoSharedHierarchyNeedsRevoke,
   dismissDemoTour,
   demoRecordHasPersonalHierarchy,
   demoSharedHierarchyVisible,
   loadDemoRecord,
   markDemoNotificationResult,
+  markDemoSharedHierarchyRevoked,
   mergeActiveDemoPermissions,
+  parseDemoRecord,
   parseSupportNotifyEmails,
   saveDemoRecord,
+  startDemoTrial,
   toPublicDemoStatus,
   DEMO_EXPIRED_MESSAGE,
   type DemoAccessRecord,
@@ -33,8 +37,24 @@ import { mergeRolePermissionRows } from "./shared/buttonPermissions";
 import { filterHierarchyForActorScope, validateAssignmentForRoleScope, validateAssignmentWithinActorAccess, tenantIdsWithinActorAccess, sitesWithinActorAccessForTenant, isActorAdminScope, resolveRoleScopeRules, canManageHierarchyLevel, type HierarchyAction, type HierarchySegment } from "./shared/roleScopeRules";
 import { handleHomeDashboardRequest } from "./shared/homeDashboardService";
 import { planMissingAssetIds } from "./shared/assets";
+import { buildTraccarFixAssetPatch } from "./shared/traccarFix";
 import { refreshCms808AssetPositions } from "./shared/cmsv6/assetRefresh";
+import { CMSV6_ALARM_EVENTS_TABLE_SQL, CMSV6_ALARM_EVENT_UPSERT_SQL, cmsv6AlarmEventParams, pollCmsv6TenantAlarms } from "./shared/cmsv6/alarmIntake";
+import { cmsv6RuleRegistryStore } from "./shared/cmsv6/rules";
 import { handleCmsv6Request, resolveLiveStreamFromCmsv6 } from "./shared/cmsv6/handleRequest";
+import { cmsv6ConfigKey } from "./shared/cmsv6/storage";
+import { cmsv6Call } from "./shared/cmsv6/client";
+import { carryCmsv6SiteRename, renameCmsv6RegisteredCompanies, resolveCmsv6HierarchyPath } from "./shared/cmsv6/companyLink";
+import { isCmsv6CompanyPath } from "./shared/cmsv6/companyRoutes";
+import {
+  cms808TelemetryEventId,
+  cmsv6StoredConfigEnabled,
+  isCmsv6StandaloneAssetRecord,
+  normalizeCmsv6DeviceId,
+  standaloneCmsv6RefreshTenants,
+  zaCms808RefreshTenants
+} from "./shared/cmsv6/standalone";
+import { buildCmsv6DeviceScope, cmsv6DeviceLinks, type Cmsv6DeviceScope } from "./shared/cmsv6/deviceScope";
 import { buildTraccarComputedAttributePayload as buildTraccarComputedAttributePayloadShared } from "./shared/traccarNotificationLibrarySync";
 import {
   readViviLibraryIdFromComputedItem,
@@ -171,6 +191,22 @@ import {
   serializeLocationAlerts
 } from "./shared/locationAlertsMerge";
 import {
+  authorizeOperationalRequest,
+  pinOperationalTenant,
+  readRawOperationalTenant
+} from "./shared/operationalProxyAuth";
+import {
+  deviceIdentifiers,
+  filterOperationalBody,
+  findOwnedDevice,
+  kvAccessDenial,
+  rowInSiteScope,
+  rowSite,
+  rowsInWriteBody,
+  tenantSeparatedKvKey,
+  type SiteScope
+} from "./shared/tenantAccess";
+import {
   deleteEntityOnVps,
   isOperationalD1Path,
   listRealtimePresenceFromVps,
@@ -187,7 +223,7 @@ import {
 } from "./shared/vpsOperationalProxy";
 import { parseForwardAllowlist, syncTraccarForwarding } from "./shared/traccarForwarding";
 import { readMaintenanceForWorker } from "./shared/maintenanceWorkerRead";
-import { buildRealtimeScope, sitesMatch } from "./realtime/realtimeScope";
+import { ALLOWED_SITES_HEADER, buildRealtimeScope, encodeAllowedSites, sitesMatch } from "./realtime/realtimeScope";
 import {
   MITAC_SOFTWARE_R2_KEY,
   MITAC_SOFTWARE_CONTENT_TYPE,
@@ -2269,13 +2305,17 @@ async function decommissionDeviceForTenant(
     return { ok: false, status: 400, message: "Asset id could not be resolved." };
   }
 
+  // A standalone CMSV6 camera has no Traccar device: decommissioning it never deletes one.
+  const cmsv6Camera = isCmsv6StandaloneAssetRecord(asset);
   try {
     const completed = await completeDeviceDecommission({
       asset,
       assetId: resolvedAssetId,
       imei,
       removeTraccarDevice: (needle) =>
-        deleteTraccarDeviceByImei((path, init) => traccarFetch(env, path, init as RequestInit), needle),
+        cmsv6Camera
+          ? Promise.resolve({ removed: false, skipped: true })
+          : deleteTraccarDeviceByImei((path, init) => traccarFetch(env, path, init as RequestInit), needle),
       purgeOperationalTraces: (needle, assetKey, cameraSerial) =>
         purgeD1OperationalDeviceTraces(
           env.VIVI_D1,
@@ -2460,6 +2500,75 @@ async function syncDeviceJobToTraccar(
   }
 }
 
+/**
+ * Commissioning registers the unit on the VIVI (Traccar) server right away instead of waiting
+ * for the background sync job: Traccar drops connections from unknown IMEIs, so a unit that
+ * accepted its settings but is not registered never reports a position.
+ */
+async function ensureTraccarDeviceForCommission(
+  env: Env,
+  tenantId: string,
+  asset: Record<string, unknown>
+): Promise<{ registered: boolean; skipped?: boolean; traccarDeviceId?: number; error?: string }> {
+  // Standalone CMSV6 cameras never get a Traccar device (same rule as the device sync job).
+  if (
+    !String(env.TRACCAR_BASE_URL ?? "").trim() ||
+    !isTraccarStorageTenant(tenantId) ||
+    isCmsv6StandaloneAssetRecord(asset)
+  ) {
+    return { registered: false, skipped: true };
+  }
+  const synced = await syncDeviceJobToTraccar(env, asset, tenantId);
+  if (!synced.synced) {
+    return { registered: false, error: synced.traccarError || "Unable to register the device on the VIVI server." };
+  }
+  const traccarDeviceId = Math.trunc(Number(synced.traccarDeviceId ?? 0));
+  const assetId = String((asset as any).id ?? "").trim();
+  if (traccarDeviceId > 0 && assetId && Math.trunc(Number((asset as any).traccarDeviceId ?? 0)) !== traccarDeviceId) {
+    try {
+      await upsertAssetMerged(env, tenantId, { id: assetId, imei: String((asset as any).imei ?? ""), traccarDeviceId });
+      await invalidateAssetsListCache(env, tenantId);
+    } catch {
+      // The device is registered; remembering its Traccar id on the asset is best effort.
+    }
+  }
+  return { registered: true, ...(traccarDeviceId > 0 ? { traccarDeviceId } : {}) };
+}
+
+/**
+ * Keep a Traccar fix on the asset row and in telemetry history, so the fleet list shows the
+ * unit's position, time and location. Only writes when the fix is newer than what the asset shows.
+ */
+async function persistTraccarFixOnAsset(
+  env: Env,
+  tenantId: string,
+  asset: Record<string, unknown>,
+  fix: Record<string, unknown>,
+  createdAt: string
+): Promise<boolean> {
+  const patch = buildTraccarFixAssetPatch({ ...asset, id: normalizeId((asset as any).id) }, fix, createdAt);
+  if (!patch) return false;
+  const assetId = String(patch.id);
+  const imei = String(patch.imei);
+  await upsertAssetMerged(env, tenantId, patch);
+  const eventId = `traccar:${assetId}:${createdAt}`;
+  await env.VIVI_D1.prepare(
+    "INSERT OR REPLACE INTO telemetry_events (id, tenant_id, type, asset_id, imei, created_at, data) VALUES (?, ?, ?, ?, ?, ?, ?)"
+  )
+    .bind(
+      eventId,
+      tenantId,
+      "telemetry",
+      assetId,
+      imei,
+      createdAt,
+      JSON.stringify({ id: eventId, type: "telemetry", assetId, createdAt, data: { ...fix, id: assetId } })
+    )
+    .run();
+  await invalidateAssetsListCache(env, tenantId);
+  return true;
+}
+
 async function processDeviceSyncJobs(env: Env, options?: { limit?: number; includeFailed?: boolean }) {
   await ensureD1Tables(env);
   const recovered = await recoverStaleDeviceSyncJobs(env);
@@ -2507,6 +2616,17 @@ async function processDeviceSyncJobs(env: Env, options?: { limit?: number; inclu
       payload = JSON.parse(String(row.payload ?? "{}"));
     } catch {
       payload = {};
+    }
+
+    // Standalone CMSV6 cameras and Traccar are separate systems: no Traccar device is ever
+    // created, updated or deleted for one (this also clears jobs queued before the switch).
+    if (isCmsv6StandaloneAssetRecord(payload)) {
+      await env.VIVI_D1.prepare(
+        "UPDATE device_sync_jobs SET status = 'done', error = ?1, updated_at = ?2 WHERE job_id = ?3 AND tenant_id = ?4"
+      )
+        .bind("skipped: standalone CMSV6 camera", new Date().toISOString(), String(row.job_id ?? ""), jobTenantId)
+        .run();
+      continue;
     }
 
     try {
@@ -3920,6 +4040,103 @@ async function revokeTenantAssignment(env: Env, userId: string, tenantId: string
   await env.VIVI_D1.prepare(`DELETE FROM rbac_user_tenants WHERE tenant_id = ?1 AND user_id = ?2`).bind(scoped, uid).run();
 }
 
+/** Remove every shared Demo database assignment from one account. */
+async function revokeSharedDemoAssignments(env: Env, userId: string) {
+  const uid = normalizeId(userId);
+  if (!uid) return;
+  const tenants = new Set<string>([DEMO_TENANT_ID]);
+  try {
+    const rows = await env.VIVI_D1
+      .prepare(
+        `SELECT tenant_id AS tenantId FROM rbac_user_tenants WHERE user_id = ?1
+         UNION SELECT tenant_id AS tenantId FROM rbac_user_sites WHERE user_id = ?1
+         UNION SELECT tenant_id AS tenantId FROM rbac_user_roles WHERE user_id = ?1`
+      )
+      .bind(uid)
+      .all<{ tenantId: string }>();
+    for (const row of rows.results ?? []) {
+      const id = String(row?.tenantId ?? "").trim();
+      if (id && isSharedDemoDatabaseTenant(id)) tenants.add(id);
+    }
+  } catch {
+    // Fall back to the default shared Demo database only.
+  }
+  const shared = String((await kvGetSafe(env, SHARED_DEMO_TENANT_KEY)) ?? "").trim();
+  if (shared) tenants.add(shared);
+  for (const tenantId of tenants) await revokeTenantAssignment(env, uid, tenantId);
+}
+
+/** A demo account that is still on its trial cannot activate anyone, including itself. */
+async function actorIsUnactivatedDemo(env: Env, userId: string) {
+  const record = await loadDemoRecord(demoKv(env), userId);
+  return Boolean(record && !record.activatedAt);
+}
+
+/** Own Support or admin rights, held on a real database (not the shared Demo or a trial's own database). */
+async function actorCanActivateDemo(env: Env, actorUserId: string) {
+  const roleRows = await env.VIVI_D1
+    .prepare(
+      `SELECT r.name AS name, ur.tenant_id AS tenantId
+       FROM rbac_user_roles ur
+       JOIN rbac_roles r ON r.id = ur.role_id
+       WHERE ur.user_id = ?1`
+    )
+    .bind(actorUserId)
+    .all<{ name: string; tenantId: string }>();
+  for (const row of roleRows.results ?? []) {
+    const roleName = String(row?.name ?? "");
+    if (!isAdminLikeRoleName(roleName) && !isOwnSupportLikeRoleName(roleName)) continue;
+    const tenantId = String(row?.tenantId ?? "").trim();
+    if (!tenantId || isSharedDemoDatabaseTenant(tenantId)) continue;
+    if (String((await kvGetSafe(env, demoPersonalTenantKey(tenantId))) ?? "").trim()) continue;
+    return true;
+  }
+  return false;
+}
+
+const DEMO_SWEEP_PREFIX = "vivi:demo-access:";
+
+/**
+ * Suspend demo accounts whose 14 days ran out without activation, and take the shared Demo site
+ * off activated or expired accounts. Runs from the cron on the raw (unscoped) KV.
+ */
+async function sweepDemoAccounts(env: Env) {
+  const prefixes = [DEMO_SWEEP_PREFIX, ...REGION_IDS.map((id) => `region:${id}:${DEMO_SWEEP_PREFIX}`)];
+  const seen = new Set<string>();
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  let suspended = 0;
+  let revoked = 0;
+  for (const prefix of prefixes) {
+    for (const key of await kvListSafe(env, prefix)) {
+      const userId = key.slice(key.lastIndexOf(":") + 1).trim();
+      if (!userId || seen.has(userId)) continue;
+      seen.add(userId);
+      // Global key first: it is the record every host reads now.
+      const raw = (await kvGetSafe(env, `${DEMO_SWEEP_PREFIX}${userId}`)) ?? (await kvGetSafe(env, key));
+      const record = parseDemoRecord(raw, userId);
+      if (!record) continue;
+      try {
+        if (demoBlocksAccess(record, nowMs)) {
+          const result = await env.VIVI_D1
+            .prepare(`UPDATE rbac_users SET status = 'suspended', updated_at = ?2 WHERE id = ?1 AND lower(status) = 'active'`)
+            .bind(userId, nowIso)
+            .run();
+          if (Number((result as any)?.meta?.changes ?? 0) > 0) suspended += 1;
+        }
+        if (demoSharedHierarchyNeedsRevoke(record, nowMs)) {
+          await revokeSharedDemoAssignments(env, userId);
+          await kvPutSafe(env, `${DEMO_SWEEP_PREFIX}${userId}`, JSON.stringify(markDemoSharedHierarchyRevoked(record, nowIso)));
+          revoked += 1;
+        }
+      } catch (error) {
+        console.warn("[demo-sweep] user", userId, error);
+      }
+    }
+  }
+  if (suspended || revoked) console.log("[demo-sweep]", JSON.stringify({ suspended, revoked, checked: seen.size }));
+}
+
 async function resolveSharedDemoPath(env: Env, region: string): Promise<SharedDemoPath> {
   const stored = await readHierarchy(env, DEMO_TENANT_ID);
   let path = sharedDemoPathFromHierarchy(stored);
@@ -4018,7 +4235,17 @@ async function syncDemoHierarchyAccess(env: Env, userId: string, region: string)
   const empty: DemoHierarchySync = { record: null, shared: null, personalTenantId: "", allowedTenants: allowedNow };
   if (!uid) return empty;
   const record = await loadDemoRecord(demoKv(env), uid);
-  if (!record || !demoRecordHasPersonalHierarchy(record)) return { ...empty, record };
+  if (!record) return empty;
+  if (!demoRecordHasPersonalHierarchy(record)) {
+    // Older demo@ sign-ins only ever had the shared Demo site. Take it away once on activation or expiry.
+    if (demoSharedHierarchyNeedsRevoke(record, Date.now())) {
+      const revokedRecord = markDemoSharedHierarchyRevoked(record, new Date().toISOString());
+      await revokeSharedDemoAssignments(env, uid);
+      await saveDemoRecord(demoKv(env), revokedRecord);
+      return { ...empty, record: revokedRecord, allowedTenants: await readAllowedTenantIdsForUser(env, uid) };
+    }
+    return { ...empty, record };
+  }
   const path = await resolveSharedDemoPath(env, region);
   const personalTenantId = await resolvePersonalDemoTenantId(env, uid, record, path.tenantId);
   let nextRecord = record;
@@ -4046,9 +4273,12 @@ async function syncDemoHierarchyAccess(env: Env, userId: string, region: string)
       role?.id ? [{ tenantId: path.tenantId, roleId: String(role.id) }] : [],
       now
     );
-  } else {
+  } else if (demoSharedHierarchyNeedsRevoke(nextRecord, Date.now())) {
+    // Once only: activation or day 14 removes the shared Demo site. If someone adds it back later, it stays.
     await revokeTenantAssignment(env, uid, path.tenantId);
-    if (path.tenantId !== DEMO_TENANT_ID) await revokeTenantAssignment(env, uid, DEMO_TENANT_ID);
+    await revokeSharedDemoAssignments(env, uid);
+    nextRecord = markDemoSharedHierarchyRevoked(nextRecord, now);
+    await saveDemoRecord(demoKv(env), nextRecord);
   }
   let allowedTenants = await readAllowedTenantIdsForUser(env, uid);
   if (visible) allowedTenants = [path.tenantId, ...allowedTenants.filter((id) => id !== path.tenantId)];
@@ -5189,6 +5419,185 @@ async function readRbacActorContext(request: Request, env: Env, tenantId: string
   };
 }
 
+type OperationalAccess = {
+  isAdmin: boolean;
+  userId: string;
+  /** Tenants the user holds (grants plus site assignments), exact ids. */
+  allowedTenants: string[];
+  /** Site names the caller is limited to in the checked tenant; null = every site. */
+  siteNames: string[] | null;
+};
+
+const OPERATIONAL_ACCESS_TTL_MS = 3_000;
+const OPERATIONAL_ACCESS_MAX_ENTRIES = 2_000;
+const operationalAccessCache = new Map<string, { at: number; value: OperationalAccess | null }>();
+
+/**
+ * Read-only rights check for operational traffic (proxied /d1 rows, /kv, /device, /ws).
+ * Same tenant rule as readRbacActorContext, but it never writes to D1 or KV: site-assignment
+ * tenants are merged in memory instead of being healed into rbac_user_tenants. Results are
+ * cached in this isolate's memory for 3 s, so a rights change applies almost at once while a
+ * page's burst of parallel requests still shares one lookup.
+ * null = the caller may not use this tenant.
+ */
+async function readOperationalAccess(request: Request, env: Env, tenantId: string): Promise<OperationalAccess | null> {
+  const token = request.headers.get("x-api-key")?.trim() ?? "";
+  if (!token) return null;
+  const region = resolveRequestRegion(request);
+  const cacheKey = `${region}|${tenantId}|${token}`;
+  const now = Date.now();
+  const hit = operationalAccessCache.get(cacheKey);
+  if (hit && now - hit.at < OPERATIONAL_ACCESS_TTL_MS) return hit.value;
+
+  const value = await (async (): Promise<OperationalAccess | null> => {
+    const principal = await getPrincipal(request, env);
+    if (principal.kind === "admin") return { isAdmin: true, userId: "", allowedTenants: [], siteNames: null };
+    if (principal.kind !== "user") return null;
+    const siteRefs = await readAllAssignedSiteRefsForUser(env, principal.userId);
+    const allowedTenants = Array.from(
+      new Set([...(await readAllowedTenantIdsForUser(env, principal.userId)), ...siteRefs.map((row) => row.tenantId)])
+    );
+    if (!tenantId) return { isAdmin: false, userId: principal.userId, allowedTenants, siteNames: null };
+    const roleNames = (await readDatabaseRolesForUser(env, tenantId, principal.userId))
+      .map((row) => row.roleName)
+      .filter(Boolean);
+    const isTenantAdmin = roleNames.some((name) => isAdminLikeRoleName(name));
+    const isOwnSupport = isTenantAdmin || roleNames.some((name) => isOwnSupportLikeRoleName(name));
+    const isDealerSupport = roleNames.some((name) => isDealerSupportLikeRoleName(name));
+    const isDatabaseSupport = roleNames.some((name) => isDatabaseSupportLikeRoleName(name));
+    if (!actorCanAccessTenantId(allowedTenants, tenantId) && !isTenantAdmin && !isOwnSupport) return null;
+    // Same rule as allowedTraccarDeviceIdsForCaller: support roles see the whole tenant; other
+    // users with site assignments in it see only those sites.
+    const tenantWide = isTenantAdmin || isOwnSupport || isDealerSupport || isDatabaseSupport;
+    const siteNames = tenantWide
+      ? []
+      : siteRefs.filter((row) => row.tenantId === tenantId && row.siteName).map((row) => String(row.siteName));
+    return { isAdmin: false, userId: principal.userId, allowedTenants, siteNames: siteNames.length ? siteNames : null };
+  })();
+
+  if (operationalAccessCache.size >= OPERATIONAL_ACCESS_MAX_ENTRIES) {
+    for (const [key, entry] of operationalAccessCache) {
+      if (now - entry.at >= OPERATIONAL_ACCESS_TTL_MS) operationalAccessCache.delete(key);
+    }
+    if (operationalAccessCache.size >= OPERATIONAL_ACCESS_MAX_ENTRIES) operationalAccessCache.clear();
+  }
+  operationalAccessCache.set(cacheKey, { at: now, value });
+  return value;
+}
+
+const OPERATIONAL_TABLE_BY_PREFIX: Array<[string, string]> = [
+  ["/d1/assets", "assets"],
+  ["/d1/cameras", "cameras"],
+  ["/d1/trips", "trips"],
+  ["/d1/warehouses", "warehouses"],
+  ["/d1/configuration-groups", "configuration_groups"],
+  ["/d1/bindings", "bindings"]
+];
+
+/**
+ * For a site-limited caller, refuse a write that touches rows on sites they do not have:
+ * rows in the body must be on their sites, an existing row being changed or deleted must be
+ * too, and tenant-wide operations (purge, delete without an id) are not theirs to make.
+ * Reads the current rows from the VPS; writes nothing.
+ */
+async function operationalWriteOutsideSites(
+  request: Request,
+  env: Env,
+  url: URL,
+  tenantId: string,
+  scope: SiteScope
+): Promise<Response | null> {
+  if (!scope.siteNames) return null;
+  const method = request.method.toUpperCase();
+  const entry = OPERATIONAL_TABLE_BY_PREFIX.find(
+    ([prefix]) => url.pathname === prefix || url.pathname.startsWith(`${prefix}/`)
+  );
+  // device-reporting-settings and anything else unlisted is tenant-wide configuration.
+  if (!entry) return json({ error: "Only tenant-wide users can change this setting." }, { status: 403 });
+  const [prefix, table] = entry;
+  const siteRequired = table === "assets";
+  if (url.searchParams.get("purge")) return json({ error: "Only tenant-wide users can purge." }, { status: 403 });
+
+  let bodyRows: Record<string, unknown>[] = [];
+  if (method !== "DELETE") {
+    const body = await request.clone().json().catch(() => null);
+    bodyRows = rowsInWriteBody(body);
+    if (bodyRows.some((row) => rowSite(row) && !rowInSiteScope(row, scope, { siteRequired: false }))) {
+      return json({ error: "That site is not assigned to you." }, { status: 403 });
+    }
+  }
+
+  const refs = new Set<string>();
+  for (const name of ["id", "imei", "registration"]) {
+    const value = String(url.searchParams.get(name) ?? "").trim();
+    if (value) refs.add(value);
+  }
+  const subPath = url.pathname.slice(prefix.length).split("/").filter(Boolean)[0];
+  if (subPath) {
+    try {
+      refs.add(decodeURIComponent(subPath));
+    } catch {
+      refs.add(subPath);
+    }
+  }
+  for (const row of bodyRows) {
+    for (const value of [row.id, row.assetId, row.imei]) {
+      const ref = String(value ?? "").trim();
+      if (ref) refs.add(ref);
+    }
+  }
+  if (method === "DELETE" && !refs.size) {
+    return json({ error: "Only tenant-wide users can delete without an id." }, { status: 403 });
+  }
+  if (!refs.size) return null;
+
+  const existing =
+    table === "bindings"
+      ? await listBindingsFromVps(env, tenantId, String(url.searchParams.get("type") ?? ""))
+      : await listEntitiesFromVps(env, table, tenantId);
+  if (!existing) return json({ error: "Origin server unavailable for operational storage" }, { status: 502 });
+  for (const row of existing) {
+    const ids = deviceIdentifiers(row);
+    if (!ids.some((id) => refs.has(id))) continue;
+    if (!rowInSiteScope(row, scope, { siteRequired })) {
+      return json({ error: "That record is on a site not assigned to you." }, { status: 403 });
+    }
+  }
+  return null;
+}
+
+/** Drop rows outside the caller's sites from a proxied operational JSON response. */
+async function scopeOperationalResponse(response: Response, scope: SiteScope): Promise<Response> {
+  if (!scope.siteNames || !response.ok) return response;
+  if (!String(response.headers.get("content-type") ?? "").includes("json")) return response;
+  const body = await response.json().catch(() => undefined);
+  if (body === undefined) return json({ error: "Origin server returned invalid JSON" }, { status: 502 });
+  const filtered = filterOperationalBody(body, scope);
+  if (filtered === null) return json({ error: "Not found" }, { status: 404 });
+  const headers = new Headers(response.headers);
+  for (const name of ["content-length", "content-encoding", "etag"]) headers.delete(name);
+  headers.set("content-type", "application/json; charset=utf-8");
+  return new Response(JSON.stringify(filtered), { status: response.status, headers });
+}
+
+/** The device a /device/* request is about: path id, else ?imei=, else body imei. */
+async function requestedDeviceId(request: Request, url: URL): Promise<string> {
+  const match = /^\/device\/([^/]+)(\/command)?$/.exec(url.pathname);
+  if (match && !CAMERA_DEVICE_VPS_PATHS.has(url.pathname)) {
+    try {
+      return decodeURIComponent(match[1]).trim();
+    } catch {
+      return match[1].trim();
+    }
+  }
+  const fromQuery = String(url.searchParams.get("imei") ?? "").trim();
+  if (fromQuery) return fromQuery;
+  const method = request.method.toUpperCase();
+  if (method === "GET" || method === "HEAD") return "";
+  const body = (await request.clone().json().catch(() => null)) as Record<string, unknown> | null;
+  return String(body?.imei ?? "").trim();
+}
+
 function roleIsAtOrAboveDealerSupport(name: string, standardKey: string): boolean {
   const key = String(standardKey ?? "").trim().toLowerCase();
   if (key === "admin" || key === "own-support" || key === "dealer-support") return true;
@@ -6025,6 +6434,11 @@ async function importAssetsFromTraccar(
     const existingMatches = (await findAssetsByImei(env, tenantId, imei)) as unknown as Record<string, unknown>[];
     const existing = pickBestAssetForImei(existingMatches);
     const existingId = existing ? String((existing as any).id ?? id) : id;
+    // Standalone CMSV6 cameras belong to CMSV6; a Traccar device with the same id never touches them.
+    if (existing && isCmsv6StandaloneAssetRecord(existing)) {
+      skipped += 1;
+      continue;
+    }
 
     if (existing) {
       // Update path: refresh Traccar linkage + fill blank hierarchy only. Keep user edits.
@@ -7704,53 +8118,279 @@ async function refreshZaCms808Fleet(env: Env) {
   let tenants: string[] = [];
   try {
     const listed = await env.VIVI_D1.prepare(`SELECT DISTINCT tenant_id AS tenantId FROM assets`).all<{ tenantId?: string }>();
-    tenants = (listed.results ?? [])
-      .map((row) => String(row?.tenantId ?? "").trim())
-      .filter((id) => id.startsWith("region:za:"))
-      .slice(0, 6);
+    tenants = zaCms808RefreshTenants((listed.results ?? []).map((row) => String(row?.tenantId ?? "")));
   } catch {
     return;
   }
   for (const tenantId of tenants) {
     try {
       const assets = (await listEntity(env, "assets", tenantId)) as Record<string, unknown>[];
-      await refreshCms808AssetPositions({
-        kv: {
-          get: (key) => kvGetWithVpsFallback(env, key, tenantId),
-          set: async (key, value) => {
-            await kvPutWithVpsFallback(env, key, value, tenantId);
-          }
-        },
-        tenantId,
-        assets,
-        persist: async (patch) => {
-          await upsertAssetMerged(env, tenantId, patch);
-          // Keep each new 808 fix so dashboard trends survive beyond what the platform serves.
-          try {
-            const createdAt = String(patch.lastSeen ?? "").trim() || new Date().toISOString();
-            const assetId = String(patch.id ?? "").trim();
-            const eventId = `cms808:${assetId}:${createdAt}`;
-            await env.VIVI_D1.prepare(
-              "INSERT OR REPLACE INTO telemetry_events (id, tenant_id, type, asset_id, imei, created_at, data) VALUES (?, ?, ?, ?, ?, ?, ?)"
-            )
-              .bind(eventId, tenantId, "telemetry", assetId, String(patch.imei ?? ""), createdAt, JSON.stringify({ id: eventId, type: "telemetry", assetId, createdAt, data: patch }))
-              .run();
-          } catch {
-            // History is best effort.
-          }
-        }
-      });
-      // Positions only: clear the list cache but tell clients it is a position refresh,
-      // so open Live Tracking pages do not reload their whole asset list every 2 minutes.
-      await kvDeleteSafe(env, workerAssetsCacheKey(tenantId));
-      try {
-        await notifyRealtimeCatalog(env, tenantId, { reason: "positions" });
-      } catch {
-        // best-effort realtime fan-out
-      }
+      await refreshCmsv6FleetPositions(env, tenantId, assets);
     } catch {
       // One tenant must not stop the live 808 refresh for the others.
     }
+  }
+}
+
+/**
+ * Off ZA, after a hierarchy rename: keep the CMSV6 side in step. A renamed site carries its
+ * CMSV6 settings to the new name and renames its linked company by id; a renamed dealer,
+ * organisation or database renames the company VIVI registered for it. Never throws.
+ */
+async function syncCmsv6CompaniesAfterHierarchyRename(
+  request: Request,
+  env: Env,
+  hierarchy: HierarchyRoot,
+  segment: "dealer" | "organisation" | "database" | "site",
+  id: string,
+  name: string,
+  oldSiteName: string
+): Promise<Record<string, unknown> | null> {
+  const region = resolveRequestRegion(request);
+  if (regionUsesCms808(region)) return null;
+  const dbTenant = (dealerId: string, orgId: string, dbId: string) => storageTenantId(region, [dealerId, orgId, dbId].join(":"));
+  const kvFor = (tenantId: string) => ({
+    get: (key: string) => kvGetWithVpsFallback(env, key, tenantId),
+    set: async (key: string, value: string) => {
+      await kvPutWithVpsFallback(env, key, value, tenantId);
+    }
+  });
+  const callFor = (config: Parameters<typeof cmsv6Call>[0]) => (action: string, params: Record<string, unknown>) => cmsv6Call(config, action, params);
+  try {
+    if (segment === "site") {
+      const found = findSiteInHierarchy(hierarchy, id);
+      if (!found || !oldSiteName) return null;
+      const tenantId = dbTenant(found.dealer.id, found.org.id, found.db.id);
+      const result = await carryCmsv6SiteRename({ kv: kvFor(tenantId), tenantId, oldName: oldSiteName, newName: name, callFor });
+      return result.moved || result.renamed || result.code ? result : null;
+    }
+    const databases: Array<{ tenantId: string; sites: Array<{ id: string; name: string }> }> = [];
+    for (const dealer of hierarchy.dealers) {
+      for (const org of dealer.organisations) {
+        for (const db of org.databases) {
+          const under = segment === "dealer" ? dealer.id === id : segment === "organisation" ? org.id === id : db.id === id;
+          if (!under) continue;
+          databases.push({ tenantId: dbTenant(dealer.id, org.id, db.id), sites: db.sites.map((site) => ({ id: site.id, name: site.name })) });
+        }
+      }
+    }
+    if (!databases.length) return null;
+    const results = { renamed: 0, errors: [] as string[] };
+    for (const database of databases) {
+      const one = await renameCmsv6RegisteredCompanies({
+        kv: kvFor(database.tenantId),
+        level: segment,
+        viviId: id,
+        newName: name,
+        databases: [database],
+        callFor
+      });
+      results.renamed += one.renamed;
+      results.errors.push(...one.errors);
+    }
+    return results.renamed || results.errors.length ? results : null;
+  } catch (error) {
+    console.warn("[hierarchy] CMSV6 company rename failed", error);
+    return { error: String((error as any)?.message ?? error) };
+  }
+}
+
+/**
+ * Off ZA: may this caller use the site's CMSV6 data? Same rule as the Traccar device scope:
+ * no tenant access → no; tenant-wide roles → yes; otherwise the site must be one of the
+ * user's assigned sites (users with no site assignments keep tenant-wide access).
+ */
+async function cmsv6SiteAccessDenied(request: Request, env: Env, tenantId: string, site: string): Promise<Response | null> {
+  const actor = await readRbacActorContext(request, env, tenantId);
+  if (!actor) return forbidden();
+  if (actor.isAdmin || actor.isTenantAdmin || actor.isOwnSupport || actor.isDealerSupport || actor.isDatabaseSupport) return null;
+  if (!actor.userId) return forbidden();
+  const assigned = (await readAllAssignedSiteRefsForUser(env, actor.userId))
+    .filter((row) => row.tenantId === tenantId && row.siteName)
+    .map((row) => String(row.siteName));
+  if (!assigned.length) return null;
+  return site && assigned.some((name) => sitesMatch(site, name)) ? null : forbidden();
+}
+
+/** The site's own standalone devices (empty unless the site's CMSV6 platform is enabled). */
+async function loadCmsv6SiteScope(env: Env, tenantId: string, site: string): Promise<Cmsv6DeviceScope> {
+  const empty: Cmsv6DeviceScope = { deviceIds: new Set(), plates: new Set() };
+  if (!site) return empty;
+  const raw = await kvGetWithVpsFallback(env, cmsv6ConfigKey(tenantId, site), tenantId).catch(() => null);
+  if (!cmsv6StoredConfigEnabled(raw)) return empty;
+  const assets = ((await listEntity(env, "assets", tenantId)) ?? []) as Record<string, unknown>[];
+  return buildCmsv6DeviceScope(assets, site);
+}
+
+/** Which device ids are already on an asset (any field, any tenant): here or in another site. */
+async function readCmsv6DeviceLinks(env: Env, tenantId: string, site: string, deviceIds: string[]) {
+  const needles = Array.from(new Set(deviceIds.map((id) => normalizeCmsv6DeviceId(id)).filter(Boolean))).slice(0, 200);
+  const results: Array<{ tenantId?: string; data?: string }> = [];
+  for (let index = 0; index < needles.length; index += 20) {
+    const chunk = needles.slice(index, index + 20);
+    const listed = await env.VIVI_D1.prepare(
+      `SELECT tenant_id AS tenantId, data FROM assets WHERE ${chunk.map(() => "data LIKE ?").join(" OR ")} LIMIT 500`
+    )
+      .bind(...chunk.map((id) => `%${id}%`))
+      .all<{ tenantId?: string; data?: string }>();
+    results.push(...(listed.results ?? []));
+  }
+  const rows = results.map((row) => {
+    let asset: Record<string, unknown> = {};
+    try {
+      asset = JSON.parse(String(row.data ?? "{}"));
+    } catch {
+      asset = {};
+    }
+    return { tenantId: String(row.tenantId ?? ""), asset };
+  });
+  return cmsv6DeviceLinks(rows, tenantId, site);
+}
+
+/** Stored CMSV6 alarm events (cron intake) for one standalone camera of this site. */
+async function readCmsv6AlarmEvents(env: Env, tenantId: string, site: string, devIdno: string, fromIso: string, toIso: string) {
+  const assets = ((await listEntity(env, "assets", tenantId)) ?? []) as Record<string, unknown>[];
+  const ids = assets
+    .filter((asset) => isCmsv6StandaloneAssetRecord(asset) && sitesMatch(String(asset.site ?? ""), site))
+    .filter((asset) => [asset.cameraSerial, asset.devIdno, asset.imei].some((raw) => normalizeCmsv6DeviceId(raw) === devIdno))
+    .map((asset) => String(asset.id ?? "").trim())
+    .filter(Boolean)
+    .slice(0, 4);
+  if (!ids.length) return [];
+  try {
+    await env.VIVI_D1.prepare(CMSV6_ALARM_EVENTS_TABLE_SQL).run();
+    const listed = await env.VIVI_D1.prepare(
+      `SELECT id, created_at, data FROM cmsv6_alarm_events WHERE tenant_id = ? AND asset_id IN (${ids.map(() => "?").join(", ")}) AND created_at >= ? AND created_at <= ? ORDER BY created_at DESC LIMIT 500`
+    )
+      .bind(tenantId, ...ids, fromIso, toIso)
+      .all<{ id?: string; created_at?: string; data?: string }>();
+    return (listed.results ?? []).flatMap((row) => {
+      try {
+        return [JSON.parse(String(row.data ?? "{}")) as Record<string, unknown>];
+      } catch {
+        return [];
+      }
+    });
+  } catch {
+    return [];
+  }
+}
+
+/** Recent cms808 telemetry rows (API poll + forwarded JT808) for the forwarding status card. */
+async function readCmsv6TelemetryRows(env: Env, tenantId: string, assetIds: string[]) {
+  const ids = Array.from(new Set(assetIds.map((id) => String(id ?? "").trim()).filter(Boolean))).slice(0, 4);
+  if (!ids.length) return [];
+  try {
+    const placeholders = ids.map(() => "?").join(", ");
+    const listed = await env.VIVI_D1.prepare(
+      `SELECT id, created_at, data FROM telemetry_events WHERE tenant_id = ? AND asset_id IN (${placeholders}) AND id LIKE 'cms808:%' ORDER BY created_at DESC LIMIT 40`
+    )
+      .bind(tenantId, ...ids)
+      .all<{ id?: string; created_at?: string; data?: string }>();
+    return listed.results ?? [];
+  } catch {
+    return [];
+  }
+}
+
+/** Env whose KV partition matches the tenant's region (unprefixed ids are the US partition). */
+function envForStorageTenant(env: Env, tenantId: string): Env {
+  const match = String(tenantId ?? "").match(/^region:([a-z0-9]+):/i);
+  const region = match && isRegionId(String(match[1]).toLowerCase()) ? (String(match[1]).toLowerCase() as RegionId) : DEFAULT_REGION;
+  return { ...env, ViviTEL: createRegionScopedKv(env.ViviTEL, region) };
+}
+
+/**
+ * Standalone CMSV6 cameras on any server: API-poll fallback for tenants that have
+ * standalone assets in sites with an enabled CMSV6 platform. ZA tenants keep their own
+ * refresh above. Bounded (tenants, sites, devices) and failure-isolated per tenant.
+ */
+async function refreshStandaloneCmsv6Fleets(env: Env) {
+  let tenants: string[] = [];
+  try {
+    const listed = await env.VIVI_D1.prepare(
+      `SELECT DISTINCT tenant_id AS tenantId FROM assets WHERE data LIKE '%"standaloneMode":"yes"%'`
+    ).all<{ tenantId?: string }>();
+    tenants = standaloneCmsv6RefreshTenants((listed.results ?? []).map((row) => String(row?.tenantId ?? "")));
+  } catch {
+    return;
+  }
+  for (const tenantId of tenants) {
+    try {
+      const tenantEnv = envForStorageTenant(env, tenantId);
+      const assets = ((await listEntity(tenantEnv, "assets", tenantId)) as Record<string, unknown>[]).filter(
+        (asset) => isCmsv6StandaloneAssetRecord(asset)
+      );
+      const sites = Array.from(new Set(assets.map((asset) => String(asset.site ?? "").trim()).filter(Boolean))).slice(0, 6);
+      const enabledSites = new Set<string>();
+      for (const site of sites) {
+        const raw = await kvGetWithVpsFallback(tenantEnv, cmsv6ConfigKey(tenantId, site), tenantId).catch(() => null);
+        if (cmsv6StoredConfigEnabled(raw)) enabledSites.add(site);
+      }
+      const targets = assets.filter((asset) => enabledSites.has(String(asset.site ?? "").trim()));
+      if (!targets.length) continue;
+      await refreshCmsv6FleetPositions(tenantEnv, tenantId, targets);
+      // CMSV6 alarms for these cameras → VIVI notification events (own table).
+      let alarmTableReady = false;
+      await pollCmsv6TenantAlarms({
+        kv: {
+          get: (key) => kvGetWithVpsFallback(tenantEnv, key, tenantId),
+          set: async (key, value) => {
+            await kvPutWithVpsFallback(tenantEnv, key, value, tenantId);
+          }
+        },
+        tenantId,
+        sites: Array.from(enabledSites),
+        assets: targets,
+        persist: async (event) => {
+          if (!alarmTableReady) {
+            await tenantEnv.VIVI_D1.prepare(CMSV6_ALARM_EVENTS_TABLE_SQL).run();
+            alarmTableReady = true;
+          }
+          await tenantEnv.VIVI_D1.prepare(CMSV6_ALARM_EVENT_UPSERT_SQL).bind(...cmsv6AlarmEventParams(event)).run();
+        }
+      }).catch(() => undefined);
+    } catch {
+      // One tenant must not stop the standalone refresh for the others.
+    }
+  }
+}
+
+async function refreshCmsv6FleetPositions(env: Env, tenantId: string, assets: Record<string, unknown>[]) {
+  await refreshCms808AssetPositions({
+    kv: {
+      get: (key) => kvGetWithVpsFallback(env, key, tenantId),
+      set: async (key, value) => {
+        await kvPutWithVpsFallback(env, key, value, tenantId);
+      }
+    },
+    tenantId,
+    assets,
+    persist: async (patch) => {
+      await upsertAssetMerged(env, tenantId, patch);
+      // Keep each new 808 fix so dashboard trends survive beyond what the platform serves.
+      // Same id as a forwarded JT808 frame for this fix, so the two paths never duplicate.
+      try {
+        const createdAt = String(patch.lastSeen ?? "").trim() || new Date().toISOString();
+        const assetId = String(patch.id ?? "").trim();
+        const eventId = cms808TelemetryEventId(assetId, createdAt);
+        await env.VIVI_D1.prepare(
+          "INSERT OR REPLACE INTO telemetry_events (id, tenant_id, type, asset_id, imei, created_at, data) VALUES (?, ?, ?, ?, ?, ?, ?)"
+        )
+          .bind(eventId, tenantId, "telemetry", assetId, String(patch.imei ?? ""), createdAt, JSON.stringify({ id: eventId, type: "telemetry", source: "api", assetId, createdAt, data: patch }))
+          .run();
+      } catch {
+        // History is best effort.
+      }
+    }
+  });
+  // Positions only: clear the list cache but tell clients it is a position refresh,
+  // so open Live Tracking pages do not reload their whole asset list every 2 minutes.
+  await kvDeleteSafe(env, workerAssetsCacheKey(tenantId));
+  try {
+    await notifyRealtimeCatalog(env, tenantId, { reason: "positions" });
+  } catch {
+    // best-effort realtime fan-out
   }
 }
 
@@ -7884,6 +8524,12 @@ export default {
       ViviTEL: createRegionScopedKv(env.ViviTEL, "za")
     };
     ctx.waitUntil(refreshZaCms808Fleet(zaEnv));
+    // Demo trials: suspend after 14 days without activation; drop the shared Demo site after activation.
+    if (new Date().getUTCMinutes() % 10 < 2) {
+      ctx.waitUntil(sweepDemoAccounts(env).catch((error) => console.warn("Demo sweep failed:", error)));
+    }
+    // Standalone CMSV6 cameras on other servers (sites with an enabled CMSV6 platform).
+    ctx.waitUntil(refreshStandaloneCmsv6Fleets(env));
   },
   async queue(batch: MessageBatch<any>, env: Env, ctx: ExecutionContext): Promise<void> {
     routeCloudflareStorage(env);
@@ -7987,8 +8633,10 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
 
         const auth = await requireApiKey(authedRequest, env);
         if (auth) return auth;
-        // Any authenticated session may open the socket; channel payloads stay tenant-scoped.
-        // Live Tracking RBAC is enforced on the underlying data sources / REST fallbacks.
+        // The hub trusts the service key and joins whatever tenant it is told: only a caller
+        // with rights on that tenant may open its socket.
+        const wsAccess = await readOperationalAccess(authedRequest, env, tenantId);
+        if (!wsAccess) return forbidden();
         const principal = await getPrincipal(authedRequest, env);
         // requireApiKey already validated the token; never block the upgrade if principal
         // resolution lags (e.g. permanent API key variants).
@@ -8013,6 +8661,8 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           doHeaders.delete("authorization");
           doHeaders.set("x-tenant-id", doTenant);
           doHeaders.set("x-user-id", userId);
+          doHeaders.delete(ALLOWED_SITES_HEADER);
+          if (wsAccess.siteNames) doHeaders.set(ALLOWED_SITES_HEADER, encodeAllowedSites(wsAccess.siteNames));
           const stub = env.REALTIME_HUB.get(env.REALTIME_HUB.idFromName(doTenant));
           return stub.fetch(new Request(forwardUrl.toString(), { method: "GET", headers: doHeaders }));
         };
@@ -8026,6 +8676,9 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         headers.delete("authorization");
         headers.set("x-tenant-id", doTenant);
         headers.set("x-user-id", userId);
+        // Users limited to some sites of the tenant: the hub never widens past these.
+        headers.delete(ALLOWED_SITES_HEADER);
+        if (wsAccess.siteNames) headers.set(ALLOWED_SITES_HEADER, encodeAllowedSites(wsAccess.siteNames));
         headers.set("x-vivi-forwarded-by", "cloudflare-worker");
         const apiKey = String(env.API_KEY ?? env.API_KEY_PERMANENT ?? "").trim();
         if (apiKey) headers.set("x-api-key", apiKey);
@@ -8056,13 +8709,25 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
       }
 
       if (url.pathname === "/cmsv6" || url.pathname.startsWith("/cmsv6/")) {
-        if (!regionUsesCms808(region)) {
-          return json({ error: "CMS808 is only available on the South Africa server" }, { status: 404 });
-        }
+        const zaCms808 = regionUsesCms808(region);
+        const cmsv6Path = url.pathname.replace(/\/+$/, "") || "/cmsv6";
         const auth = await requireApiKey(request, env);
         if (auth) return auth;
         const tenantId = getTenantId(request, url) || storageTenantId(region, "default");
         const site = String(request.headers.get("x-site-name") ?? url.searchParams.get("site") ?? "").trim();
+        if (!zaCms808) {
+          // Off ZA: only users with access to this site reach its CMSV6 settings or data.
+          const denied = await cmsv6SiteAccessDenied(request, env, tenantId, site);
+          if (denied) return denied;
+        }
+        // Off ZA, a site needs its own enabled CMSV6 platform. Settings and the catalog stay
+        // reachable so the platform can be configured in the first place.
+        if (!zaCms808 && cmsv6Path !== "/cmsv6/config" && cmsv6Path !== "/cmsv6/catalog") {
+          const raw = site ? await kvGetWithVpsFallback(env, cmsv6ConfigKey(tenantId, site), tenantId).catch(() => null) : null;
+          if (!cmsv6StoredConfigEnabled(raw)) {
+            return json({ error: "CMSV6 is not enabled for this site. Save the 808 GPS platform settings first." }, { status: 404 });
+          }
+        }
         const principal = await getPrincipal(request, env);
         let actor: { userId?: string; email?: string; name?: string } | undefined;
         if (principal.kind === "user") {
@@ -8093,7 +8758,47 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           tenantId,
           site: site || String(body.site ?? "").trim(),
           actor,
-          defaultLogin: { account: env.CMS808_ACCOUNT, password: env.CMS808_PASSWORD, baseUrl: env.CMS808_BASE_URL },
+          // The server's CMS808 login is the ZA Karongo account; other servers use their site's own.
+          defaultLogin: zaCms808 ? { account: env.CMS808_ACCOUNT, password: env.CMS808_PASSWORD, baseUrl: env.CMS808_BASE_URL } : undefined,
+          allowDefaultLogin: zaCms808,
+          telemetryRows: async (assetIds) => readCmsv6TelemetryRows(env, tenantId, assetIds),
+          // Off ZA every list and device request is confined to this site's standalone cameras.
+          deviceScope: zaCms808 ? undefined : () => loadCmsv6SiteScope(env, tenantId, site),
+          // Off ZA: VIVI linkage rules on CMSV6 (own registry per site) and stored CMSV6 alarms.
+          rules: zaCms808
+            ? undefined
+            : {
+                allowed:
+                  cmsv6Path === "/cmsv6/rules/sync" || cmsv6Path === "/cmsv6/rules/delete"
+                    ? (await requireRbacPermission(request, env, tenantId, "/Control/config/configuration-groups", "edit")) === null
+                    : false,
+                registry: cmsv6RuleRegistryStore(
+                  {
+                    get: (key) => kvGetWithVpsFallback(env, key, tenantId),
+                    set: async (key, value) => {
+                      await kvPutWithVpsFallback(env, key, value, tenantId);
+                    }
+                  },
+                  tenantId,
+                  site
+                )
+              },
+          alarmEvents: zaCms808 ? undefined : (devIdno, fromIso, toIso) => readCmsv6AlarmEvents(env, tenantId, site, devIdno, fromIso, toIso),
+          // Off ZA: the site's CMSV6 company (VIVI hierarchy → CMSV6 company tree).
+          companyAdmin:
+            !zaCms808 && isCmsv6CompanyPath(cmsv6Path)
+              ? {
+                  allowed: (await requireRbacPermission(request, env, tenantId, "/Track/fleet/assets", "edit")) === null,
+                  hierarchyPath: async () => resolveCmsv6HierarchyPath(await readHierarchy(env, tenantId), tenantId, site)
+                }
+              : undefined,
+          platformImport:
+            !zaCms808 && cmsv6Path === "/cmsv6/platform-vehicles"
+              ? {
+                  allowed: (await requireRbacPermission(request, env, tenantId, "/Track/fleet/assets", "edit")) === null,
+                  links: (deviceIds) => readCmsv6DeviceLinks(env, tenantId, site, deviceIds)
+                }
+              : undefined,
           kv: {
             get: (key) => kvGetWithVpsFallback(env, key, tenantId),
             set: async (key, value) => {
@@ -8515,8 +9220,29 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
       if (isCameraDeviceVpsPath(url.pathname)) {
         const callerAuth = await requireApiKey(request, env);
         if (callerAuth) return callerAuth;
+        // The VPS queues settings/commands for whatever tenant and device it is told. Users may
+        // only reach devices of a tenant they hold, on their sites; platform keys (cameras, ops) all.
+        const deviceTenant = readRawOperationalTenant(request, url);
+        const deviceAccess = await readOperationalAccess(request, env, getTenantId(request, url));
+        if (!deviceAccess) return forbidden();
+        if (!deviceAccess.isAdmin) {
+          if (!deviceTenant) return badRequest("A tenant (x-tenant-id or ?tenant=) is required.");
+          const deviceId = await requestedDeviceId(request, url);
+          if (!deviceId) return badRequest("A device id or imei is required.");
+          const [tenantAssets, tenantCameras] = await Promise.all([
+            listEntitiesFromVps(env, "assets", deviceTenant),
+            listEntitiesFromVps(env, "cameras", deviceTenant)
+          ]);
+          const owned = findOwnedDevice(deviceId, tenantAssets ?? [], tenantCameras ?? [], {
+            siteNames: deviceAccess.siteNames
+          });
+          if (!owned) return forbidden();
+        }
         try {
-          const proxied = await proxyOperationalRequestToVps(request, env, { useServiceKey: true });
+          const proxied = await proxyOperationalRequestToVps(request, env, {
+            useServiceKey: true,
+            ...(deviceTenant ? { tenantId: deviceTenant, search: pinOperationalTenant(url, deviceTenant) } : {})
+          });
           if (proxied) return proxied;
         } catch (err: any) {
           return json({ error: "Origin server unavailable", message: String(err?.message ?? err ?? "") }, { status: 502 });
@@ -8531,12 +9257,31 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
       if (isOperationalD1Path(url.pathname)) {
         try {
           // Sessions live in the worker (D1); the VPS only knows the service key.
-          // Validate the caller here, then forward with the service key.
-          const callerAuth = await requireApiKey(request, env);
+          // Every method (reads too) needs a valid caller with rights on the named tenant;
+          // only then is the request forwarded with the service key, pinned to that tenant.
+          const rights: { access: OperationalAccess | null } = { access: null };
+          const access = await authorizeOperationalRequest({
+            authenticate: () => requireApiKey(request, env),
+            resolveActor: async (tenantId) => (rights.access = await readOperationalAccess(request, env, tenantId)),
+            storageTenantId: getTenantId(request, url),
+            rawTenantId: readRawOperationalTenant(request, url),
+            forbidden: () => forbidden(),
+            badRequest: (message) => badRequest(message)
+          });
+          if (!access.ok) return access.response;
+          // Users limited to some sites of the tenant only see and change rows on those sites.
+          const siteScope: SiteScope = { siteNames: rights.access?.siteNames ?? null };
           const method = request.method.toUpperCase();
-          if (callerAuth && method !== "GET" && method !== "HEAD") return callerAuth;
-          const proxied = await proxyOperationalRequestToVps(request, env, { useServiceKey: !callerAuth });
-          if (proxied) return proxied;
+          if (siteScope.siteNames && method !== "GET" && method !== "HEAD") {
+            const outside = await operationalWriteOutsideSites(request, env, url, access.tenantId, siteScope);
+            if (outside) return outside;
+          }
+          const proxied = await proxyOperationalRequestToVps(request, env, {
+            useServiceKey: true,
+            tenantId: access.tenantId,
+            search: pinOperationalTenant(url, access.tenantId)
+          });
+          if (proxied) return method === "GET" ? scopeOperationalResponse(proxied, siteScope) : proxied;
         } catch (err: any) {
           return json(
             {
@@ -8966,6 +9711,8 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         const siteName = String(parsed.value?.site ?? "").trim();
         if (!name || name.length > 80) return badRequest("Enter your name.");
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200) return badRequest("Enter a valid email.");
+        // demo@ addresses sign in to the shared Demo on every server. A trial must not claim one.
+        if (isDemoLoginEmail(email)) return badRequest("Use your own email address for a demo account.");
         if (password.length < 8) return badRequest("Password must be at least 8 characters.");
         if (!organisationName || !dealerName || !databaseName || !siteName) {
           return badRequest("Enter organisation, dealer, database, and site.");
@@ -9051,19 +9798,23 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             },
             { mode: "merge" }
           );
+          // The 14 days start now, whether or not the account ever signs in.
           await saveDemoRecord(
             demoKv(env),
-            createPendingDemoRecord({
-              userId: id,
-              email,
-              name,
-              nowIso: now,
-              organisationName,
-              dealerName,
-              databaseName,
-              siteName,
-              personalTenantId: tenantId
-            })
+            startDemoTrial(
+              createPendingDemoRecord({
+                userId: id,
+                email,
+                name,
+                nowIso: now,
+                organisationName,
+                dealerName,
+                databaseName,
+                siteName,
+                personalTenantId: tenantId
+              }),
+              Date.parse(now)
+            )
           );
           await syncDemoHierarchyAccess(env, id, resolveLoginRegion(request, parsed.value?.region));
         } catch (error) {
@@ -9080,7 +9831,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           }
           return serviceUnavailable({ error: "Demo signup could not be completed. Try again." });
         }
-        return json({ ok: true, message: "Demo account created. Sign in to start your 14 days." });
+        return json({ ok: true, message: "Demo account created. Your 14 days have started. Sign in to begin." });
       }
       case "/auth/login": {
         if (request.method !== "POST") return badRequest("Use POST with a JSON payload.");
@@ -9130,7 +9881,13 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
 
           const userId = String((found as any).id ?? "").trim();
           const region = resolveLoginRegion(request, parsed.value?.region);
-          if (isDemoLoginEmail(email)) {
+          const existingDemoRecord = await loadDemoRecord(demoKv(env), userId);
+          const legacyDemoLogin =
+            isDemoLoginEmail(email) &&
+            !existingDemoRecord?.activatedAt &&
+            !existingDemoRecord?.sharedDemoRevokedAt &&
+            !demoRecordHasPersonalHierarchy(existingDemoRecord);
+          if (legacyDemoLogin && !demoBlocksAccess(existingDemoRecord, Date.now())) {
             const now = new Date().toISOString();
             for (const regionId of REGION_IDS) {
               await grantUserRegion(env, userId, regionId, now);
@@ -9148,7 +9905,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
               demoRole?.id ? [{ tenantId: DEMO_TENANT_ID, roleId: String(demoRole.id) }] : [],
               now
             );
-            if (!(await loadDemoRecord(demoKv(env), userId))) {
+            if (!existingDemoRecord) {
               const identity = await readRbacUserIdentity(env, userId);
               try {
                 await saveDemoRecord(
@@ -9251,28 +10008,24 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         const auth = await requireApiKey(request, env);
         if (auth) return auth;
         const principal = await getPrincipal(request, env);
-        if (principal.kind === "user") {
-          const roleRows = await env.VIVI_D1
-            .prepare(
-              `SELECT r.name AS name
-               FROM rbac_user_roles ur
-               JOIN rbac_roles r ON r.id = ur.role_id
-               WHERE ur.user_id = ?1`
-            )
-            .bind(principal.userId)
-            .all<{ name: string }>();
-          const allowed = (roleRows.results ?? []).some((row) => {
-            const roleName = String(row?.name ?? "");
-            return isAdminLikeRoleName(roleName) || isOwnSupportLikeRoleName(roleName);
-          });
-          if (!allowed) return unauthorized();
-        } else if (principal.kind !== "admin") {
-          return unauthorized();
-        }
         const parsed = await readJsonBody<{ userId?: string }>(request);
         if (!parsed.ok) return badRequest(parsed.error);
         const targetUserId = normalizeId(parsed.value?.userId);
         if (!targetUserId) return badRequest("userId is required");
+        if (principal.kind === "user") {
+          // Only Own Support or an admin on a real database activates a trial. Never the trial itself.
+          if (normalizeId(principal.userId) === targetUserId) {
+            return json({ error: "A demo account cannot activate itself." }, { status: 403 });
+          }
+          const sessionPayload = await getUserSessionPayload(env, principal.token);
+          if (sessionPayload?.impersonatedBy) {
+            return json({ error: "Stop impersonating before activating a demo account." }, { status: 403 });
+          }
+          if (await actorIsUnactivatedDemo(env, principal.userId)) return unauthorized();
+          if (!(await actorCanActivateDemo(env, principal.userId))) return unauthorized();
+        } else if (principal.kind !== "admin") {
+          return unauthorized();
+        }
         const record = await loadDemoRecord(demoKv(env), targetUserId);
         if (!record) return json({ error: "This account is not a demo." }, { status: 404 });
         const now = new Date().toISOString();
@@ -11566,6 +12319,13 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
               ) || undefined,
               ...(liveMeta as any)
             };
+            if (assets[0]) {
+              try {
+                await persistTraccarFixOnAsset(env, tenantId, assets[0] as Record<string, unknown>, telemetryPayload, createdAt);
+              } catch {
+                // History write is best effort; the lookup still answers from Traccar.
+              }
+            }
           }
           } catch {
             // Live Traccar refresh is best-effort; return D1 snapshot below.
@@ -11815,6 +12575,8 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         }
       case "/pat":
         if (request.method === "GET") {
+          const auth = await requireApiKey(request, env);
+          if (auth) return auth;
           const tokens = await listPats(env);
           return json({ tokens });
         }
@@ -12150,6 +12912,11 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         });
       }
       case "/support/chat": {
+        // Conversations are tenant data; the chat widget is only shown to signed-in users.
+        {
+          const chatAuth = await requireApiKey(request, env);
+          if (chatAuth) return chatAuth;
+        }
         const tenantId = getTenantId(request, url);
         if (request.method === "GET") {
           const id = normalizeId(url.searchParams.get("id"));
@@ -12314,6 +13081,11 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         }
       }
       case "/support/chat/end": {
+        // Conversations are tenant data; the chat widget is only shown to signed-in users.
+        {
+          const chatAuth = await requireApiKey(request, env);
+          if (chatAuth) return chatAuth;
+        }
         const tenantId = getTenantId(request, url);
         if (request.method !== "POST") return badRequest("Use POST with a JSON payload.");
         try {
@@ -12625,7 +13397,10 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             let deviceSyncJob: { jobId: string; queuedAt: string } | null = null;
             let traccarSynced = false;
             let traccarError = "";
-            if (isSharedDemoDatabaseTenant(tenantId) && String((syncPayload as any).imei ?? "").trim()) {
+            // Off ZA, standalone CMSV6 cameras get their data from CMSV6: never create or sync a
+            // Traccar device for them (ZA keeps its existing path).
+            const cmsv6Camera = !regionUsesCms808(region) && isCmsv6StandaloneAssetRecord(syncPayload);
+            if (!cmsv6Camera && isSharedDemoDatabaseTenant(tenantId) && String((syncPayload as any).imei ?? "").trim()) {
               const syncedNow = await syncDeviceJobToTraccar(env, syncPayload, tenantId);
               traccarSynced = syncedNow.synced;
               traccarError = String(syncedNow.traccarError ?? "");
@@ -12640,7 +13415,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
                 await invalidateAssetsListCache(env, tenantId);
               }
             }
-            if (!traccarSynced) {
+            if (!traccarSynced && !cmsv6Camera) {
               try {
                 deviceSyncJob = await enqueueTraccarDeviceSyncJob(env, tenantId, result.id, syncPayload, "upsert");
               } catch {
@@ -12656,6 +13431,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
               asset: assetForResponse ?? { ...body, id: result.id },
               assetId: assignedAssetId,
               traccarSynced,
+              ...(cmsv6Camera ? { cmsv6Camera: true } : {}),
               ...(traccarError ? { traccarError } : {}),
               traccarSyncQueued: Boolean(deviceSyncJob),
               ...(deviceSyncJob ? { traccarSyncJobId: deviceSyncJob.jobId, traccarSyncQueuedAt: deviceSyncJob.queuedAt } : {}),
@@ -13075,7 +13851,9 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
               site,
               selectedCameraId,
               channel,
-              liveText(request.headers.get("x-vivi-user-id") ?? request.headers.get("x-vivi-user-email"))
+              liveText(request.headers.get("x-vivi-user-id") ?? request.headers.get("x-vivi-user-email")),
+              // Off ZA only the site's own standalone cameras can open a CMSV6 stream.
+              regionUsesCms808(region) ? {} : { deviceScope: () => loadCmsv6SiteScope(env, tenantId, site) }
             );
             if (cmsUrl) {
               streamUrl = cmsUrl;
@@ -13832,6 +14610,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           if (!imei) return badRequest("imei is required.");
           const build = await buildDeviceSettingsPayload(env, tenantId, imei);
           if (!build.ok) return badRequest(build.message);
+          const traccar = await ensureTraccarDeviceForCommission(env, tenantId, build.payload.asset as Record<string, unknown>);
           const overridePayload = body.payload;
           const settingsPayload =
             isRecordObject(overridePayload)
@@ -13846,7 +14625,15 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           )
             .bind(id, tenantId, imei, assetId, "queued", JSON.stringify(settingsPayload), now, now)
             .run();
-          return json({ queued: true, id, tenantId, imei });
+          return json({
+            queued: true,
+            id,
+            tenantId,
+            imei,
+            traccarRegistered: traccar.registered,
+            ...(traccar.traccarDeviceId ? { traccarDeviceId: traccar.traccarDeviceId } : {}),
+            ...(traccar.error ? { traccarError: traccar.error } : {})
+          });
         } catch {
           return badRequest("Invalid JSON body.");
         }
@@ -14425,6 +15212,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
 
             const hierarchy = await readHierarchy(env, tenantId);
             let gpsIotError = "";
+            let oldSiteName = "";
             if (segment === "dealer") {
               const dealer = findDealerInHierarchy(hierarchy, id);
               if (!dealer) return notFound();
@@ -14446,6 +15234,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
                 return json({ ok: false, error: gps.error || "Client exists. Please choose another name!" }, { status: 409 });
               }
               if (gps.error) gpsIotError = gps.error;
+              oldSiteName = found.site.name;
               found.site.name = name;
               if (found.site.traccarGroupId) {
                 await traccarFetch(env, `/api/groups/${found.site.traccarGroupId}`, {
@@ -14462,6 +15251,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             }
 
             await saveHierarchy(env, tenantId, hierarchy);
+            const cmsv6Company = await syncCmsv6CompaniesAfterHierarchyRename(request, env, hierarchy, hierarchySegment, id, name, oldSiteName);
             if (segment !== "site") {
               try {
                 const scope =
@@ -14481,6 +15271,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
               name,
               type: segment,
               hierarchy,
+              ...(cmsv6Company ? { cmsv6Company } : {}),
               ...(segment === "site"
                 ? {
                     traccarGroupId: findSiteInHierarchy(hierarchy, id)?.site.traccarGroupId ?? null,
@@ -14886,6 +15677,8 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           });
         }
         if (url.pathname.startsWith("/pat/") && url.pathname.endsWith("/revoke")) {
+          const auth = await requireApiKey(request, env);
+          if (auth) return auth;
           const parts = url.pathname.split("/");
           const id = parts[2];
           const revoked = await revokePat(env, id);
@@ -14894,6 +15687,9 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         }
 
         if (url.pathname.startsWith("/kv/")) {
+          // Stored settings (libraries, hierarchy, …) are tenant data: signed-in callers only.
+          const kvAuth = await requireApiKey(request, env);
+          if (kvAuth) return kvAuth;
           const rawKey = url.pathname.replace("/kv/", "");
           let key = rawKey;
           try {
@@ -14902,6 +15698,21 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             key = rawKey;
           }
           if (!key) return badRequest("Key is required.");
+          // Server-internal keys (sessions, password hashes, share links, …) are never reachable
+          // here, and a key scoped to a tenant/site needs rights on that tenant/site.
+          const kvAccess = await readOperationalAccess(request, env, getTenantId(request, url));
+          if (!kvAccess) return forbidden();
+          const kvDenied = kvAccessDenial({
+            key,
+            isAdmin: kvAccess.isAdmin,
+            checkedTenant: readRawOperationalTenant(request, url),
+            allowedTenants: kvAccess.allowedTenants,
+            siteNames: kvAccess.siteNames,
+            userId: kvAccess.userId
+          });
+          if (kvDenied) return json({ error: kvDenied }, { status: 403 });
+          // Each tenant saves to its own key; the old shared row is only ever read, as a fallback.
+          const kvStoredKey = tenantSeparatedKvKey(key, readRawOperationalTenant(request, url));
 
           if (request.method === "POST") {
             try {
@@ -14918,7 +15729,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
               }
               const body = await request.json();
               const payloadText = JSON.stringify(body);
-              const stored = await kvPutWithVpsFallback(env, key, payloadText, tenantId);
+              const stored = await kvPutWithVpsFallback(env, kvStoredKey, payloadText, tenantId);
               if (!stored) {
                 return json(
                   { stored: false, key, tenantId, error: "KV temporarily unavailable" },
@@ -14934,7 +15745,9 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           // Soft-fail on KV quota / binding errors so the UI can render empty state
           // instead of surfacing 500s (e.g. "KV get() limit exceeded for the day").
           const tenantId = getTenantId(request, url);
-          const stored = await kvGetWithVpsFallback(env, key, tenantId);
+          const stored =
+            (await kvGetWithVpsFallback(env, kvStoredKey, tenantId)) ??
+            (kvStoredKey !== key ? await kvGetWithVpsFallback(env, key, tenantId) : null);
           if (!stored) {
             return new Response("null", {
               headers: {
