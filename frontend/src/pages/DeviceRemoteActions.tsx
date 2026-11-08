@@ -1551,7 +1551,9 @@ import {
   loadCms808Position,
   loadCms808VehiclesForActiveHierarchy,
   matchCmsv6ServerPreset,
-  rememberCmsv6SitePlatform
+  rememberCmsv6SitePlatform,
+  mapCms808Pool,
+  primeCms808GpsBatch
 } from "../utils/cms808";
 import Cms808DeviceSettings from "../components/Cms808DeviceSettings";
 import { readActiveSiteName } from "../utils/tenantContext";
@@ -1874,16 +1876,31 @@ const buildDeviceRow = (row: SourceRecord, source: "asset" | "camera"): DeviceRo
   };
 };
 
+const cmsv6DeviceKey = (row: SourceRecord) => (toText(row.cameraSerial) || toText(row.imei)).replace(/^cms808:/i, "").toLowerCase();
+
 const buildLiveDeviceRows = (assets: SourceRecord[], cameras: SourceRecord[]): DeviceRow[] => {
   const eligibleAssets = assets.filter((row) => hasInstalledCamera(row) || isStandaloneRecord(row));
   const boundCameraKeys = new Set(eligibleAssets.map((row) => cameraIdentity(row)).filter(Boolean));
+  // Off ZA: a Standalone asset and its CMSV6 record are one camera, whichever field holds the ID.
+  const cmsv6Live = new Map(
+    isCms808Server() ? [] : cameras.filter((row) => toText(row.id).toLowerCase().startsWith("cms808:")).map((row) => [cmsv6DeviceKey(row), row] as const)
+  );
+  const standaloneDevices = new Set(isCms808Server() ? [] : eligibleAssets.filter(isStandaloneRecord).map(cmsv6DeviceKey).filter(Boolean));
   const standaloneCameras = cameras.filter((row) => {
     const key = cameraIdentity(row);
     if (!key) return false;
+    if (toText(row.id).toLowerCase().startsWith("cms808:") && standaloneDevices.has(cmsv6DeviceKey(row))) return false;
     return !boundCameraKeys.has(key);
   });
+  // The platform decides whether a Standalone camera is online, not the status saved on the asset.
+  const withCmsv6Status = (row: SourceRecord): SourceRecord => {
+    const live = isStandaloneRecord(row) ? cmsv6Live.get(cmsv6DeviceKey(row)) : undefined;
+    return live
+      ? { ...row, cameraStatus: live.cameraStatus, status: live.status, lastSeen: live.lastSeen, lastPosition: live.lastPosition, lastTrip: live.lastTrip, speed: live.speed }
+      : row;
+  };
   const rows = [
-    ...eligibleAssets.map((row) => buildDeviceRow(row, "asset")),
+    ...eligibleAssets.map((row) => buildDeviceRow(withCmsv6Status(row), "asset")),
     ...standaloneCameras.map((row) => buildDeviceRow({ ...row, standaloneMode: "yes" }, "camera"))
   ];
   const deduped = new Map<string, DeviceRow>();
@@ -2383,12 +2400,17 @@ export default function DeviceRemoteActions() {
           loadCms808VehiclesForActiveHierarchy()
         ]);
         if (cancelled) return;
-        const cmsRecords = [];
-        for (const row of cmsVehicles) {
-          const gps = await loadCms808Position(row).catch(() => null);
-          cmsRecords.push(cms808VehicleToAssetRecord(row, gps));
-        }
-        setDeviceRows(buildLiveDeviceRows(Array.isArray(assets) ? assets : [], [...(Array.isArray(cameras) ? cameras : []), ...cmsRecords]));
+        const assetRows = Array.isArray(assets) ? assets : [];
+        const cameraRows = Array.isArray(cameras) ? cameras : [];
+        // Show the list straight away; live status fills in as the platform answers.
+        setDeviceRows(buildLiveDeviceRows(assetRows, [...cameraRows, ...cmsVehicles.map((row) => cms808VehicleToAssetRecord(row, null))]));
+        setDeviceRowsLoading(false);
+        await primeCms808GpsBatch(cmsVehicles.map((row) => String(row.devIdno || row.deviceId || "")));
+        const cmsRecords = await mapCms808Pool(cmsVehicles, 6, async (row) =>
+          cms808VehicleToAssetRecord(row, await loadCms808Position(row).catch(() => null))
+        );
+        if (cancelled) return;
+        setDeviceRows(buildLiveDeviceRows(assetRows, [...cameraRows, ...cmsRecords]));
       } catch {
         if (!cancelled) {
           const fallbackVehicles = await loadCms808VehiclesForActiveHierarchy().catch(() => []);
