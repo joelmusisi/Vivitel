@@ -111,6 +111,43 @@ export function cmsv6ArmTypeLabel(armType: unknown): string {
   return first ? first.label : `CMSV6 alarm ${String(armType ?? "").trim() || "?"}`;
 }
 
+/**
+ * Names for CMSV6 alarm types VIVI shows but has no alert for. Display only: these codes are
+ * not polled and never written into CMSV6 rules.
+ */
+const CMSV6_DISPLAY_ONLY_NAMES: Record<number, string> = {
+  626: "AI: Driver abnormal",
+  627: "AI: Driver abnormal",
+  628: "AI: Automatic capture",
+  629: "AI: Automatic capture",
+  710: "AI: Hands off wheel",
+  711: "AI: Hands off wheel",
+  713: "Illegal driving",
+  714: "AI: Right blind spot",
+  715: "AI: Driver assistance fault",
+  716: "AI: Driver assistance fault",
+  717: "AI: Driver monitoring fault",
+  718: "AI: Driver monitoring fault",
+  719: "AI: Driver identity abnormal",
+  720: "Harsh acceleration",
+  721: "Harsh braking",
+  730: "AI: Solid line lane change",
+  731: "AI: Solid line lane change",
+  732: "Device fault",
+  733: "Device fault",
+  734: "AI: Camera blocked",
+  735: "AI: Camera blocked",
+  736: "Driver changed",
+  737: "Driver changed",
+  738: "Overtime driving",
+  739: "Overtime driving"
+};
+
+/** The name people see for a CMSV6 alarm type. Never a bare code, even for one VIVI does not know. */
+export function cmsv6AlarmDisplayName(armType: unknown): string {
+  return cmsv6AlarmMappingsForArmType(armType)[0]?.label ?? CMSV6_DISPLAY_ONLY_NAMES[Number(armType)] ?? "Camera alarm";
+}
+
 /** All start codes VIVI maps, for alarm polls (comma list for armType). */
 export function allMappedCmsv6ArmTypes(): number[] {
   return Array.from(new Set(CMSV6_ALARM_MAPPINGS.flatMap((row) => row.armTypes))).sort((a, b) => a - b);

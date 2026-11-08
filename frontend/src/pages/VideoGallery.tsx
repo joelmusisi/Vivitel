@@ -23,8 +23,10 @@ import {
   isCms808PlayerUrl,
   loadCms808Evidence,
   loadCms808VehiclesForActiveHierarchy,
+  cmsv6StandaloneDeviceId,
   type Cms808EvidenceItem
 } from "../utils/cms808";
+import { isCms808Server } from "../utils/regionServers";
 import "../index.css";
 
 const roundBtn: React.CSSProperties = {
@@ -312,17 +314,20 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
             })
             .filter((row): row is GalleryAssetRow => Boolean(row));
 
+      const siteAssets = filterRecordsForActiveSelection(Array.isArray(assets) ? assets : []);
       const live808 = cmsVehicles
         .map((row) => {
           const rec = cms808VehicleToAssetRecord(row);
           const id = textOf(row.devIdno || row.deviceId || row.vehiIdno);
           if (!id) return null;
+          // Off ZA CMSV6 names a vehicle by its device ID; the saved asset has the real name.
+          const saved = siteAssets.find((asset) => cmsv6StandaloneDeviceId(asset) === id);
           return {
             id,
-            description: textOf(rec.assetDescription || row.vehiIdno || row.devIdno),
-            registration: textOf(rec.registration || row.vehiIdno),
+            description: textOf(saved?.assetDescription) || textOf(rec.assetDescription || row.vehiIdno || row.devIdno),
+            registration: textOf(saved?.registration) || textOf(rec.registration || row.vehiIdno),
             make: "VIVI Camera",
-            model: textOf(rec.cameraModel) || (row.channels ? `MDVR-${row.channels}CH` : "MDVR"),
+            model: textOf(saved?.model) || textOf(saved?.cameraModel) || textOf(rec.cameraModel) || (row.channels ? `MDVR-${row.channels}CH` : "MDVR"),
             channels: (row.channelNames || []).join(", "),
             peripheral: "VIVI Telematics",
             site: textOf(rec.site) || site || cms808SiteName()
@@ -376,6 +381,8 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
     };
   }, []);
 
+  const assetNamesKey = assetRows.map((row) => `${row.id}:${row.registration}`).join("|");
+
   useEffect(() => {
     let cancelled = false;
     const loadEvidence = async () => {
@@ -415,6 +422,7 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
               : item.vehicleLabel;
             return {
               ...item,
+              plate: !isCms808Server() && asset?.registration ? asset.registration : item.plate,
               vehicleLabel: vehicleLabel || item.vehicleLabel,
               driver: item.driver && item.driver !== "Unknown" ? item.driver : "Unknown",
               site: item.location || item.site || asset?.site || cms808SiteName()
@@ -444,7 +452,8 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
       cancelled = true;
       window.clearTimeout(watchdog);
     };
-  }, [endDateObj, scopeLabel, selectedAssets, startDateObj]);
+    // assetNamesKey: the camera names can arrive after the first evidence load has started.
+  }, [assetNamesKey, endDateObj, scopeLabel, selectedAssets, startDateObj]);
 
   useEffect(() => {
     const query = searchQuery.trim().toLowerCase();

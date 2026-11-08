@@ -360,3 +360,22 @@ describe("a Standalone camera appears once", () => {
     expect(cms808StreamsNotOnAssets([covered, extra], [{ streamId: covered.streamId }, { streamId: "asset:a2" }])).toEqual([extra]);
   });
 });
+
+describe("CMSV6 alarm codes show as names", () => {
+  it("names the driver monitoring codes", () => {
+    expect(mapCms808AlarmTypeToVt("618")).toBe("AI: Driver fatigue");
+    expect(mapCms808AlarmTypeToVt("619")).toBe("AI: Driver fatigue");
+    expect(mapCms808AlarmTypeToVt("620")).toBe("AI: Phone distraction");
+    expect(mapCms808AlarmTypeToVt("624")).toBe("AI: Distraction");
+    expect(mapCms808AlarmTypeToVt("706")).toBe("AI: No seatbelt");
+    expect(mapCms808AlarmTypeToVt("734")).toBe("AI: Camera blocked");
+  });
+
+  it("never shows a bare code for an unknown alarm", () => {
+    expect(mapCms808AlarmTypeToVt("9999")).toBe("Camera alarm");
+  });
+
+  it("leaves named alarms as they were", () => {
+    expect(mapCms808AlarmTypeToVt("Video loss")).toBe("Ai: Video loss");
+  });
+});

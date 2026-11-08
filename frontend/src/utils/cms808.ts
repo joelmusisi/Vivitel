@@ -11,6 +11,7 @@ import {
 } from "./api";
 import { movementFromSpeedKph } from "./assetTelemetryFields";
 import { isCms808Server, isTraccarOnlyServer } from "./regionServers";
+import { cmsv6AlarmDisplayName } from "./cmsv6AlarmTypes";
 import { siteScopesMatch } from "./scopeIsolation";
 import { readScopeNaming } from "./selectionScope";
 import { readActiveSiteName, readActiveTenantId } from "./tenantContext";
@@ -1379,7 +1380,9 @@ export function mapCms808PhotoToEvidence(row: Record<string, unknown>, vehicle?:
   const atMs = parseCms808TimeMs(at);
   const isPhoto = cms808EvidenceKind(row, url) === "image";
   const channel = text(row.chn ?? row.CHN ?? row.channel ?? row.Chn);
-  const namedAlarm = [row.armType, row.alarmType, row.desc].map(text).find((value) => value && value !== "0") ?? "";
+  const alarmCode = [row.armType, row.alarmType, row.desc].map(text).find((value) => value && value !== "0") ?? "";
+  // Off ZA CMSV6 sends a number here; people see its VIVI name.
+  const namedAlarm = !isCms808Server() && /^\d+$/.test(alarmCode) ? cmsv6AlarmDisplayName(alarmCode) : alarmCode;
   const rawType = text(row.type);
   const alarmType = namedAlarm || (rawType && !/^\d+$/.test(rawType) ? rawType : "") || (isPhoto ? (channel ? `Photo CH${channel}` : "Photo") : channel ? `Recorded video CH${channel}` : "Evidence");
   const driver = text(row.driverName ?? row.driver ?? row.DriverName ?? row.driverId);
@@ -1648,6 +1651,7 @@ export function cms808VehicleToLiveRow(vehicle: Cmsv6Vehicle, gps?: Record<strin
 export function mapCms808AlarmTypeToVt(value: unknown): string {
   const raw = text(value);
   if (!raw) return "808 alarm";
+  if (!isCms808Server() && /^\d+$/.test(raw)) return cmsv6AlarmDisplayName(raw);
   if (raw.startsWith("Ai:") || raw.startsWith("DVR ")) return raw;
   const key = token(raw);
   if (/video.?loss|signal.?lost|\b11\b/.test(key)) return "Ai: Video loss";
