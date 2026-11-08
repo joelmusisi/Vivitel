@@ -10,7 +10,7 @@ import {
   getTenantId
 } from "../utils/api";
 import { computeAssetDotStatus } from "../utils/assetStatus";
-import { isCms808LiveAsset, loadCms808DashboardRecords } from "../utils/cms808";
+import { cmsv6StandaloneDeviceId, isCms808LiveAsset, loadCms808DashboardRecords } from "../utils/cms808";
 import "../index.css";
 
 type DashboardRecord = Record<string, unknown>;
@@ -677,9 +677,12 @@ export default function VideoTelematicsDashboard() {
             const cmsHistory = (Array.isArray(cms.history) ? cms.history : []) as HistoryEvent[];
             const cmsDevices = Array.isArray(cms.devices) ? cms.devices : [];
       const cmsAlarms = Array.isArray(cms.alarms) ? cms.alarms : [];
+      // A saved Standalone asset and its CMSV6 device are one camera, so it is only counted once.
+      const cmsDeviceIds = new Set(cmsDevices.map((row) => String(row.imei ?? "").trim()).filter(Boolean));
+      const notFromCms = (row: DashboardRecord) => !isCms808LiveAsset(row) && !cmsDeviceIds.has(cmsv6StandaloneDeviceId(row));
       if (cmsDevices.length) {
-        setAssets((current) => [...cmsDevices, ...current.filter((row) => !isCms808LiveAsset(row))]);
-        setCameras((current) => [...cmsDevices, ...current.filter((row) => !isCms808LiveAsset(row))]);
+        setAssets((current) => [...cmsDevices, ...current.filter(notFromCms)]);
+        setCameras((current) => [...cmsDevices, ...current.filter(notFromCms)]);
         setAlerts((current) => [...cmsAlarms, ...current.filter((row) => !String(row.imei || row.cameraSerial || "").match(/^\d{6,}$/))]);
         setHistory((current) => (current.length ? current : cmsHistory));
         setLoading(false);
@@ -694,11 +697,11 @@ export default function VideoTelematicsDashboard() {
       if (cancelled) return;
       setAssets([
         ...cmsDevices,
-        ...(Array.isArray(assetRows) ? assetRows : []).filter((row) => !isCms808LiveAsset(row))
+        ...(Array.isArray(assetRows) ? assetRows : []).filter(notFromCms)
       ]);
       setCameras([
         ...cmsDevices,
-        ...(Array.isArray(cameraRows) ? cameraRows : []).filter((row) => !isCms808LiveAsset(row))
+        ...(Array.isArray(cameraRows) ? cameraRows : []).filter(notFromCms)
       ]);
       setAlerts([...(Array.isArray(alertRows) ? alertRows : []), ...cmsAlarms]);
       setHistory([...(Array.isArray(historyRows) ? historyRows : []), ...cmsHistory]);
