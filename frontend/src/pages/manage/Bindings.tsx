@@ -362,10 +362,15 @@ const createDefaultAdvancedSettings = (): AdvancedSettings => ({
   magixRegion: "South Africa"
 });
 
-/** Physical harness colours from the unit external interface (CON1 4-pin, CON2 10-pin). */
-const HARNESS_WIRE_BY_LINE_ID: Record<string, { wire: string; color: string; note: string }> = {
-  c1: { wire: "Green", color: "#16a34a", note: "CON1 PIN4 · CAN BUS H" },
-  c2: { wire: "White", color: "#f8fafc", note: "CON1 PIN3 · CAN BUS L" },
+/**
+ * Physical harness colours from the unit external interface (CON1 4-pin, CON2 10-pin).
+ * `color2` marks a twisted pair: the wire dot is drawn half in each colour.
+ */
+const HARNESS_WIRE_BY_LINE_ID: Record<string, { wire: string; color: string; color2?: string; note: string }> = {
+  // CAN channels (Teltonika FMB140 2x6 socket), each a twisted pair:
+  // CAN 1 = red/white (PIN12 CAN1 H + PIN6 CAN1 L); CAN 2 = blue/yellow (PIN11 CAN2 H + PIN5 CAN2 L).
+  c1: { wire: "Red/White", color: "#dc2626", color2: "#f8fafc", note: "CAN 1 · twisted red/white · PIN12 CAN1 H · PIN6 CAN1 L" },
+  c2: { wire: "Blue/Yellow", color: "#2563eb", color2: "#eab308", note: "CAN 2 · twisted blue/yellow · PIN11 CAN2 H · PIN5 CAN2 L" },
   f1i3: { wire: "Green", color: "#16a34a", note: "CON2 PIN5" },
   fuel: { wire: "Orange", color: "#f97316", note: "CON2 PIN3" },
   rpm: { wire: "Yellow", color: "#eab308", note: "CON2 PIN4" },
@@ -391,21 +396,21 @@ function withHarnessWire<T extends { id: string; wire: string; color?: string }>
 const defaultDeviceLines: DeviceBindingLine[] = [
   {
     id: "c1",
-    wire: "Green",
-    line: "CAN H",
+    wire: "Red/White",
+    line: "CAN 1",
     tacho: "",
     connection: "No",
-    color: "#16a34a",
+    color: "#dc2626",
     canEnabled: false,
     canProtocol: ""
   },
   {
     id: "c2",
-    wire: "White",
-    line: "CAN L",
+    wire: "Blue/Yellow",
+    line: "CAN 2",
     tacho: "",
     connection: "No",
-    color: "#f8fafc",
+    color: "#2563eb",
     canEnabled: false,
     canProtocol: ""
   },
@@ -1316,8 +1321,8 @@ export default function Bindings() {
   const getLineDisplayName = (line: Pick<DeviceBindingLine, "id" | "line">) => {
     const raw = String(line?.line ?? "").trim();
     const upper = raw.toUpperCase();
-    if (line?.id === "c1" || upper === "C1") return "CAN H";
-    if (line?.id === "c2" || upper === "C2") return "CAN L";
+    if (line?.id === "c1" || upper === "C1") return "CAN 1";
+    if (line?.id === "c2" || upper === "C2") return "CAN 2";
     if (line?.id === "i1" || upper === "I1") return "Immobiliser";
     if (line?.id === "i2" || upper === "I2" || upper === "ALARM") return "IGN";
     return raw;
@@ -2879,9 +2884,17 @@ export default function Bindings() {
                                   <span
                                     className="bindings-wire-dot"
                                     style={{
-                                      background: line.color ?? "#94a3b8",
+                                      // Twisted pair (CAN 1 red/white, CAN 2 blue/yellow): a short wire with diagonal stripes
+                                      // alternating the two colours, like the real twisted cable.
+                                      ...(harnessWireForLine(line.id)?.color2
+                                        ? {
+                                            width: 28,
+                                            height: 9,
+                                            background: `repeating-linear-gradient(120deg, ${line.color ?? "#94a3b8"} 0 3px, ${harnessWireForLine(line.id)!.color2} 3px 6px)`
+                                          }
+                                        : { background: line.color ?? "#94a3b8" }),
                                       borderColor:
-                                        line.wire === "White" || line.wire === "Black"
+                                        /(White|Black)/.test(String(line.wire ?? ""))
                                           ? "rgba(15, 23, 42, 0.45)"
                                           : undefined
                                     }}

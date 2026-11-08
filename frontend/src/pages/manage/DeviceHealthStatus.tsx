@@ -36,6 +36,16 @@ import {
   type FleetDeviceRow
 } from "../../utils/deviceHealthStatusApi";
 import { showToast } from "../../utils/toast";
+import {
+  DIAG_FIELDS,
+  DIAG_GROUPS,
+  DIAG_GROUP_LABEL,
+  buildDiagnostics,
+  diagnosticsCsv,
+  type DiagGroup,
+  type DiagKey,
+  type Diagnostics
+} from "../../utils/deviceDiagnostics";
 import "../../components/DeviceHealthModal.css";
 import "../../components/DeviceHealthStatusModal.css";
 import "./DeviceHealthStatus.css";
@@ -55,7 +65,9 @@ const RANGE_PRESETS: Array<{ label: string; ms: number }> = [
 ];
 
 type StatusFilter = "all" | HealthState;
+type DiagSortKey = `diag:${DiagKey}`;
 type SortKey =
+  | DiagSortKey
   | "imei"
   | "health"
   | "connection"
@@ -74,6 +86,21 @@ type SortKey =
   | "interval"
   | "maxGap"
   | "events";
+
+/** Diagnostics column groups shown (per browser; all on by default). */
+const DIAG_GROUPS_STORAGE_KEY = "vivi.deviceHealthStatus.diagGroups";
+const BASE_COLUMN_COUNT = 19;
+
+const readDiagGroups = (): DiagGroup[] => {
+  try {
+    const raw = window.localStorage.getItem(DIAG_GROUPS_STORAGE_KEY);
+    if (!raw) return DIAG_GROUPS;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? DIAG_GROUPS.filter((group) => parsed.includes(group)) : DIAG_GROUPS;
+  } catch {
+    return DIAG_GROUPS;
+  }
+};
 
 type StatsEntry = { state: "loading" } | { state: "ready"; stats: WindowStats } | { state: "error" };
 
@@ -101,6 +128,7 @@ const attrNum = (position: RawPosition | null, keys: string[]): number | null =>
 
 type ListRow = FleetDeviceRow & {
   health: HealthState;
+  diag: Diagnostics;
   lastCommunicationMs: number | null;
   lastPacketMs: number | null;
   lastFixMs: number | null;
@@ -138,6 +166,20 @@ export default function DeviceHealthStatus() {
   const [modalImei, setModalImei] = useState<string | null>(null);
   const [siteFilter, setSiteFilter] = useState(ALL_SITES);
   const [groupBySite, setGroupBySite] = useState(true);
+  const [diagGroups, setDiagGroups] = useState<DiagGroup[]>(readDiagGroups);
+  const diagFields = useMemo(() => DIAG_FIELDS.filter((field) => diagGroups.includes(field.group)), [diagGroups]);
+  const toggleDiagGroup = (group: DiagGroup) =>
+    setDiagGroups((current) => {
+      const next = current.includes(group)
+        ? current.filter((item) => item !== group)
+        : DIAG_GROUPS.filter((item) => item === group || current.includes(item));
+      try {
+        window.localStorage.setItem(DIAG_GROUPS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Per-browser preference only.
+      }
+      return next;
+    });
   // Each regional site (US, ZA, UK, …) only reads its own server's devices.
   const server = useMemo(() => readActiveRegionServer(), []);
   const statsRangeKey = useRef("");
@@ -147,17 +189,24 @@ export default function DeviceHealthStatus() {
     if (loadInFlight.current) return;
     loadInFlight.current = true;
     try {
-      const { imeis: assetImeis, siteByImei, cameraRows } = await loadAssetImeis({ force: options?.force });
+      const { imeis: assetImeis, siteByImei, cameraRows, assetByImei } = await loadAssetImeis({ force: options?.force });
       // Show asset IMEIs straight away; server-only devices and status fill in when the tracking server answers.
       setFleet((current) =>
         current.length
           ? current
           : [
-              ...assetImeis.map((imei) => ({ imei, onAsset: true, site: siteByImei.get(imei) || NO_SITE_LABEL, device: null, position: null })),
+              ...assetImeis.map((imei) => ({
+                imei,
+                onAsset: true,
+                site: siteByImei.get(imei) || NO_SITE_LABEL,
+                device: null,
+                position: null,
+                asset: assetByImei.get(imei) ?? null
+              })),
               ...cameraRows
             ]
       );
-      const result = await loadFleetDevices(assetImeis, siteByImei, cameraRows);
+      const result = await loadFleetDevices(assetImeis, siteByImei, cameraRows, assetByImei);
       setImeis(result.rows.map((row) => row.imei));
       setFleet(result.rows);
       setServerReachable(result.serverReachable);
@@ -213,16 +262,32 @@ export default function DeviceHealthStatus() {
   const rows: ListRow[] = useMemo(
     () =>
       fleet.map((row) => {
-        const lastCommunicationMs = parseMs(row.device?.lastUpdate);
+        const diag = buildDiagnostics(
+          {
+            imei: row.imei,
+            site: row.site,
+            asset: row.asset,
+            device: row.device as unknown as Record<string, unknown> | null,
+            position: row.position,
+            gpsiot: row.gpsiot,
+            positionSpeedKph: row.source === "cmsv6",
+            now
+          },
+          timeZone
+        );
+        // GPS IoT units have no Traccar record: their own status time counts as communication.
+        const sideCommsMs = !row.device && row.gpsiot && typeof diag.commsLog.sort === "number" ? diag.commsLog.sort : null;
+        const lastCommunicationMs = parseMs(row.device?.lastUpdate) ?? sideCommsMs;
         const lastPacketMs = parseMs(row.position?.serverTime);
         return {
           ...row,
+          diag,
           lastCommunicationMs,
           lastPacketMs,
           lastFixMs: parseMs(row.position?.fixTime),
           health: classifyHealth({
             // Server unreachable: unknown devices read as "never seen", not "not on server".
-            registered: Boolean(row.device) || !serverReachable,
+            registered: Boolean(row.device || row.gpsiot) || !serverReachable,
             lastCommunication: lastCommunicationMs,
             lastPosition: lastPacketMs,
             silentAfterMs,
@@ -230,7 +295,7 @@ export default function DeviceHealthStatus() {
           })
         };
       }),
-    [fleet, silentAfterMs, now, serverReachable]
+    [fleet, silentAfterMs, now, serverReachable, timeZone]
   );
 
   const sites = useMemo(() => summarizeSites(rows), [rows]);
@@ -261,6 +326,7 @@ export default function DeviceHealthStatus() {
 
   const sortValue = useCallback(
     (row: ListRow, key: SortKey): unknown => {
+      if (key.startsWith("diag:")) return row.diag[key.slice(5) as DiagKey]?.sort ?? null;
       const entry = stats[row.imei];
       const ready = entry?.state === "ready" ? entry.stats : null;
       switch (key) {
@@ -419,17 +485,18 @@ export default function DeviceHealthStatus() {
         maxGapSec: ready?.maxGapSec ?? "",
         eventsInRange: ready?.events ?? "",
         rangeFrom: range.from,
-        rangeTo: range.to
+        rangeTo: range.to,
+        ...diagnosticsCsv(row.diag)
       };
     });
     downloadText(`device-health-status-${new Date().toISOString().slice(0, 16).replace(/:/g, "")}.csv`, toCsv(out), "text/csv;charset=utf-8");
   };
 
-  const header = (key: SortKey, label: string, help?: string) => (
+  const header = (key: SortKey, label: string, help?: string, className?: string) => (
     <th
       onClick={() => setSort((current) => (current.key === key ? { key, dir: current.dir === 1 ? -1 : 1 } : { key, dir: key === "health" || key === "imei" ? 1 : -1 }))}
       title={help ? `${help} — click to sort` : "Click to sort"}
-      className={sort.key === key ? "is-sorted" : ""}
+      className={[sort.key === key ? "is-sorted" : "", className ?? ""].filter(Boolean).join(" ") || undefined}
     >
       {label}
       {sort.key === key ? (sort.dir === 1 ? " ▲" : " ▼") : ""}
@@ -545,6 +612,14 @@ export default function DeviceHealthStatus() {
               <input type="checkbox" checked={groupBySite} onChange={(event) => setGroupBySite(event.target.checked)} /> Group by site
             </label>
           </div>
+          <div className="dhs-filter-group" title="Installer Diagnostics columns (N/A where the device source does not report the value)">
+            <span className="dhs-filter-label">Diagnostics</span>
+            {DIAG_GROUPS.map((group) => (
+              <label key={group} className="dhs-live-toggle">
+                <input type="checkbox" checked={diagGroups.includes(group)} onChange={() => toggleDiagGroup(group)} /> {DIAG_GROUP_LABEL[group]}
+              </label>
+            ))}
+          </div>
           <div className="dhs-filter-group">
             <span className="dhs-filter-label">Status</span>
             <select className="admin-select" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as StatusFilter)}>
@@ -610,13 +685,23 @@ export default function DeviceHealthStatus() {
                 {header("interval", "Avg interval")}
                 {header("maxGap", "Max gap")}
                 {header("events", "Events")}
+                {diagFields.map((field, index) => (
+                  <Fragment key={field.key}>
+                    {header(
+                      `diag:${field.key}`,
+                      field.label,
+                      `${DIAG_GROUP_LABEL[field.group]}${field.help ? ` · ${field.help}` : ""}`,
+                      `dhs-diag-th${index === 0 || diagFields[index - 1].group !== field.group ? " dhs-diag-group-start" : ""}`
+                    )}
+                  </Fragment>
+                ))}
                 <th className="dhs-col-more">More</th>
               </tr>
             </thead>
             <tbody>
               {visible.length === 0 ? (
                 <tr>
-                  <td colSpan={19} className="dhs-empty-cell">
+                  <td colSpan={BASE_COLUMN_COUNT + diagFields.length} className="dhs-empty-cell">
                     {status === "loading"
                       ? "Loading devices…"
                       : imeis.length === 0
@@ -640,7 +725,7 @@ export default function DeviceHealthStatus() {
                     <Fragment key={row.imei}>
                     {siteSummary && (
                       <tr className="dhs-site-row">
-                        <td colSpan={19}>
+                        <td colSpan={BASE_COLUMN_COUNT + diagFields.length}>
                           <span className="dhs-site-name">{siteSummary.site}</span>
                           <span className="dhs-site-count">
                             {siteSummary.total.toLocaleString()} device{siteSummary.total === 1 ? "" : "s"}
@@ -718,6 +803,18 @@ export default function DeviceHealthStatus() {
                       <td className="is-num">{pendingCell ?? (ready!.avgIntervalSec === null ? "—" : `${ready!.avgIntervalSec}s`)}</td>
                       <td className="is-num">{pendingCell ?? formatDuration(ready!.maxGapSec === null ? null : ready!.maxGapSec * 1000)}</td>
                       <td className="is-num">{pendingCell ?? ready!.events.toLocaleString()}</td>
+                      {diagFields.map((field, fieldIndex) => {
+                        const value = row.diag[field.key];
+                        return (
+                          <td
+                            key={field.key}
+                            className={`dhs-diag dhs-diag-${value.tone}${fieldIndex === 0 || diagFields[fieldIndex - 1].group !== field.group ? " dhs-diag-group-start" : ""}`}
+                            title={value.source ? `${field.label} · from ${value.source}` : `${field.label} · not reported by this device source`}
+                          >
+                            {value.text}
+                          </td>
+                        );
+                      })}
                       <td className="dhs-col-more">
                         {row.source === "cmsv6" ? (
                           <span className="dhs-sub" title="Raw packets for standalone cameras are on the CMSV6 platform">—</span>
@@ -848,6 +945,7 @@ export default function DeviceHealthStatus() {
           to={range.to}
           silentAfterMs={silentAfterMs}
           timeZone={timeZone}
+          diagnostics={rows.find((row) => row.imei === modalImei)?.diag ?? null}
           onClose={() => setModalImei(null)}
         />
       )}

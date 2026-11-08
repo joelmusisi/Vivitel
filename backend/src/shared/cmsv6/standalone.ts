@@ -172,7 +172,22 @@ export type Jt808LocationFix = {
   timestamp?: string;
   alarm?: number;
   status?: number;
+  ignition?: boolean;
+  valid?: boolean;
+  odometerM?: number;
+  rssi?: number;
 };
+
+/** Device Health Diagnostics fields of a standalone camera's fix. Other JT808 units, including ZA, stay exactly as they were. */
+function jt808DiagnosticFields(tenant: string, location: Jt808LocationFix): Record<string, unknown> {
+  if (isZaTenant(tenant)) return {};
+  return {
+    ...(typeof location.ignition === "boolean" ? { ignition: location.ignition } : {}),
+    ...(typeof location.valid === "boolean" ? { valid: location.valid } : {}),
+    ...(typeof location.odometerM === "number" ? { odometer: location.odometerM } : {}),
+    ...(typeof location.rssi === "number" ? { rssi: location.rssi } : {})
+  };
+}
 
 /**
  * Telemetry body for one JT/T 808 0x0200 location frame. A CMSV6 server that forwards
@@ -215,7 +230,7 @@ export function buildJt808LocationTelemetry(input: {
       cmsv6AssetId: standalone.assetId,
       eventId: cms808TelemetryEventId(standalone.assetId, location.timestamp || new Date().toISOString()),
       source: "jt808",
-      data: { ...data, cmsv6DeviceId: standalone.deviceId }
+      data: { ...data, ...jt808DiagnosticFields(standalone.tenantId, location), cmsv6DeviceId: standalone.deviceId }
     }
   };
 }

@@ -275,3 +275,5 @@
 .dhs-kv-row.dhs-kv-ok .dhs-kv-value { color: #15803d; font-weight: 700; }
 .dhs-kv-row.dhs-kv-warn .dhs-kv-value { color: #b45309; font-weight: 700; }
 .dhs-kv-row.dhs-kv-bad .dhs-kv-value { color: #b91c1c; font-weight: 700; }
+
+.dhs-kv-row.dhs-kv-na .dhs-kv-value { color: #94a3b8; }

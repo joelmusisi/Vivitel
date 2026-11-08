@@ -390,3 +390,20 @@
   border-color: #14532d;
   color: #bbf7d0;
 }
+
+/* Installer Diagnostics columns: green = live / valid / good, amber = check, red = bad, grey = N/A. */
+.dhs-diag { font-size: 12px; }
+.dhs-diag-good { color: #15803d; font-weight: 600; }
+.dhs-diag-neutral { color: inherit; }
+.dhs-diag-warn { color: #b45309; font-weight: 600; }
+.dhs-diag-bad { color: #b91c1c; font-weight: 700; }
+.dhs-diag-na { color: #94a3b8; }
+.dhs-diag-group-start { border-left: 2px solid #e2e8f0; }
+.dhs-diag-th { background: #f8fafc; }
+
+[data-theme="dark"] .dhs-diag-good { color: #4ade80; }
+[data-theme="dark"] .dhs-diag-warn { color: #fbbf24; }
+[data-theme="dark"] .dhs-diag-bad { color: #f87171; }
+[data-theme="dark"] .dhs-diag-na { color: #64748b; }
+[data-theme="dark"] .dhs-diag-group-start { border-left-color: #334155; }
+[data-theme="dark"] .dhs-diag-th { background: #0f172a; }
