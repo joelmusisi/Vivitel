@@ -7,7 +7,8 @@ import {
   kvAccessDenial,
   parseKvScope,
   rowInSiteScope,
-  rowsInWriteBody
+  rowsInWriteBody,
+  tenantSeparatedKvKey
 } from "./tenantAccess";
 import {
   alertInSite,
@@ -99,7 +100,6 @@ describe("/kv key access", () => {
     "Track:default-options",
     "settings:siteTimeZones",
     "device-remote-actions:asset:1",
-    "user-prefs:journey-alerts:u1",
     "libraries:notification:tenant:dealer_org_db_a:site:north_yard",
     "fleet:drivers:tenant:global"
   ])("lets a signed-in user use the app key %s", (key) => {
@@ -131,6 +131,36 @@ describe("/kv key access", () => {
     expect(kvAccessDenial({ ...limited, key: "libraries:location:tenant:dealer_org_db_a:site:south_depot" })).toMatch(
       /another site/
     );
+  });
+
+  it("needs a tenant for app keys unless the caller is a platform key", () => {
+    expect(kvAccessDenial({ ...user, checkedTenant: "", key: "libraries:firmware" })).toMatch(/tenant is required/);
+    expect(kvAccessDenial({ ...user, checkedTenant: "", isAdmin: true, key: "libraries:firmware" })).toBeNull();
+  });
+
+  it("keeps per-user keys to their owner", () => {
+    const owner = { ...user, userId: "u1" };
+    expect(kvAccessDenial({ ...owner, key: "user-prefs:journey-alerts:u1" })).toBeNull();
+    expect(kvAccessDenial({ ...owner, key: "user-prefs:journey-alerts:u2" })).toMatch(/another user/);
+  });
+
+  it("stores shared app keys per tenant", () => {
+    const stored = tenantSeparatedKvKey("libraries:firmware", "dealer:org:db-a");
+    expect(stored).toBe("libraries:firmware:tenant:dealer_org_db_a");
+    expect(tenantSeparatedKvKey("libraries:firmware", "dealer:org:db-b")).not.toBe(stored);
+    expect(tenantSeparatedKvKey("settings:siteTimeZones", "region:za:dealer:org:db-a")).toBe(
+      "settings:siteTimeZones:tenant:dealer_org_db_a"
+    );
+    expect(tenantSeparatedKvKey("control:contacts:tenant:global:site:x", "d:o:db")).toBe(
+      "control:contacts:tenant:d_o_db:site:x"
+    );
+  });
+
+  it("leaves tenant-named, per-user and tenantless keys as sent", () => {
+    const named = "libraries:location:tenant:d_o_db:site:north";
+    expect(tenantSeparatedKvKey(named, "d:o:db")).toBe(named);
+    expect(tenantSeparatedKvKey("user-prefs:journey-alerts:u1", "d:o:db")).toBe("user-prefs:journey-alerts:u1");
+    expect(tenantSeparatedKvKey("libraries:firmware", "")).toBe("libraries:firmware");
   });
 
   it("parses tenant and site tokens", () => {
@@ -202,6 +232,10 @@ describe("Worker wiring", () => {
     return source.slice(start, source.indexOf(to, start));
   };
 
+  it("applies a rights change within 3 seconds", () => {
+    expect(source).toContain("const OPERATIONAL_ACCESS_TTL_MS = 3_000;");
+  });
+
   it("checks rights without writing to D1 or KV", () => {
     const fn = between("async function readOperationalAccess(", "\n}\n");
     expect(fn).not.toMatch(/INSERT|UPDATE|DELETE|\.run\(|kvPut|ViviTEL\.put|ensureTenantGrantsFromSiteAssignments|readRbacActorContext/);
@@ -221,6 +255,9 @@ describe("Worker wiring", () => {
     const kv = between('if (url.pathname.startsWith("/kv/")) {', "return notFound();");
     expect(kv.indexOf("kvAccessDenial(")).toBeGreaterThan(0);
     expect(kv.indexOf("kvAccessDenial(")).toBeLessThan(kv.indexOf('if (request.method === "POST")'));
+    // Saves only ever go to the tenant's own key; the shared row is read-only.
+    expect(kv).toContain("kvPutWithVpsFallback(env, kvStoredKey, payloadText, tenantId)");
+    expect(kv).not.toContain("kvPutWithVpsFallback(env, key,");
 
     const ws = between('if (wsPath === "/ws" || wsPath === "/stream/ws" || wsPath === "/realtime/ws") {', 'if (wsPath === "/realtime/ping")');
     expect(ws).toContain("readOperationalAccess(authedRequest, env, tenantId)");

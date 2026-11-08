@@ -1,3 +1,4 @@
+import { tenantSeparatedKvKey } from "./tenantAccess";
 import {
   DEVICE_ALERT_MESSAGE_TOKENS,
   extractTokenKeysFromMessage,
@@ -268,7 +269,7 @@ export async function loadSiteTimeZoneSettings(
 ): Promise<SiteTimeZoneSettings | null> {
   const keys = ["settings:siteTimeZones"];
   const tenant = String(tenantId ?? "").trim();
-  if (tenant) keys.unshift(`settings:siteTimeZones:${tenant}`);
+  if (tenant) keys.unshift(tenantSeparatedKvKey("settings:siteTimeZones", tenant), `settings:siteTimeZones:${tenant}`);
   for (const key of keys) {
     try {
       const raw = await kv.get(key);

@@ -140,14 +140,49 @@ export type KvAccessInput = {
   allowedTenants: string[];
   /** Sites the caller is limited to in the checked tenant; null = all sites. */
   siteNames: string[] | null;
+  /** The signed-in user, for per-user keys ("" for platform keys). */
+  userId?: string;
 };
+
+const USER_PREFS_KEY = /^user-prefs:.*:([^:]+)$/i;
+
+/** Tenant part of a stored key: database-level, without the region partition prefix. */
+export function kvTenantToken(tenantId: string): string {
+  const parts = String(tenantId ?? "")
+    .trim()
+    .replace(/^region:[a-z0-9-]+:/i, "")
+    .split(":")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  return scopeToken(parts.slice(0, 3).join(":"));
+}
+
+/**
+ * Where a settings key is stored for this tenant. App keys saved without a tenant in the name
+ * (libraries:firmware, settings:siteTimeZones, ...) get one, so tenants no longer overwrite
+ * each other. Keys that already name a tenant, per-user keys and tenantless platform callers
+ * keep the key as sent. The old shared row is left as it is: see readers' fallback.
+ */
+export function tenantSeparatedKvKey(key: string, tenantId: string): string {
+  const token = kvTenantToken(tenantId);
+  if (!token || USER_PREFS_KEY.test(key)) return key;
+  const scope = parseKvScope(key);
+  if (!scope) return `${key}:tenant:${token}`;
+  if (scope.tenantToken === "global") return key.replace(/:tenant:global/i, `:tenant:${token}`);
+  return key;
+}
 
 /** null when allowed, else the reason for a 403. */
 export function kvAccessDenial(input: KvAccessInput): string | null {
   if (isReservedKvKey(input.key)) return "This key is reserved.";
-  const scope = parseKvScope(input.key);
-  if (!scope || !scope.tenantToken || scope.tenantToken === "global") return null;
   if (input.isAdmin) return null;
+  const owner = USER_PREFS_KEY.exec(input.key)?.[1];
+  if (owner) return owner === input.userId || owner === "anon" ? null : "This key belongs to another user.";
+  const scope = parseKvScope(input.key);
+  // Without a tenant the key would be the old store shared by every tenant.
+  if (!scope || !scope.tenantToken || scope.tenantToken === "global") {
+    return input.checkedTenant ? null : "A tenant is required for this key.";
+  }
   const checked = scopeToken(input.checkedTenant);
   const ownsTenant =
     (checked && checked === scope.tenantToken) ||

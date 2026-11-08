@@ -193,6 +193,7 @@ import {
   rowInSiteScope,
   rowSite,
   rowsInWriteBody,
+  tenantSeparatedKvKey,
   type SiteScope
 } from "./shared/tenantAccess";
 import {
@@ -5231,13 +5232,14 @@ async function readRbacActorContext(request: Request, env: Env, tenantId: string
 
 type OperationalAccess = {
   isAdmin: boolean;
+  userId: string;
   /** Tenants the user holds (grants plus site assignments), exact ids. */
   allowedTenants: string[];
   /** Site names the caller is limited to in the checked tenant; null = every site. */
   siteNames: string[] | null;
 };
 
-const OPERATIONAL_ACCESS_TTL_MS = 30_000;
+const OPERATIONAL_ACCESS_TTL_MS = 3_000;
 const OPERATIONAL_ACCESS_MAX_ENTRIES = 2_000;
 const operationalAccessCache = new Map<string, { at: number; value: OperationalAccess | null }>();
 
@@ -5245,7 +5247,8 @@ const operationalAccessCache = new Map<string, { at: number; value: OperationalA
  * Read-only rights check for operational traffic (proxied /d1 rows, /kv, /device, /ws).
  * Same tenant rule as readRbacActorContext, but it never writes to D1 or KV: site-assignment
  * tenants are merged in memory instead of being healed into rbac_user_tenants. Results are
- * cached in this isolate's memory for 30 s so polling pages do not repeat the D1 reads.
+ * cached in this isolate's memory for 3 s, so a rights change applies almost at once while a
+ * page's burst of parallel requests still shares one lookup.
  * null = the caller may not use this tenant.
  */
 async function readOperationalAccess(request: Request, env: Env, tenantId: string): Promise<OperationalAccess | null> {
@@ -5259,13 +5262,13 @@ async function readOperationalAccess(request: Request, env: Env, tenantId: strin
 
   const value = await (async (): Promise<OperationalAccess | null> => {
     const principal = await getPrincipal(request, env);
-    if (principal.kind === "admin") return { isAdmin: true, allowedTenants: [], siteNames: null };
+    if (principal.kind === "admin") return { isAdmin: true, userId: "", allowedTenants: [], siteNames: null };
     if (principal.kind !== "user") return null;
     const siteRefs = await readAllAssignedSiteRefsForUser(env, principal.userId);
     const allowedTenants = Array.from(
       new Set([...(await readAllowedTenantIdsForUser(env, principal.userId)), ...siteRefs.map((row) => row.tenantId)])
     );
-    if (!tenantId) return { isAdmin: false, allowedTenants, siteNames: null };
+    if (!tenantId) return { isAdmin: false, userId: principal.userId, allowedTenants, siteNames: null };
     const roleNames = (await readDatabaseRolesForUser(env, tenantId, principal.userId))
       .map((row) => row.roleName)
       .filter(Boolean);
@@ -5280,7 +5283,7 @@ async function readOperationalAccess(request: Request, env: Env, tenantId: strin
     const siteNames = tenantWide
       ? []
       : siteRefs.filter((row) => row.tenantId === tenantId && row.siteName).map((row) => String(row.siteName));
-    return { isAdmin: false, allowedTenants, siteNames: siteNames.length ? siteNames : null };
+    return { isAdmin: false, userId: principal.userId, allowedTenants, siteNames: siteNames.length ? siteNames : null };
   })();
 
   if (operationalAccessCache.size >= OPERATIONAL_ACCESS_MAX_ENTRIES) {
@@ -15343,9 +15346,12 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             isAdmin: kvAccess.isAdmin,
             checkedTenant: readRawOperationalTenant(request, url),
             allowedTenants: kvAccess.allowedTenants,
-            siteNames: kvAccess.siteNames
+            siteNames: kvAccess.siteNames,
+            userId: kvAccess.userId
           });
           if (kvDenied) return json({ error: kvDenied }, { status: 403 });
+          // Each tenant saves to its own key; the old shared row is only ever read, as a fallback.
+          const kvStoredKey = tenantSeparatedKvKey(key, readRawOperationalTenant(request, url));
 
           if (request.method === "POST") {
             try {
@@ -15362,7 +15368,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
               }
               const body = await request.json();
               const payloadText = JSON.stringify(body);
-              const stored = await kvPutWithVpsFallback(env, key, payloadText, tenantId);
+              const stored = await kvPutWithVpsFallback(env, kvStoredKey, payloadText, tenantId);
               if (!stored) {
                 return json(
                   { stored: false, key, tenantId, error: "KV temporarily unavailable" },
@@ -15378,7 +15384,9 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           // Soft-fail on KV quota / binding errors so the UI can render empty state
           // instead of surfacing 500s (e.g. "KV get() limit exceeded for the day").
           const tenantId = getTenantId(request, url);
-          const stored = await kvGetWithVpsFallback(env, key, tenantId);
+          const stored =
+            (await kvGetWithVpsFallback(env, kvStoredKey, tenantId)) ??
+            (kvStoredKey !== key ? await kvGetWithVpsFallback(env, key, tenantId) : null);
           if (!stored) {
             return new Response("null", {
               headers: {
