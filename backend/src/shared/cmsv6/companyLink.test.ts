@@ -319,7 +319,7 @@ describe("Link existing company and id persistence", () => {
       kv,
       allowDefaultLogin: false
     });
-    expect(result.status).toBe(200);
+    expect(result.status).toBe(403);
     expect(parseCmsv6Config(kv.store.get(key))?.companyLink?.companyId).toBe(104);
   });
 });

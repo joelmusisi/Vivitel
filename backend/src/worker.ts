@@ -42,13 +42,15 @@ import { refreshCms808AssetPositions } from "./shared/cmsv6/assetRefresh";
 import { CMSV6_ALARM_EVENTS_TABLE_SQL, CMSV6_ALARM_EVENT_UPSERT_SQL, cmsv6AlarmEventParams, pollCmsv6TenantAlarms } from "./shared/cmsv6/alarmIntake";
 import { cmsv6RuleRegistryStore } from "./shared/cmsv6/rules";
 import { handleCmsv6Request, resolveLiveStreamFromCmsv6 } from "./shared/cmsv6/handleRequest";
-import { cmsv6ConfigKey } from "./shared/cmsv6/storage";
+import { cmsv6ConfigKey, hasCmsv6ServerLogin, type Cmsv6ServerLogin } from "./shared/cmsv6/storage";
+import { registerCmsv6StandaloneAsset } from "./shared/cmsv6/registerAsset";
 import { cmsv6Call } from "./shared/cmsv6/client";
 import { carryCmsv6SiteRename, renameCmsv6RegisteredCompanies, resolveCmsv6HierarchyPath } from "./shared/cmsv6/companyLink";
 import { isCmsv6CompanyPath } from "./shared/cmsv6/companyRoutes";
 import {
   cms808TelemetryEventId,
   cmsv6StoredConfigEnabled,
+  cmsv6SiteHasStandaloneCamera,
   isCmsv6StandaloneAssetRecord,
   normalizeCmsv6DeviceId,
   standaloneCmsv6RefreshTenants,
@@ -276,6 +278,10 @@ export interface Env {
   CMS808_ACCOUNT?: string;
   CMS808_PASSWORD?: string;
   CMS808_BASE_URL?: string;
+  /** The CMSV6 login for every server except ZA. Secrets only; never sent to a browser. */
+  CMSV6_ACCOUNT?: string;
+  CMSV6_PASSWORD?: string;
+  CMSV6_BASE_URL?: string;
   ADMIN_API_KEY?: string;
   ADMIN_PASSWORD?: string;
   ADMIN_PASSWORD_HASH?: string;
@@ -8213,13 +8219,26 @@ async function cmsv6SiteAccessDenied(request: Request, env: Env, tenantId: strin
 }
 
 /** The site's own standalone devices (empty unless the site's CMSV6 platform is enabled). */
-async function loadCmsv6SiteScope(env: Env, tenantId: string, site: string): Promise<Cmsv6DeviceScope> {
-  const empty: Cmsv6DeviceScope = { deviceIds: new Set(), plates: new Set() };
-  if (!site) return empty;
-  const raw = await kvGetWithVpsFallback(env, cmsv6ConfigKey(tenantId, site), tenantId).catch(() => null);
-  if (!cmsv6StoredConfigEnabled(raw)) return empty;
+const cmsv6ServerLogin = (env: Env) => ({ account: env.CMSV6_ACCOUNT, password: env.CMSV6_PASSWORD, baseUrl: env.CMSV6_BASE_URL });
+
+// Every camera poll passes through the site checks. A few seconds of memory keeps a site
+// with many cameras from re-reading its whole asset list on each request.
+const CMSV6_ASSET_CACHE_TTL_MS = 5_000;
+const cmsv6AssetCache = new Map<string, { at: number; assets: Record<string, unknown>[] }>();
+
+async function listCmsv6TenantAssets(env: Env, tenantId: string, fresh = false): Promise<Record<string, unknown>[]> {
+  const cached = cmsv6AssetCache.get(tenantId);
+  if (!fresh && cached && Date.now() - cached.at < CMSV6_ASSET_CACHE_TTL_MS) return cached.assets;
   const assets = ((await listEntity(env, "assets", tenantId)) ?? []) as Record<string, unknown>[];
-  return buildCmsv6DeviceScope(assets, site);
+  if (cmsv6AssetCache.size > 200) cmsv6AssetCache.clear();
+  cmsv6AssetCache.set(tenantId, { at: Date.now(), assets });
+  return assets;
+}
+
+/** The site's own Standalone cameras. Its trackers are never in here and stay on Traccar. */
+async function loadCmsv6SiteScope(env: Env, tenantId: string, site: string): Promise<Cmsv6DeviceScope> {
+  if (!site) return { deviceIds: new Set(), plates: new Set() };
+  return buildCmsv6DeviceScope(await listCmsv6TenantAssets(env, tenantId), site);
 }
 
 /** Which device ids are already on an asset (any field, any tenant): here or in another site. */
@@ -8325,11 +8344,11 @@ async function refreshStandaloneCmsv6Fleets(env: Env) {
       const enabledSites = new Set<string>();
       for (const site of sites) {
         const raw = await kvGetWithVpsFallback(tenantEnv, cmsv6ConfigKey(tenantId, site), tenantId).catch(() => null);
-        if (cmsv6StoredConfigEnabled(raw)) enabledSites.add(site);
+        if (cmsv6StoredConfigEnabled(raw) || hasCmsv6ServerLogin(cmsv6ServerLogin(tenantEnv))) enabledSites.add(site);
       }
       const targets = assets.filter((asset) => enabledSites.has(String(asset.site ?? "").trim()));
       if (!targets.length) continue;
-      await refreshCmsv6FleetPositions(tenantEnv, tenantId, targets);
+      await refreshCmsv6FleetPositions(tenantEnv, tenantId, targets, cmsv6ServerLogin(tenantEnv));
       // CMSV6 alarms for these cameras → VIVI notification events (own table).
       let alarmTableReady = false;
       await pollCmsv6TenantAlarms({
@@ -8342,6 +8361,7 @@ async function refreshStandaloneCmsv6Fleets(env: Env) {
         tenantId,
         sites: Array.from(enabledSites),
         assets: targets,
+        serverLogin: cmsv6ServerLogin(tenantEnv),
         persist: async (event) => {
           if (!alarmTableReady) {
             await tenantEnv.VIVI_D1.prepare(CMSV6_ALARM_EVENTS_TABLE_SQL).run();
@@ -8356,8 +8376,9 @@ async function refreshStandaloneCmsv6Fleets(env: Env) {
   }
 }
 
-async function refreshCmsv6FleetPositions(env: Env, tenantId: string, assets: Record<string, unknown>[]) {
+async function refreshCmsv6FleetPositions(env: Env, tenantId: string, assets: Record<string, unknown>[], serverLogin?: Cmsv6ServerLogin) {
   await refreshCms808AssetPositions({
+    serverLogin,
     kv: {
       get: (key) => kvGetWithVpsFallback(env, key, tenantId),
       set: async (key, value) => {
@@ -8720,12 +8741,14 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           const denied = await cmsv6SiteAccessDenied(request, env, tenantId, site);
           if (denied) return denied;
         }
-        // Off ZA, a site needs its own enabled CMSV6 platform. Settings and the catalog stay
-        // reachable so the platform can be configured in the first place.
-        if (!zaCms808 && cmsv6Path !== "/cmsv6/config" && cmsv6Path !== "/cmsv6/catalog") {
+        // Off ZA, a site is on CMSV6 when it has an asset saved as a Standalone camera or a saved,
+        // enabled platform. Settings and the catalog stay reachable so a login can be added.
+        const siteHasStandaloneCamera =
+          !zaCms808 && Boolean(site) && cmsv6SiteHasStandaloneCamera(await listCmsv6TenantAssets(env, tenantId, cmsv6Path === "/cmsv6/config").catch(() => []), site);
+        if (!zaCms808 && !siteHasStandaloneCamera && cmsv6Path !== "/cmsv6/config" && cmsv6Path !== "/cmsv6/catalog") {
           const raw = site ? await kvGetWithVpsFallback(env, cmsv6ConfigKey(tenantId, site), tenantId).catch(() => null) : null;
           if (!cmsv6StoredConfigEnabled(raw)) {
-            return json({ error: "CMSV6 is not enabled for this site. Save the 808 GPS platform settings first." }, { status: 404 });
+            return json({ error: "CMSV6 is not enabled for this site. Save an asset as a Standalone camera." }, { status: 404 });
           }
         }
         const principal = await getPrincipal(request, env);
@@ -8758,9 +8781,11 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           tenantId,
           site: site || String(body.site ?? "").trim(),
           actor,
-          // The server's CMS808 login is the ZA Karongo account; other servers use their site's own.
+          // The CMS808_* login is the ZA Karongo account; every other server signs in with CMSV6_*.
           defaultLogin: zaCms808 ? { account: env.CMS808_ACCOUNT, password: env.CMS808_PASSWORD, baseUrl: env.CMS808_BASE_URL } : undefined,
           allowDefaultLogin: zaCms808,
+          serverLogin: zaCms808 ? undefined : cmsv6ServerLogin(env),
+          siteHasStandaloneCamera,
           telemetryRows: async (assetIds) => readCmsv6TelemetryRows(env, tenantId, assetIds),
           // Off ZA every list and device request is confined to this site's standalone cameras.
           deviceScope: zaCms808 ? undefined : () => loadCmsv6SiteScope(env, tenantId, site),
@@ -13422,6 +13447,21 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
                 deviceSyncJob = null;
               }
             }
+            // Off ZA, a saved Standalone camera is also put on CMSV6. The VIVI save stands either way.
+            const cmsv6Registration = cmsv6Camera
+              ? await registerCmsv6StandaloneAsset({
+                  kv: {
+                    get: (key) => kvGetWithVpsFallback(env, key, tenantId),
+                    set: async (key, value) => {
+                      await kvPutWithVpsFallback(env, key, value, tenantId);
+                    }
+                  },
+                  tenantId,
+                  site: String((syncPayload as any).site ?? "").trim(),
+                  serverLogin: cmsv6ServerLogin(env),
+                  asset: syncPayload
+                })
+              : null;
             const assetForResponse = traccarSynced
               ? ((await readEntityById(env, "assets", tenantId, result.id)) as Record<string, unknown> | null) ?? savedRow
               : savedRow;
@@ -13431,7 +13471,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
               asset: assetForResponse ?? { ...body, id: result.id },
               assetId: assignedAssetId,
               traccarSynced,
-              ...(cmsv6Camera ? { cmsv6Camera: true } : {}),
+              ...(cmsv6Camera ? { cmsv6Camera: true, cmsv6Registration } : {}),
               ...(traccarError ? { traccarError } : {}),
               traccarSyncQueued: Boolean(deviceSyncJob),
               ...(deviceSyncJob ? { traccarSyncJobId: deviceSyncJob.jobId, traccarSyncQueuedAt: deviceSyncJob.queuedAt } : {}),
@@ -13853,7 +13893,9 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
               channel,
               liveText(request.headers.get("x-vivi-user-id") ?? request.headers.get("x-vivi-user-email")),
               // Off ZA only the site's own standalone cameras can open a CMSV6 stream.
-              regionUsesCms808(region) ? {} : { deviceScope: () => loadCmsv6SiteScope(env, tenantId, site) }
+              regionUsesCms808(region)
+                ? {}
+                : { deviceScope: () => loadCmsv6SiteScope(env, tenantId, site), serverManaged: true, serverLogin: cmsv6ServerLogin(env) }
             );
             if (cmsUrl) {
               streamUrl = cmsUrl;

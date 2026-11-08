@@ -1,6 +1,6 @@
 import { cmsv6Call } from "./client";
 import { cmsv6ObjectRows } from "./rows";
-import { CMSV6_DEFAULT_CONFIG, cmsv6ConfigKey, cmsv6SsoSessionKey, parseCmsv6Config, type Cmsv6PlatformConfig } from "./storage";
+import { CMSV6_DEFAULT_CONFIG, cmsv6ConfigKey, cmsv6SsoSessionKey, parseCmsv6Config, type Cmsv6PlatformConfig, CMSV6_FLEETSCONTROL_DEFAULTS, hasCmsv6ServerLogin, withCmsv6ServerLogin, type Cmsv6ServerLogin } from "./storage";
 import { flattenCmsv6Vehicles } from "./vehicles";
 
 type Kv = {
@@ -128,11 +128,22 @@ function looksLikeCmsAsset(asset: Record<string, unknown>) {
   return /808|mdvr|jtt808|jt\/t808|1078/.test(hay);
 }
 
-export async function loadPlatformConfig(kv: Kv, tenantId: string, site: string, actor?: Cms808Actor): Promise<Cmsv6PlatformConfig | null> {
+export async function loadPlatformConfig(
+  kv: Kv,
+  tenantId: string,
+  site: string,
+  actor?: Cms808Actor,
+  serverLogin?: Cmsv6ServerLogin
+): Promise<Cmsv6PlatformConfig | null> {
   const raw = await kv.get(cmsv6ConfigKey(tenantId, site));
   const parsed = parseCmsv6Config(raw ?? null);
-  const config = parsed ? { ...parsed, site: parsed.site || site } : null;
-  if (!config) return null;
+  const found = parsed
+    ? { ...parsed, site: parsed.site || site }
+    : hasCmsv6ServerLogin(serverLogin)
+      ? { ...CMSV6_DEFAULT_CONFIG, ...CMSV6_FLEETSCONTROL_DEFAULTS, site, enabled: true }
+      : null;
+  if (!found) return null;
+  const config = withCmsv6ServerLogin(found, serverLogin);
   const sessionRaw = await kv.get(cmsv6SsoSessionKey(tenantId, site, text(actor?.userId) || text(actor?.email) || "session"));
   let jsession = text(config.jsession);
   if (sessionRaw) {
@@ -242,6 +253,7 @@ export async function refreshCms808AssetPositions(input: {
   actor?: Cms808Actor;
   assets: Record<string, unknown>[];
   persist: (patch: Record<string, unknown>) => Promise<void>;
+  serverLogin?: Cmsv6ServerLogin;
 }): Promise<Record<string, unknown>[]> {
   const assets = Array.isArray(input.assets) ? input.assets : [];
   if (!assets.length) return assets;
@@ -249,7 +261,7 @@ export async function refreshCms808AssetPositions(input: {
   if (!sites.length) sites.push("Karongo");
   const configs = new Map<string, Cmsv6PlatformConfig | null>();
   for (const site of sites) {
-    configs.set(site, await loadPlatformConfig(input.kv, input.tenantId, site, input.actor).catch(() => null));
+    configs.set(site, await loadPlatformConfig(input.kv, input.tenantId, site, input.actor, input.serverLogin).catch(() => null));
   }
   const config = Array.from(configs.values()).find((row) => row && (text(row.password) || text(row.jsession) || text(row.baseUrl)))
     || { ...CMSV6_DEFAULT_CONFIG, site: sites[0] || "Karongo", enabled: true };

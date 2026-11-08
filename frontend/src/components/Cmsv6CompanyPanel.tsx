@@ -32,7 +32,7 @@ export function Cmsv6CompanyPanel({ site, disabled }: { site: string; disabled?:
       try {
         const result = await getCmsv6Company(top);
         setState(result ?? null);
-        if (!result) setStatus("Could not read the CMSV6 company. Save & connect the platform login first.");
+        if (!result) setStatus("Could not read the CMSV6 company.");
       } finally {
         setLoading(false);
       }

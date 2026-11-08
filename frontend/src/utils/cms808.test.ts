@@ -14,6 +14,12 @@ import {
   isCms808AuthenticatedStreamUrl,
   isCms808PlayerUrl,
   loadCms808VehiclesForActiveHierarchy,
+  mapCms808Pool,
+  cms808PlayerClips,
+  cms808IdentityKeys,
+  cms808StreamsNotOnAssets,
+  cmsv6StandaloneDeviceId,
+  findCms808LiveMatch,
   mapCms808AlarmTypeToVt,
   buildCms808TimelineTrips,
   mapCms808TracksToTrailPoints,
@@ -310,5 +316,105 @@ describe("cms808 helpers", () => {
     const rows = await loadCms808VehiclesForActiveHierarchy();
     expect(rows).toEqual([]);
     expect(called).toBe(0);
+  });
+});
+
+describe("polling many cameras", () => {
+  it("runs every job, keeps order and stays within the limit", async () => {
+    let running = 0;
+    let peak = 0;
+    const items = Array.from({ length: 50 }, (_, index) => index);
+    const results = await mapCms808Pool(items, 6, async (item) => {
+      running += 1;
+      peak = Math.max(peak, running);
+      await Promise.resolve();
+      running -= 1;
+      return item * 2;
+    });
+    expect(results).toEqual(items.map((item) => item * 2));
+    expect(peak).toBeLessThanOrEqual(6);
+  });
+});
+
+describe("a Standalone camera appears once", () => {
+  const assetRow = { id: "asset-ua-3451", registration: "UA 3451 FN", standaloneMode: "yes", imei: "052049999997", cameraSerial: "" };
+
+  it("reads the 12-digit CMSV6 ID from the serial or the IMEI field", () => {
+    expect(cmsv6StandaloneDeviceId(assetRow)).toBe("052049999997");
+    expect(cmsv6StandaloneDeviceId({ ...assetRow, imei: "", cameraSerial: "053020001022" })).toBe("053020001022");
+  });
+
+  it("leaves trackers out", () => {
+    expect(cmsv6StandaloneDeviceId({ standaloneMode: "no", imei: "861937083471913" })).toBe("");
+  });
+
+  it("matches the saved asset to its CMSV6 row named by device ID", () => {
+    const live = { id: "cms808:052049999997", registration: "052049999997", imei: "052049999997" };
+    const row = { id: assetRow.id, registration: assetRow.registration, imei: cmsv6StandaloneDeviceId(assetRow) };
+    expect(cms808IdentityKeys(row)).toContain("052049999997");
+    expect(findCms808LiveMatch(row, [live])).toBe(live);
+  });
+
+  it("drops CMSV6 video entries a saved asset already covers", () => {
+    const covered = { id: "052049999997", streamId: "cms808:052049999997" };
+    const extra = { id: "053020000769", streamId: "cms808:053020000769" };
+    expect(cms808StreamsNotOnAssets([covered, extra], [{ streamId: covered.streamId }, { streamId: "asset:a2" }])).toEqual([extra]);
+  });
+});
+
+describe("CMSV6 alarm codes show as names", () => {
+  it("names the driver monitoring codes", () => {
+    expect(mapCms808AlarmTypeToVt("618")).toBe("AI: Driver fatigue");
+    expect(mapCms808AlarmTypeToVt("619")).toBe("AI: Driver fatigue");
+    expect(mapCms808AlarmTypeToVt("620")).toBe("AI: Phone distraction");
+    expect(mapCms808AlarmTypeToVt("624")).toBe("AI: Distraction");
+    expect(mapCms808AlarmTypeToVt("706")).toBe("AI: No seatbelt");
+    expect(mapCms808AlarmTypeToVt("734")).toBe("AI: Camera blocked");
+  });
+
+  it("never shows a bare code for an unknown alarm", () => {
+    expect(mapCms808AlarmTypeToVt("9999")).toBe("Camera alarm");
+  });
+
+  it("leaves named alarms as they were", () => {
+    expect(mapCms808AlarmTypeToVt("Video loss")).toBe("Ai: Video loss");
+  });
+});
+
+describe("Video Gallery plays one recording at a time", () => {
+  const clip = (id: string, atMs: number, channel?: number, url = `https://x/${id}.mp4`): any => ({
+    id, deviceId: "1", atMs, url, channel, mediaKind: "video", plate: "", at: "", alarmType: "", site: "", driver: "", vehicleLabel: "", location: ""
+  });
+
+  it("plays only the chosen clip from a channel", () => {
+    const chosen = clip("a", 100_000, 1);
+    expect(cms808PlayerClips(chosen, [chosen, clip("b", 101_000, 1), clip("c", 160_000, 1)])).toEqual([chosen]);
+  });
+
+  it("adds the other channels recorded at the same moment", () => {
+    const chosen = clip("a", 100_000, 2);
+    const road = clip("b", 101_000, 1);
+    expect(cms808PlayerClips(chosen, [chosen, road]).map((row) => row.id)).toEqual(["b", "a"]);
+  });
+
+  it("keeps later clips from other channels out", () => {
+    const chosen = clip("a", 100_000, 1);
+    expect(cms808PlayerClips(chosen, [chosen, clip("b", 130_000, 2)])).toEqual([chosen]);
+  });
+
+  it("takes the closest clip when a channel has several", () => {
+    const chosen = clip("a", 100_000, 1);
+    const near = clip("b", 101_000, 2);
+    expect(cms808PlayerClips(chosen, [chosen, clip("c", 104_000, 2), near]).map((row) => row.id)).toEqual(["a", "b"]);
+  });
+
+  it("plays one clip when the channel is unknown", () => {
+    const chosen = clip("a", 100_000);
+    expect(cms808PlayerClips(chosen, [chosen, clip("b", 100_000), clip("c", 100_000, 2)])).toEqual([chosen]);
+  });
+
+  it("ignores other cameras", () => {
+    const chosen = clip("a", 100_000, 1);
+    expect(cms808PlayerClips(chosen, [chosen, { ...clip("b", 100_000, 2), deviceId: "2" }])).toEqual([chosen]);
   });
 });

@@ -146,6 +146,9 @@ import {
   cms808DisplayTime,
   cms808GpsTime,
   cms808HierarchyActive,
+  mapCms808Pool,
+  primeCms808GpsBatch,
+  cmsv6StandaloneDeviceId,
   cms808KarongoHierarchyActive,
   cms808SiteName,
   cms808VehicleToAssetRecord,
@@ -283,7 +286,7 @@ type DragPoint = {
 
 const mapCachedAssetToRow = (asset: Record<string, unknown>, index: number): AssetRow => {
   const id = String(asset.id ?? asset.assetId ?? index);
-  const imei = deriveImeiFromAsset(asset) || "";
+  const imei = deriveImeiFromAsset(asset) || cmsv6StandaloneDeviceId(asset);
   const registration = preferHumanAssetLabel(asset.registration, asset.registration, imei);
   const assetDescription =
     formatAssetDescription(asset) ||
@@ -4019,7 +4022,7 @@ export default function LiveTracking() {
             const lat = hasValidSiteCoordinates ? latRaw : undefined;
             const lng = hasValidSiteCoordinates ? lngRaw : undefined;
             const id = String(asset.id ?? asset.assetId ?? index);
-            const imei = deriveImeiFromAsset(asset) || "";
+            const imei = deriveImeiFromAsset(asset) || cmsv6StandaloneDeviceId(asset);
             const registration = preferHumanAssetLabel(
               (asset as any).registration,
               (asset as any).registration,
@@ -4301,20 +4304,25 @@ export default function LiveTracking() {
   }, [orgLoadKey]);
 
   useEffect(() => {
-    if (!cms808HierarchyActive()) return;
     let cancelled = false;
     let timer: number | null = null;
     const pollCms = async () => {
+      // Checked every round: the site's CMSV6 flag can arrive after this page has opened.
+      if (!cms808HierarchyActive()) {
+        if (!cancelled) timer = window.setTimeout(() => void pollCms(), 15_000);
+        return;
+      }
       const vehicles = await loadCms808VehiclesForActiveHierarchy().catch(() => []);
       if (cancelled) return;
+      const polled = isCms808Server() ? vehicles.slice(0, 20) : vehicles;
+      await primeCms808GpsBatch(polled.map((vehicle) => String(vehicle.devIdno || vehicle.deviceId || "")));
+      if (cancelled) return;
       const liveRows: AssetRow[] = (
-        await Promise.all(
-          vehicles.slice(0, 20).map(async (vehicle) => {
-            const gps = await loadCms808Position(vehicle).catch(() => null);
-            if (!gps || !cms808GpsTime(gps)) return null;
-            return formatCms808LiveRow(cms808VehicleToLiveRow(vehicle, gps) as AssetRow, siteTimeZones);
-          })
-        )
+        await mapCms808Pool(polled, 6, async (vehicle) => {
+          const gps = await loadCms808Position(vehicle).catch(() => null);
+          if (!gps || !cms808GpsTime(gps)) return null;
+          return formatCms808LiveRow(cms808VehicleToLiveRow(vehicle, gps) as AssetRow, siteTimeZones);
+        })
       ).filter((row): row is AssetRow => Boolean(row));
       if (!cancelled && liveRows.length) {
         noteRowWriter("cms808-poll");

@@ -31,6 +31,8 @@ export type Cmsv6PlatformConfig = {
   companyLink?: Cmsv6CompanyLink;
   /** Runtime only (never stored): the tenant this config was loaded for. */
   tenantId?: string;
+  /** Runtime only (never stored): off ZA, the platform login must never reach a browser. */
+  credentialsHidden?: boolean;
 };
 
 export const CMSV6_DEFAULT_CONFIG: Cmsv6PlatformConfig = {
@@ -49,6 +51,29 @@ export const CMSV6_DEFAULT_CONFIG: Cmsv6PlatformConfig = {
   videoProtocol: "JT/T1078"
 };
 
+/** Hosted CMSV6 used by every server except ZA, whose Karongo platform is the default above. */
+export const CMSV6_FLEETSCONTROL_DEFAULTS = {
+  baseUrl: "https://fleetscontrol.com",
+  mediaHost: "fleetscontrol.com",
+  mediaPort: 6604
+} as const;
+
+/** The CMSV6 login held in server secrets for every server except ZA. */
+export type Cmsv6ServerLogin = { account?: string; password?: string; baseUrl?: string };
+
+const trimmed = (value: unknown) => String(value ?? "").trim();
+
+export function hasCmsv6ServerLogin(login: Cmsv6ServerLogin | null | undefined): boolean {
+  return Boolean(trimmed(login?.account) && trimmed(login?.password));
+}
+
+/** A site's own stored password still wins; otherwise the site signs in with the server login. */
+export function withCmsv6ServerLogin(config: Cmsv6PlatformConfig, login: Cmsv6ServerLogin | null | undefined): Cmsv6PlatformConfig {
+  if (trimmed(config.password) || !hasCmsv6ServerLogin(login)) return config;
+  const baseUrl = trimmed(login?.baseUrl).replace(/\/+$/, "");
+  return { ...config, enabled: true, account: trimmed(login?.account), password: trimmed(login?.password), ...(baseUrl ? { baseUrl } : {}) };
+}
+
 export function cmsv6ConfigKey(tenantId: string, siteName: string) {
   return buildScopedKvKey(CMSV6_KV_BASE, tenantId, siteName);
 }
@@ -66,8 +91,10 @@ export function publicCmsv6Config(config: Cmsv6PlatformConfig | null) {
   if (!config) {
     return { ...CMSV6_DEFAULT_CONFIG, password: "", jsession: "", passwordSet: false, sessionSet: false, authMode: "sso" };
   }
+  const { credentialsHidden, ...visible } = config;
   return {
-    ...config,
+    ...visible,
+    account: credentialsHidden ? "" : config.account,
     password: "",
     jsession: "",
     authMode: config.authMode || "sso",

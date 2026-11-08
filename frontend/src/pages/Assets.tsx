@@ -62,6 +62,11 @@ import { readActiveSiteName } from "../utils/notificationLibraryStore";
 import {
   cms808DisplayTime,
   cms808HierarchyActive,
+  primeCmsv6SitePlatform,
+  cmsv6StandaloneBypassesTraccar,
+  cmsv6StandaloneDeviceId,
+  mapCms808Pool,
+  primeCms808GpsBatch,
   cms808VehicleToAssetRecord,
   findCms808LiveMatch,
   isCms808LiveAsset,
@@ -2490,12 +2495,11 @@ export default function Assets() {
         if (prev.length) return prev;
         return vehicles.map((vehicle) => cms808VehicleToAssetRecord(vehicle, null) as Asset);
       });
-      const rows: Asset[] = await Promise.all(
-        vehicles.map(async (vehicle) => {
-          const gps = await loadCms808Position(vehicle).catch(() => null);
-          return cms808VehicleToAssetRecord(vehicle, gps) as Asset;
-        })
-      );
+      await primeCms808GpsBatch(vehicles.map((vehicle) => String(vehicle.devIdno || vehicle.deviceId || "")));
+      const rows: Asset[] = await mapCms808Pool(vehicles, 6, async (vehicle) => {
+        const gps = await loadCms808Position(vehicle).catch(() => null);
+        return cms808VehicleToAssetRecord(vehicle, gps) as Asset;
+      });
       if (cancelled) return;
       setCms808Assets((prev) => mergeCmsRows(rows, prev));
     };
@@ -4444,8 +4448,15 @@ export default function Assets() {
     }
 
     if (result.body?.cmsv6Camera) {
+      // Saving a standalone camera puts its site on CMSV6: refresh that now, not on next visit.
+      void primeCmsv6SitePlatform();
       // Standalone cameras get positions and video from CMSV6, not Traccar.
-      showToast("Asset saved. Standalone camera: data comes from CMSV6, no VIVI device sync needed.", "success");
+      const registration = result.body?.cmsv6Registration;
+      if (registration && !registration.ok) {
+        showToast(`Asset saved in VIVI, but not on CMSV6: ${String(registration.message)}`, "error");
+      } else {
+        showToast(`Asset saved. ${String(registration?.message ?? "Standalone camera: data comes from CMSV6.")}`, "success");
+      }
     } else if (result.body?.traccarError) {
       // Keep Done as the primary success signal; sync detail stays as info toast.
       showToast(`VIVI sync: ${String(result.body.traccarError)}`, "info");
@@ -4856,6 +4867,30 @@ export default function Assets() {
                               } else if (item.label === "IOs List") {
                               setIoListAsset(a);
                               } else if (item.label === "Commission asset") {
+                              // Off ZA a Standalone camera is commissioned on CMSV6, never Traccar.
+                              if (cmsv6StandaloneBypassesTraccar(a as any)) {
+                                if (!cmsv6StandaloneDeviceId(a)) {
+                                  showToast("Add the camera's CMSV6 device ID before commissioning.", "error");
+                                  return;
+                                }
+                                beginSaving("Commissioning");
+                                void (async () => {
+                                  const saved = await upsertAssetDetailed(a);
+                                  if (!saved.stored || saved.source !== "server") {
+                                    endSavingError(String(saved.error ?? "Cannot commission this asset."));
+                                    return;
+                                  }
+                                  const registration = saved.body?.cmsv6Registration;
+                                  if (!registration?.ok) {
+                                    endSavingError(String(registration?.message ?? "CMSV6 did not accept this camera."));
+                                    return;
+                                  }
+                                  showSaveDone();
+                                  void primeCmsv6SitePlatform();
+                                  showToast(String(registration.message), "success");
+                                })();
+                                return;
+                              }
                               const imei = String(a.imei ?? "").trim();
                               if (!imei || isDashPlaceholder(imei)) {
                                 showToast("Add an IMEI to this asset before commissioning.", "error");

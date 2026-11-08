@@ -275,6 +275,15 @@ export function buildCmsv6PlayerUrl(
   return url.toString();
 }
 
+/** Vendor pages accept a login in the URL when there is no session. Never off ZA. */
+export function cmsv6BrowserLoginParams(config: Cmsv6PlatformConfig, jsession: string): Record<string, string> {
+  if (jsession || config.credentialsHidden) return {};
+  return {
+    ...(textOf(config.account) ? { account: config.account } : {}),
+    ...(textOf(config.password) ? { password: config.password } : {})
+  };
+}
+
 export async function resolveCmsv6LiveUrls(
   config: Cmsv6PlatformConfig,
   devIdno: string,
@@ -296,8 +305,7 @@ export async function resolveCmsv6LiveUrls(
       lang: config.language || "en",
       ...(jsession ? { jsession } : {}),
       // Prefer session auth. Embedding account/password often triggers vendor "Login Failed" dialogs.
-      ...(!jsession && textOf(config.account) ? { account: config.account } : {}),
-      ...(!jsession && textOf(config.password) ? { password: config.password } : {}),
+      ...cmsv6BrowserLoginParams(config, jsession),
       devIdno: device,
       channel: ch + 1,
       stream

@@ -1,3 +1,4 @@
+import { sitesMatch } from "../../realtime/realtimeScope";
 import { parseCmsv6Config } from "./storage";
 
 /**
@@ -125,6 +126,17 @@ export function cms808TelemetryEventId(assetId: unknown, fixTime: unknown): stri
 export function cmsv6StoredConfigEnabled(raw: string | null | undefined): boolean {
   const parsed = parseCmsv6Config(raw ?? null);
   return Boolean(parsed?.enabled);
+}
+
+/**
+ * An asset saved as a Standalone camera is what puts its site on CMSV6, with no separate
+ * switch to find. Only standalone assets count: a site of trackers stays out of CMSV6.
+ */
+export function cmsv6SiteHasStandaloneCamera(assets: unknown, site: string): boolean {
+  if (!site || !Array.isArray(assets)) return false;
+  return assets.some(
+    (asset) => isCmsv6StandaloneAssetRecord(asset) && sitesMatch((asset as Record<string, unknown>).site, site)
+  );
 }
 
 export type Cmsv6ForwardingSource = "jt808" | "api";

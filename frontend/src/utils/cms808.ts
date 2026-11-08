@@ -11,6 +11,7 @@ import {
 } from "./api";
 import { movementFromSpeedKph } from "./assetTelemetryFields";
 import { isCms808Server, isTraccarOnlyServer } from "./regionServers";
+import { cmsv6AlarmDisplayName } from "./cmsv6AlarmTypes";
 import { siteScopesMatch } from "./scopeIsolation";
 import { readScopeNaming } from "./selectionScope";
 import { readActiveSiteName, readActiveTenantId } from "./tenantContext";
@@ -160,6 +161,22 @@ export function isCmsv6StandaloneAsset(asset: { standaloneMode?: unknown; id?: u
  */
 export function cmsv6StandaloneBypassesTraccar(asset: { standaloneMode?: unknown; id?: unknown } | null | undefined): boolean {
   return !isCms808Server() && isCmsv6StandaloneAsset(asset);
+}
+
+/**
+ * Off ZA: the CMSV6 ID of a Standalone camera asset, from its camera serial or IMEI field.
+ * CMSV6 IDs are 12 digits, so the 15-digit IMEI checks used for trackers reject them.
+ */
+export function cmsv6StandaloneDeviceId(asset: object | null | undefined): string {
+  if (!asset || !cmsv6StandaloneBypassesTraccar(asset as { standaloneMode?: unknown })) return "";
+  const row = asset as Record<string, unknown>;
+  return (text(row.cameraSerial) || text(row.imei)).replace(/^cms808:/i, "");
+}
+
+/** CMSV6 list entries for cameras a saved asset already covers are the same camera, not extra ones. */
+export function cms808StreamsNotOnAssets<T extends { streamId?: string }>(cmsStreams: T[], assetStreams: Array<{ streamId?: string }>): T[] {
+  const onAssets = new Set(assetStreams.map((row) => text(row.streamId)).filter((id) => id.startsWith("cms808:")));
+  return cmsStreams.filter((row) => !onAssets.has(text(row.streamId)));
 }
 
 /** Assets the Traccar feeds must never touch: platform rows and standalone cameras. */
@@ -438,9 +455,52 @@ export function cms808DisplayTime(value: unknown, site?: unknown, settings?: Sit
   return formatTimestampForSite(raw, site || CMS808_HIERARCHY_NAME, settings) || raw;
 }
 
+/** Runs one job per item, a few at a time, so a large site cannot flood the platform. */
+export async function mapCms808Pool<T, R>(items: T[], limit: number, job: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      results[index] = await job(items[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(Math.max(limit, 1), items.length) }, worker));
+  return results;
+}
+
+const CMS808_GPS_BATCH_SIZE = 40;
+const CMS808_GPS_BATCH_MS = 4_000;
+const cms808GpsBatch = new Map<string, { until: number; value: Record<string, unknown> }>();
+const cms808GpsKey = (device: unknown) => text(device).replace(/^cms808:/i, "").replace(/^0+/, "");
+
+/**
+ * Off ZA: asks CMSV6 for many cameras in one request (the platform takes a comma-separated
+ * list). A camera missing from the answer simply falls back to its own request.
+ */
+export async function primeCms808GpsBatch(devices: string[]): Promise<void> {
+  if (isCms808Server()) return;
+  const ids = Array.from(new Set(devices.map((device) => text(device).replace(/^cms808:/i, "")).filter(Boolean)));
+  if (ids.length < 2) return;
+  const chunks: string[][] = [];
+  for (let index = 0; index < ids.length; index += CMS808_GPS_BATCH_SIZE) chunks.push(ids.slice(index, index + CMS808_GPS_BATCH_SIZE));
+  const until = Date.now() + CMS808_GPS_BATCH_MS;
+  await mapCms808Pool(chunks, 3, async (chunk) => {
+    const result = await callCmsv6<{ ok?: boolean; gps?: unknown }>(`/cmsv6/gps?devIdno=${encodeURIComponent(chunk.join(","))}`).catch(() => null);
+    for (const row of Array.isArray(result?.gps) ? (result.gps as Record<string, unknown>[]) : []) {
+      const key = cms808GpsKey(row?.id ?? row?.did ?? row?.devIdno);
+      const value = key ? parseCms808GpsRow([row]) : null;
+      if (value) cms808GpsBatch.set(key, { until, value });
+    }
+  });
+}
+
 export async function loadCms808Gps(devIdno: string): Promise<Record<string, unknown> | null> {
   const device = text(devIdno);
   if (!device) return null;
+  const batched = cms808GpsBatch.get(cms808GpsKey(device));
+  if (batched && batched.until > Date.now()) return batched.value;
   const result = await callCmsv6<{ ok?: boolean; gps?: unknown }>(`/cmsv6/gps?devIdno=${encodeURIComponent(device)}`);
   return parseCms808GpsRow(result?.gps);
 }
@@ -1265,7 +1325,30 @@ export type Cms808EvidenceItem = {
   vehicleLabel: string;
   location: string;
   mediaKind: "image" | "video";
+  /** Channel CMSV6 reports for this clip, when it reports one. */
+  channel?: number;
 };
+
+const CMS808_SAME_RECORDING_MS = 5_000;
+
+/**
+ * Off ZA: the clips to play together. The chosen clip, plus the other channels recorded at
+ * the same moment. Never two clips from one channel, and nothing extra if the channel is unknown.
+ */
+export function cms808PlayerClips(selected: Cms808EvidenceItem, all: Cms808EvidenceItem[]): Cms808EvidenceItem[] {
+  const playable = (clip: Cms808EvidenceItem) => clip.mediaKind === "video" && Boolean(clip.url) && !isCms808PlayerUrl(clip.url);
+  if (!playable(selected)) return [];
+  if (selected.channel === undefined) return [selected];
+  const byChannel = new Map<number, Cms808EvidenceItem>([[selected.channel, selected]]);
+  const gap = (clip: Cms808EvidenceItem) => Math.abs(clip.atMs - selected.atMs);
+  for (const clip of all) {
+    if (clip.channel === undefined || clip.channel === selected.channel || clip.deviceId !== selected.deviceId) continue;
+    if (!playable(clip) || gap(clip) > CMS808_SAME_RECORDING_MS) continue;
+    const current = byChannel.get(clip.channel);
+    if (!current || gap(clip) < gap(current)) byChannel.set(clip.channel, clip);
+  }
+  return Array.from(byChannel.values()).sort((left, right) => (left.channel ?? 0) - (right.channel ?? 0));
+}
 
 export function cms808PhotoUrl(row: Record<string, unknown>): string {
   const candidates = [
@@ -1320,7 +1403,9 @@ export function mapCms808PhotoToEvidence(row: Record<string, unknown>, vehicle?:
   const atMs = parseCms808TimeMs(at);
   const isPhoto = cms808EvidenceKind(row, url) === "image";
   const channel = text(row.chn ?? row.CHN ?? row.channel ?? row.Chn);
-  const namedAlarm = [row.armType, row.alarmType, row.desc].map(text).find((value) => value && value !== "0") ?? "";
+  const alarmCode = [row.armType, row.alarmType, row.desc].map(text).find((value) => value && value !== "0") ?? "";
+  // Off ZA CMSV6 sends a number here; people see its VIVI name.
+  const namedAlarm = !isCms808Server() && /^\d+$/.test(alarmCode) ? cmsv6AlarmDisplayName(alarmCode) : alarmCode;
   const rawType = text(row.type);
   const alarmType = namedAlarm || (rawType && !/^\d+$/.test(rawType) ? rawType : "") || (isPhoto ? (channel ? `Photo CH${channel}` : "Photo") : channel ? `Recorded video CH${channel}` : "Evidence");
   const driver = text(row.driverName ?? row.driver ?? row.DriverName ?? row.driverId);
@@ -1343,7 +1428,8 @@ export function mapCms808PhotoToEvidence(row: Record<string, unknown>, vehicle?:
     driver: driver || "Unknown",
     vehicleLabel: vehicleLabel || deviceId || "Unknown asset",
     location,
-    mediaKind: cms808EvidenceKind(row, url)
+    mediaKind: cms808EvidenceKind(row, url),
+    ...(channel !== "" && Number.isFinite(Number(channel)) ? { channel: Number(channel) } : {})
   };
 }
 
@@ -1589,6 +1675,7 @@ export function cms808VehicleToLiveRow(vehicle: Cmsv6Vehicle, gps?: Record<strin
 export function mapCms808AlarmTypeToVt(value: unknown): string {
   const raw = text(value);
   if (!raw) return "808 alarm";
+  if (!isCms808Server() && /^\d+$/.test(raw)) return cmsv6AlarmDisplayName(raw);
   if (raw.startsWith("Ai:") || raw.startsWith("DVR ")) return raw;
   const key = token(raw);
   if (/video.?loss|signal.?lost|\b11\b/.test(key)) return "Ai: Video loss";

@@ -15,6 +15,7 @@ import {
 import { subscribeScopeChange } from "../utils/tenantContext";
 import {
   cms808HierarchyActive,
+  cms808StreamsNotOnAssets,
   isCms808PlayerUrl,
   isCms808StreamId,
   loadCms808LiveStream,
@@ -346,10 +347,14 @@ const resolveChannelCount = (asset: Record<string, unknown>) => {
   return 0;
 };
 
+/** Off ZA, a Standalone camera's CMSV6 ID is its camera serial, or its IMEI field when the serial is empty. */
+const standaloneCameraId = (asset: Record<string, unknown>) =>
+  isStandaloneAsset(asset) && !isCms808Server() ? String(asset.cameraSerial || asset.imei || "").trim() : "";
+
 const toStreamAsset = (asset: Record<string, unknown>): StreamAsset | null => {
   if (!matchesLiveVideoHierarchy(asset)) return null;
-  if (!hasAttachedCamera(asset)) return null;
-  if (!isCommissionedAsset(asset) && !(isStandaloneAsset(asset) && isNonEmptyValue(asset.cameraSerial))) return null;
+  if (!hasAttachedCamera(asset) && !standaloneCameraId(asset)) return null;
+  if (!isCommissionedAsset(asset) && !(isStandaloneAsset(asset) && isNonEmptyValue(asset.cameraSerial)) && !standaloneCameraId(asset)) return null;
 
   const derivedLabels = extractChannelLabels(asset);
   const additionalComponentKeys = parseAdditionalComponents(
@@ -369,9 +374,7 @@ const toStreamAsset = (asset: Record<string, unknown>): StreamAsset | null => {
   if (channelCount < 1) return null;
 
   // Off ZA, standalone cameras on a CMSV6 site stream from the CMSV6 player by device ID.
-  const cmsv6Device = isStandaloneAsset(asset) && !isCms808Server() && cms808HierarchyActive()
-    ? String(asset.cameraSerial ?? asset.imei ?? "").trim()
-    : "";
+  const cmsv6Device = cms808HierarchyActive() ? standaloneCameraId(asset) : "";
   return {
     id: String(asset.id ?? asset.assetId ?? asset.registration ?? asset.assetDescription ?? Math.random()),
     streamId: cmsv6Device
@@ -384,7 +387,7 @@ const toStreamAsset = (asset: Record<string, unknown>): StreamAsset | null => {
     activeChannelKeys,
     liveEnabled: Boolean(asset.aiDevice ?? asset.isAiDevice ?? true),
     source: "asset",
-    cameraId: String(asset.cameraSerial ?? asset.cameraId ?? asset.devIdno ?? "").trim() || undefined
+    cameraId: cmsv6Device || String(asset.cameraSerial ?? asset.cameraId ?? asset.devIdno ?? "").trim() || undefined
   };
 };
 
@@ -577,7 +580,7 @@ export default function LiveVideoStreaming({ embed = false }: LiveVideoStreaming
         }))
         .filter((asset) => asset.id);
 
-      const merged = mergeStreamAssets([...fromCms, ...fromAssets, ...fromCameras]);
+      const merged = mergeStreamAssets([...cms808StreamsNotOnAssets(fromCms, fromAssets), ...fromAssets, ...fromCameras]);
       setAllAssets(assetOptions);
       setAllStandaloneCameras(cameraOptions);
       setCameraAssetBindings(mappings);
@@ -694,7 +697,7 @@ export default function LiveVideoStreaming({ embed = false }: LiveVideoStreaming
     setAllStandaloneCameras(cameraOptions);
     setCameraAssetBindings(mappings);
 
-    const merged = mergeStreamAssets([...fromCms, ...fromAssets, ...fromCameras]);
+    const merged = mergeStreamAssets([...cms808StreamsNotOnAssets(fromCms, fromAssets), ...fromAssets, ...fromCameras]);
     setStreamAssets((current) => (merged.length === 0 && current.length > 0 ? current : JSON.stringify(current) === JSON.stringify(merged) ? current : merged));
     setSelectedIds((current) => current.filter((id) => merged.some((row) => row.id === id)));
   };
