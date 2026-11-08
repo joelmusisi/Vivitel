@@ -1,3 +1,4 @@
+import type { Cmsv6ServerLogin } from "./storage";
 import { allMappedCmsv6ArmTypes, cmsv6AlarmMappingsForArmType, cmsv6ArmTypeLabel } from "./alarmTypes";
 import { siteScopesMatch } from "../scopeIsolation";
 import { cmsv6ConfigKey } from "./storage";
@@ -198,11 +199,12 @@ export async function pollCmsv6TenantAlarms(input: {
   sites: string[];
   assets: Array<Record<string, unknown>>;
   persist: (event: Cmsv6AlarmEvent) => Promise<void>;
+  serverLogin?: Cmsv6ServerLogin;
 }): Promise<{ stored: number }> {
   let stored = 0;
   for (const site of input.sites.slice(0, 6)) {
     try {
-      const config = await loadPlatformConfig(input.kv, input.tenantId, site);
+      const config = await loadPlatformConfig(input.kv, input.tenantId, site, undefined, input.serverLogin);
       if (!config) continue;
       const key = cmsv6AlarmCursorKey(input.tenantId, site);
       const result = await pollCmsv6SiteAlarms({

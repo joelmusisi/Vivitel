@@ -1,6 +1,6 @@
 import type { Express, Request, Response } from "express";
 import { handleCmsv6Request, resolveLiveStreamFromCmsv6 } from "../../../shared/cmsv6/handleRequest";
-import { cmsv6ConfigKey } from "../../../shared/cmsv6/storage";
+import { cmsv6ConfigKey, type Cmsv6ServerLogin } from "../../../shared/cmsv6/storage";
 import { cmsv6StoredConfigEnabled } from "../../../shared/cmsv6/standalone";
 import { buildCmsv6DeviceScope, type Cmsv6DeviceScope } from "../../../shared/cmsv6/deviceScope";
 
@@ -16,6 +16,11 @@ interface RegisterCmsv6RoutesDeps {
   readTenant: (req: any) => { raw: string; tenant: string };
   valkeyGet: (key: string) => Promise<string | null>;
   valkeySet: (key: string, value: string, ttlSec?: number) => Promise<void>;
+}
+
+/** The CMSV6 login for tenants off the ZA server. Environment only; never sent to a browser. */
+export function vpsCmsv6ServerLogin(): Cmsv6ServerLogin {
+  return { account: process.env.CMSV6_ACCOUNT, password: process.env.CMSV6_PASSWORD, baseUrl: process.env.CMSV6_BASE_URL };
 }
 
 function readSite(req: Request) {
@@ -84,10 +89,10 @@ export function registerCmsv6Routes(deps: RegisterCmsv6RoutesDeps): void {
     }
   };
 
-  // Off ZA: the site's own standalone devices from sqlite (empty unless its platform is enabled).
+  // Off ZA: the site's own standalone devices from sqlite.
   const loadSiteScope = async (tenantId: string, site: string): Promise<Cmsv6DeviceScope> => {
     const empty: Cmsv6DeviceScope = { deviceIds: new Set(), plates: new Set() };
-    if (!db || !site || !cmsv6StoredConfigEnabled(await kv.get(cmsv6ConfigKey(tenantId, site)))) return empty;
+    if (!db || !site) return empty;
     try {
       const rows = db
         .prepare(`SELECT data FROM assets WHERE tenant_id = ? AND data LIKE '%"standaloneMode":"yes"%'`)
@@ -113,10 +118,11 @@ export function registerCmsv6Routes(deps: RegisterCmsv6RoutesDeps): void {
     const site = readSite(req);
     // ZA (Karongo) tenants keep the old open behaviour. Others: enabled site platform + device scope.
     const zaTenant = tenantId === "default" || /^region:za:/i.test(tenantId);
-    if (!zaTenant && pathname !== "/cmsv6/config" && pathname !== "/cmsv6/catalog") {
+    const siteHasStandaloneCamera = !zaTenant && (await loadSiteScope(tenantId, site)).deviceIds.size > 0;
+    if (!zaTenant && !siteHasStandaloneCamera && pathname !== "/cmsv6/config" && pathname !== "/cmsv6/catalog") {
       const raw = site ? await kv.get(cmsv6ConfigKey(tenantId, site)) : null;
       if (!cmsv6StoredConfigEnabled(raw)) {
-        return res.status(404).json({ ok: false, error: "CMSV6 is not enabled for this site. Save the 808 GPS platform settings first." });
+        return res.status(404).json({ ok: false, error: "CMSV6 is not enabled for this site. Save an asset as a Standalone camera." });
       }
     }
     const result = await handleCmsv6Request({
@@ -127,7 +133,9 @@ export function registerCmsv6Routes(deps: RegisterCmsv6RoutesDeps): void {
       tenantId,
       site,
       telemetryRows: (assetIds) => readTelemetryRows(tenantId, assetIds),
-      ...(zaTenant ? {} : { allowDefaultLogin: false, deviceScope: () => loadSiteScope(tenantId, site) }),
+      ...(zaTenant
+        ? {}
+        : { allowDefaultLogin: false, serverLogin: vpsCmsv6ServerLogin(), siteHasStandaloneCamera, deviceScope: () => loadSiteScope(tenantId, site) }),
       actor: {
         userId: String(req.header("x-vivi-user-id") ?? "").trim() || undefined,
         email: String(req.header("x-vivi-user-email") ?? "").trim() || undefined,

@@ -26,7 +26,7 @@ import {
 } from "./companyLink";
 import { cmsv6CompanyIdOf, type Cmsv6CompanyLevel, type Cmsv6CompanyLink } from "./companyTypes";
 import type { Cmsv6DeviceScope } from "./deviceScope";
-import { cmsv6ConfigKey, parseCmsv6Config, type Cmsv6PlatformConfig } from "./storage";
+import { cmsv6ConfigKey, normalizeCmsv6Config, parseCmsv6Config, type Cmsv6PlatformConfig } from "./storage";
 import { flattenCmsv6Vehicles } from "./vehicles";
 
 export type Cmsv6CompanyAdmin = {
@@ -96,8 +96,14 @@ export async function handleCmsv6CompanyRoute(
   const stored = parseCmsv6Config(await input.kv.get(configKey));
   const link: Cmsv6CompanyLink | null = stored?.companyLink ?? null;
   const saveLink = async (next: Cmsv6CompanyLink | null) => {
-    if (!stored) return;
-    const { companyLink: _old, tenantId: _tenant, ...rest } = stored;
+    // A site on the server login has no stored row yet; the link starts one (no credentials in it).
+    const base =
+      stored ??
+      (config.credentialsHidden
+        ? normalizeCmsv6Config({ site, enabled: true, baseUrl: config.baseUrl, mediaHost: config.mediaHost, mediaPort: config.mediaPort })
+        : null);
+    if (!base) return;
+    const { companyLink: _old, tenantId: _tenant, ...rest } = base;
     await input.kv.set(configKey, JSON.stringify(next ? { ...rest, companyLink: next } : rest));
   };
   const call: Cmsv6Caller = input.call ?? ((action, params) => cmsv6Call(config, action, params));

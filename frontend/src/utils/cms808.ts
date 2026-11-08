@@ -438,9 +438,52 @@ export function cms808DisplayTime(value: unknown, site?: unknown, settings?: Sit
   return formatTimestampForSite(raw, site || CMS808_HIERARCHY_NAME, settings) || raw;
 }
 
+/** Runs one job per item, a few at a time, so a large site cannot flood the platform. */
+export async function mapCms808Pool<T, R>(items: T[], limit: number, job: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      results[index] = await job(items[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(Math.max(limit, 1), items.length) }, worker));
+  return results;
+}
+
+const CMS808_GPS_BATCH_SIZE = 40;
+const CMS808_GPS_BATCH_MS = 4_000;
+const cms808GpsBatch = new Map<string, { until: number; value: Record<string, unknown> }>();
+const cms808GpsKey = (device: unknown) => text(device).replace(/^cms808:/i, "").replace(/^0+/, "");
+
+/**
+ * Off ZA: asks CMSV6 for many cameras in one request (the platform takes a comma-separated
+ * list). A camera missing from the answer simply falls back to its own request.
+ */
+export async function primeCms808GpsBatch(devices: string[]): Promise<void> {
+  if (isCms808Server()) return;
+  const ids = Array.from(new Set(devices.map((device) => text(device).replace(/^cms808:/i, "")).filter(Boolean)));
+  if (ids.length < 2) return;
+  const chunks: string[][] = [];
+  for (let index = 0; index < ids.length; index += CMS808_GPS_BATCH_SIZE) chunks.push(ids.slice(index, index + CMS808_GPS_BATCH_SIZE));
+  const until = Date.now() + CMS808_GPS_BATCH_MS;
+  await mapCms808Pool(chunks, 3, async (chunk) => {
+    const result = await callCmsv6<{ ok?: boolean; gps?: unknown }>(`/cmsv6/gps?devIdno=${encodeURIComponent(chunk.join(","))}`).catch(() => null);
+    for (const row of Array.isArray(result?.gps) ? (result.gps as Record<string, unknown>[]) : []) {
+      const key = cms808GpsKey(row?.id ?? row?.did ?? row?.devIdno);
+      const value = key ? parseCms808GpsRow([row]) : null;
+      if (value) cms808GpsBatch.set(key, { until, value });
+    }
+  });
+}
+
 export async function loadCms808Gps(devIdno: string): Promise<Record<string, unknown> | null> {
   const device = text(devIdno);
   if (!device) return null;
+  const batched = cms808GpsBatch.get(cms808GpsKey(device));
+  if (batched && batched.until > Date.now()) return batched.value;
   const result = await callCmsv6<{ ok?: boolean; gps?: unknown }>(`/cmsv6/gps?devIdno=${encodeURIComponent(device)}`);
   return parseCms808GpsRow(result?.gps);
 }

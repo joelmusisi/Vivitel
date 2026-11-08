@@ -63,6 +63,8 @@ import {
   cms808DisplayTime,
   cms808HierarchyActive,
   primeCmsv6SitePlatform,
+  mapCms808Pool,
+  primeCms808GpsBatch,
   cms808VehicleToAssetRecord,
   findCms808LiveMatch,
   isCms808LiveAsset,
@@ -2491,12 +2493,11 @@ export default function Assets() {
         if (prev.length) return prev;
         return vehicles.map((vehicle) => cms808VehicleToAssetRecord(vehicle, null) as Asset);
       });
-      const rows: Asset[] = await Promise.all(
-        vehicles.map(async (vehicle) => {
-          const gps = await loadCms808Position(vehicle).catch(() => null);
-          return cms808VehicleToAssetRecord(vehicle, gps) as Asset;
-        })
-      );
+      await primeCms808GpsBatch(vehicles.map((vehicle) => String(vehicle.devIdno || vehicle.deviceId || "")));
+      const rows: Asset[] = await mapCms808Pool(vehicles, 6, async (vehicle) => {
+        const gps = await loadCms808Position(vehicle).catch(() => null);
+        return cms808VehicleToAssetRecord(vehicle, gps) as Asset;
+      });
       if (cancelled) return;
       setCms808Assets((prev) => mergeCmsRows(rows, prev));
     };

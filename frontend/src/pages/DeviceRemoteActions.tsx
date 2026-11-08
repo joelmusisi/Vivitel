@@ -2444,7 +2444,7 @@ export default function DeviceRemoteActions() {
   const forwardingDeviceId = String(activeDevice?.cameraSerial || activeDevice?.deviceId || "").replace(/\D+/g, "");
   const forwardingAssetId = String(activeDevice?.id ?? "").replace(/^[a-z]+:/i, "");
   useEffect(() => {
-    if (activeGeneralMenu !== "808 GPS" || active808Sub !== "Platform" || forwardingDeviceId.length < 6) {
+    if (activeGeneralMenu !== "808 GPS" || active808Sub !== (isCms808Server() ? "Platform" : "Device Settings") || forwardingDeviceId.length < 6) {
       setCms808Forwarding(null);
       return;
     }
@@ -2915,6 +2915,73 @@ export default function DeviceRemoteActions() {
     getValue: getDeviceSortValue
   });
 
+  const mapCmsv6VehiclesButton = (
+                              <button
+                                type="button"
+                                className="remote-access-action"
+                                disabled={cms808Busy}
+                                title="Link this CMSV6 account's vehicles to the site's assets by device ID (IMEI / camera serial), adding any that are missing"
+                                onClick={() => {
+                                  const site = readActiveSiteName();
+                                  if (!site) {
+                                    setCms808Status("Select the site first (for example Riham Demo).");
+                                    return;
+                                  }
+                                  setCms808Busy(true);
+                                  void (async () => {
+                                    try {
+                                      const listed = await getCmsv6PlatformVehicles();
+                                      if (!listed?.ok) {
+                                        setCms808Status(listed?.error || "Could not read the CMSV6 vehicle list.");
+                                        return;
+                                      }
+                                      const all = Array.isArray(listed.vehicles) ? listed.vehicles : [];
+                                      const siteAssets = await getAssetsFromApi<Record<string, unknown>>({ force: true }).catch(() => []);
+                                      const plan = planCmsv6Import(all, Array.isArray(siteAssets) ? siteAssets : [], site);
+                                      const elsewhere = plan.skipped.filter((row) => row.reason === "other-site").length;
+                                      if (!plan.link.length && !plan.create.length) {
+                                        setCms808Status(
+                                          `All CMSV6 vehicles are already linked in ${site}.${elsewhere ? ` ${elsewhere} belong to another site and were left there.` : ""}`
+                                        );
+                                        return;
+                                      }
+                                      const lines = [
+                                        ...plan.link.map(({ vehicle, asset }) => `Link ${vehicle.devIdno} → existing asset ${String(asset.registration || asset.assetDescription || asset.id)}`),
+                                        ...plan.create.map((vehicle) => `Add ${vehicle.devIdno} as a new standalone camera`)
+                                      ];
+                                      if (!window.confirm(`Map CMSV6 vehicles to ${site}?\n\n${lines.join("\n")}`)) return;
+                                      const naming = readScopeNaming();
+                                      let linked = 0;
+                                      let added = 0;
+                                      const failed: string[] = [];
+                                      for (const { vehicle, patch } of plan.link) {
+                                        const saved = await upsertAssetDetailed(patch);
+                                        if (saved.stored) linked += 1;
+                                        else failed.push(`${vehicle.devIdno}${saved.error ? ` (${saved.error})` : ""}`);
+                                      }
+                                      for (const vehicle of plan.create) {
+                                        const asset = cmsv6StandaloneAssetFromVehicle(vehicle, { ...naming, site });
+                                        if (!asset) continue;
+                                        const saved = await upsertAssetDetailed(asset);
+                                        if (saved.stored) added += 1;
+                                        else failed.push(`${vehicle.devIdno}${saved.error ? ` (${saved.error})` : ""}`);
+                                      }
+                                      clearCachedAssets();
+                                      window.dispatchEvent(new CustomEvent("vivi:assetschange", { detail: { reason: "cmsv6-import" } }));
+                                      setCms808Status(
+                                        `${site}: linked ${linked} existing asset(s) and added ${added} new standalone camera(s).${failed.length ? ` Not saved: ${failed.join(", ")}.` : ""}${elsewhere ? ` ${elsewhere} belong to another site and were left there.` : ""}`
+                                      );
+                                    } catch (error: any) {
+                                      setCms808Status(String(error?.message || "CMSV6 import failed."));
+                                    } finally {
+                                      setCms808Busy(false);
+                                    }
+                                  })();
+                                }}
+                              >
+                                Map CMSV6 vehicles to this site
+                              </button>
+  );
   const allSelected = selectedIds.length === deviceRows.length && deviceRows.length > 0;
   const selectedCount = selectedIds.length;
 
@@ -3144,7 +3211,7 @@ export default function DeviceRemoteActions() {
                         </button>
                         {item.sub && openSidebarItem === item.label && (
                           <div className="remote-access-sub">
-                            {item.sub.map((sub) => (
+                            {(item.label === "808 GPS" && !isCms808Server() ? item.sub.filter((sub) => sub !== "Platform") : item.sub).map((sub) => (
                               <button
                                 key={sub}
                                 type="button"
@@ -3195,13 +3262,15 @@ export default function DeviceRemoteActions() {
                     {(activeGeneralMenu === "808 GPS" || (activeSurveillanceSub === "PTZ" && activeGeneralMenu === "Surveillance")) ? (
                       <div className="cms808-card remote-access-network-form">
                         <h2>808 GPS / JT808 standalone camera</h2>
-                        <p>
-                          Enter the CMS808 platform account here; it is separate from your VIVI login. VIVI sign-in only authorizes
-                          access to these settings. GPS opens Live Tracking, playback opens Historical Tracking, and live video and
-                          evidence stay on their current pages. Bindings and notification settings stay in param settings.
-                        </p>
+                        {isCms808Server() ? (
+                          <p>
+                            Enter the CMS808 platform account here; it is separate from your VIVI login. VIVI sign-in only authorizes
+                            access to these settings. GPS opens Live Tracking, playback opens Historical Tracking, and live video and
+                            evidence stay on their current pages. Bindings and notification settings stay in param settings.
+                          </p>
+                        ) : null}
                         {cms808Status ? <div className="cms808-status">{cms808Status}</div> : null}
-                        {activeGeneralMenu === "808 GPS" && active808Sub === "Platform" ? (
+                        {isCms808Server() && activeGeneralMenu === "808 GPS" && active808Sub === "Platform" ? (
                           <div className="cms808-grid">
                             <label>
                               Platform server
@@ -3395,71 +3464,7 @@ export default function DeviceRemoteActions() {
                               >
                                 Save &amp; connect CMS808
                               </button>
-                              <button
-                                type="button"
-                                className="remote-access-action"
-                                disabled={cms808Busy}
-                                title="Link this CMSV6 account's vehicles to the site's assets by device ID (IMEI / camera serial), adding any that are missing"
-                                onClick={() => {
-                                  const site = readActiveSiteName();
-                                  if (!site) {
-                                    setCms808Status("Select the site first (for example Riham Demo).");
-                                    return;
-                                  }
-                                  setCms808Busy(true);
-                                  void (async () => {
-                                    try {
-                                      const listed = await getCmsv6PlatformVehicles();
-                                      if (!listed?.ok) {
-                                        setCms808Status(listed?.error || "Could not read the CMSV6 vehicle list. Save & connect the platform login first.");
-                                        return;
-                                      }
-                                      const all = Array.isArray(listed.vehicles) ? listed.vehicles : [];
-                                      const siteAssets = await getAssetsFromApi<Record<string, unknown>>({ force: true }).catch(() => []);
-                                      const plan = planCmsv6Import(all, Array.isArray(siteAssets) ? siteAssets : [], site);
-                                      const elsewhere = plan.skipped.filter((row) => row.reason === "other-site").length;
-                                      if (!plan.link.length && !plan.create.length) {
-                                        setCms808Status(
-                                          `All CMSV6 vehicles are already linked in ${site}.${elsewhere ? ` ${elsewhere} belong to another site and were left there.` : ""}`
-                                        );
-                                        return;
-                                      }
-                                      const lines = [
-                                        ...plan.link.map(({ vehicle, asset }) => `Link ${vehicle.devIdno} → existing asset ${String(asset.registration || asset.assetDescription || asset.id)}`),
-                                        ...plan.create.map((vehicle) => `Add ${vehicle.devIdno} as a new standalone camera`)
-                                      ];
-                                      if (!window.confirm(`Map CMSV6 vehicles to ${site}?\n\n${lines.join("\n")}`)) return;
-                                      const naming = readScopeNaming();
-                                      let linked = 0;
-                                      let added = 0;
-                                      const failed: string[] = [];
-                                      for (const { vehicle, patch } of plan.link) {
-                                        const saved = await upsertAssetDetailed(patch);
-                                        if (saved.stored) linked += 1;
-                                        else failed.push(`${vehicle.devIdno}${saved.error ? ` (${saved.error})` : ""}`);
-                                      }
-                                      for (const vehicle of plan.create) {
-                                        const asset = cmsv6StandaloneAssetFromVehicle(vehicle, { ...naming, site });
-                                        if (!asset) continue;
-                                        const saved = await upsertAssetDetailed(asset);
-                                        if (saved.stored) added += 1;
-                                        else failed.push(`${vehicle.devIdno}${saved.error ? ` (${saved.error})` : ""}`);
-                                      }
-                                      clearCachedAssets();
-                                      window.dispatchEvent(new CustomEvent("vivi:assetschange", { detail: { reason: "cmsv6-import" } }));
-                                      setCms808Status(
-                                        `${site}: linked ${linked} existing asset(s) and added ${added} new standalone camera(s).${failed.length ? ` Not saved: ${failed.join(", ")}.` : ""}${elsewhere ? ` ${elsewhere} belong to another site and were left there.` : ""}`
-                                      );
-                                    } catch (error: any) {
-                                      setCms808Status(String(error?.message || "CMSV6 import failed."));
-                                    } finally {
-                                      setCms808Busy(false);
-                                    }
-                                  })();
-                                }}
-                              >
-                                Map CMSV6 vehicles to this site
-                              </button>
+                              {mapCmsv6VehiclesButton}
                               <button type="button" className="remote-access-action" onClick={() => navigate("/Control/config/templates")}>
                                 Bindings
                               </button>
@@ -3471,6 +3476,25 @@ export default function DeviceRemoteActions() {
                             {!isCms808Server() && cms808PasswordSet ? (
                               <Cmsv6CompanyPanel site={readActiveSiteName()} disabled={cms808Busy} />
                             ) : null}
+                          </div>
+                        ) : null}
+                        {active808Sub === "Device Settings" && !isCms808Server() ? (
+                          <div>
+                            <small>
+                              {cms808Forwarding
+                                ? `JT808: ${cms808Forwarding.lastJt808At ? formatForwardingTime(cms808Forwarding.lastJt808At) : "none"} · API poll: ${cms808Forwarding.lastApiPoll?.fetchedAt ? formatForwardingTime(cms808Forwarding.lastApiPoll.fetchedAt) : cms808Forwarding.lastApiFixAt ? formatForwardingTime(cms808Forwarding.lastApiFixAt) : "none"}`
+                                : "No forwarding data yet"}
+                            </small>
+                            <div className="cms808-actions">
+                              {mapCmsv6VehiclesButton}
+                              <button type="button" className="remote-access-action" onClick={() => navigate("/Control/config/templates")}>
+                                Bindings
+                              </button>
+                              <button type="button" className="remote-access-action" onClick={() => navigate("/Control/notifications/device-Alerts")}>
+                                Notification settings
+                              </button>
+                            </div>
+                            {cms808PasswordSet ? <Cmsv6CompanyPanel site={readActiveSiteName()} disabled={cms808Busy} /> : null}
                           </div>
                         ) : null}
                         {active808Sub === "Device Settings" ? (

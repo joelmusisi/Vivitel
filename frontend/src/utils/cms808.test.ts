@@ -14,6 +14,7 @@ import {
   isCms808AuthenticatedStreamUrl,
   isCms808PlayerUrl,
   loadCms808VehiclesForActiveHierarchy,
+  mapCms808Pool,
   mapCms808AlarmTypeToVt,
   buildCms808TimelineTrips,
   mapCms808TracksToTrailPoints,
@@ -310,5 +311,22 @@ describe("cms808 helpers", () => {
     const rows = await loadCms808VehiclesForActiveHierarchy();
     expect(rows).toEqual([]);
     expect(called).toBe(0);
+  });
+});
+
+describe("polling many cameras", () => {
+  it("runs every job, keeps order and stays within the limit", async () => {
+    let running = 0;
+    let peak = 0;
+    const items = Array.from({ length: 50 }, (_, index) => index);
+    const results = await mapCms808Pool(items, 6, async (item) => {
+      running += 1;
+      peak = Math.max(peak, running);
+      await Promise.resolve();
+      running -= 1;
+      return item * 2;
+    });
+    expect(results).toEqual(items.map((item) => item * 2));
+    expect(peak).toBeLessThanOrEqual(6);
   });
 });

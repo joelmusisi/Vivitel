@@ -31,7 +31,7 @@ import { createAssetServices } from "./domains/assets/application/createAssetSer
 import { registerAssetRoutes } from "./domains/assets/presentation/registerAssetRoutes";
 import { registerDeviceCommandRoutes } from "./domains/device/presentation/registerDeviceCommandRoutes";
 import { registerCameraLiveSessionRoute } from "./domains/device/presentation/registerCameraLiveSessionRoute";
-import { registerCmsv6Routes, resolveLiveStreamFromCmsv6 } from "./domains/device/presentation/registerCmsv6Routes";
+import { registerCmsv6Routes, vpsCmsv6ServerLogin, resolveLiveStreamFromCmsv6 } from "./domains/device/presentation/registerCmsv6Routes";
 import { matchStandaloneAssetForTerminal, type StandaloneAssetCandidate } from "./shared/cmsv6/standalone";
 import { registerIntercomAudioIngestRoute } from "./domains/device/presentation/registerIntercomAudioIngestRoute";
 import { registerDeviceOpsRoutes } from "./domains/device/presentation/registerDeviceOpsRoutes";
@@ -1474,7 +1474,8 @@ registerCameraLiveSessionRoute({
       site,
       cameraId,
       channel,
-      userId
+      userId,
+      tenantId === "default" || /^region:za:/i.test(tenantId) ? {} : { serverManaged: true, serverLogin: vpsCmsv6ServerLogin() }
     ),
   cryptoRandom,
 });

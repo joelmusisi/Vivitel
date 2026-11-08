@@ -3,6 +3,7 @@ import {
   buildCmsv6PlayerUrl,
   cmsv6Call,
   clearCmsv6Session,
+  cmsv6BrowserLoginParams,
   cmsv6Login,
   resolveCmsv6LiveUrls
 } from "./client";
@@ -14,7 +15,9 @@ import {
   normalizeCmsv6Config,
   parseCmsv6Config,
   publicCmsv6Config,
-  type Cmsv6PlatformConfig
+  withCmsv6ServerLogin,
+  type Cmsv6PlatformConfig,
+  type Cmsv6ServerLogin
 } from "./storage";
 import { CMSV6_CONTROL_ACTIONS, encodeCmsv6CtrlType, findCmsv6ControlAction, md5Hex } from "./deviceControl";
 import { cmsv6ObjectRows } from "./rows";
@@ -51,6 +54,8 @@ export type Cmsv6HandleInput = {
    * uses its own stored platform login, so callers pass false there. Default true.
    */
   allowDefaultLogin?: boolean;
+  /** Off ZA: the CMSV6 login held in server secrets. It is never sent to a browser. */
+  serverLogin?: Cmsv6ServerLogin;
   /** Off ZA: the site has an asset saved as a Standalone camera, so it is on CMSV6. */
   siteHasStandaloneCamera?: boolean;
   /** Recent cms808 telemetry rows for these asset ids (forwarding status). */
@@ -91,7 +96,15 @@ async function loadConfig(input: Cmsv6HandleInput): Promise<Cmsv6PlatformConfig 
   if (!found) return null;
   // Runtime only: keeps cached platform sessions per tenant.
   const base = { ...found, tenantId: input.tenantId };
-  return input.allowDefaultLogin === false ? base : withDefaultPlatformLogin(base, input.defaultLogin);
+  if (input.allowDefaultLogin !== false) return withDefaultPlatformLogin(base, input.defaultLogin);
+  return { ...withCmsv6ServerLogin(base, input.serverLogin), credentialsHidden: true };
+}
+
+const CMSV6_SERVER_LOGIN_MISSING = "The CMSV6 connection has not been set up on the server yet.";
+
+/** Which name a connection response may show: off ZA only the VIVI user, never the platform account. */
+function connectionUser(input: Cmsv6HandleInput, config: Cmsv6PlatformConfig, account: string) {
+  return config.credentialsHidden ? textOf(input.actor?.email) || null : account;
 }
 
 // Server-side default login, used only when the site has no stored password.
@@ -162,8 +175,11 @@ async function applySsoSession(input: Cmsv6HandleInput, config: Cmsv6PlatformCon
 
 async function establishSsoSession(input: Cmsv6HandleInput, config: Cmsv6PlatformConfig, forceLogin = false) {
   const payload = queryAndBody(input);
-  const ssoAccount = textOf(payload.account) || textOf(input.actor?.email) || textOf(config.account);
-  const ssoPassword = textOf(payload.password);
+  // Off ZA the backend's own login is used; nothing a browser sends can change it.
+  const ssoAccount = config.credentialsHidden
+    ? textOf(config.account)
+    : textOf(payload.account) || textOf(input.actor?.email) || textOf(config.account);
+  const ssoPassword = config.credentialsHidden ? "" : textOf(payload.password);
   const loginConfig: Cmsv6PlatformConfig = {
     ...config,
     enabled: true,
@@ -213,6 +229,9 @@ async function requireConfig(input: Cmsv6HandleInput, allowOpenRead = false): Pr
   const config = await applySsoSession(input, loaded);
   const ssoReady = Boolean(textOf(input.actor?.userId) || textOf(input.actor?.email));
   const hasAuth = Boolean(textOf(config.password) || textOf(config.jsession));
+  if (!hasAuth && config.credentialsHidden) {
+    return { status: 503, body: { ok: false, error: CMSV6_SERVER_LOGIN_MISSING } };
+  }
   if (!hasAuth && allowOpenRead) {
     return {
       config: {
@@ -343,7 +362,7 @@ export async function handleCmsv6Request(input: Cmsv6HandleInput): Promise<Cmsv6
         platformEnabled,
         authMode: "sso",
         ssoUser: textOf(input.actor?.email) || textOf(input.actor?.name) || null,
-        ssoConnected: Boolean(session?.jsession || publicConfig.sessionSet),
+        ssoConnected: Boolean(session?.jsession || publicConfig.sessionSet || (config?.credentialsHidden && publicConfig.passwordSet)),
         config: {
           ...publicConfig,
           authMode: "sso"
@@ -355,6 +374,9 @@ export async function handleCmsv6Request(input: Cmsv6HandleInput): Promise<Cmsv6
   if (path === "/cmsv6/config" && (method === "POST" || method === "PUT")) {
     if (!site) {
       return { status: 400, body: { ok: false, error: "Site is required. CMS 808 platform settings are stored per site." } };
+    }
+    if (input.allowDefaultLogin === false) {
+      return { status: 403, body: { ok: false, error: "The CMSV6 connection is managed on the server." } };
     }
     const previous = await loadConfig({ ...input, site });
     // The company link only changes through /cmsv6/company/*, never through a settings save.
@@ -373,6 +395,9 @@ export async function handleCmsv6Request(input: Cmsv6HandleInput): Promise<Cmsv6
     if (!actorReady) {
       return { status: 401, body: { ok: false, authMode: "sso", error: "Sign in to VIVI first to manage the separate CMS808 connection." } };
     }
+    if (config.credentialsHidden && !textOf(config.password)) {
+      return { status: 200, body: { ok: false, authMode: "sso", session: false, error: CMSV6_SERVER_LOGIN_MISSING } };
+    }
     const ready = await applySsoSession(input, config);
     const forceLogin = payload.force === true || textOf(payload.force).toLowerCase() === "true";
     if (textOf(ready.jsession) && !textOf(payload.password) && !forceLogin) {
@@ -382,7 +407,7 @@ export async function handleCmsv6Request(input: Cmsv6HandleInput): Promise<Cmsv6
           ok: true,
           authMode: "sso",
           session: true,
-          ssoUser: textOf(input.actor?.email) || textOf(ready.account),
+          ssoUser: textOf(input.actor?.email) || connectionUser(input, ready, textOf(ready.account)),
           message: "Connected to the CMS808 platform."
         }
       };
@@ -400,7 +425,7 @@ export async function handleCmsv6Request(input: Cmsv6HandleInput): Promise<Cmsv6
           authMode: "sso",
           result: result.login.result,
           session: Boolean(result.login.jsession),
-          ssoUser: result.account,
+          ssoUser: connectionUser(input, ready, result.account),
           message: "Connected to the CMS808 platform."
         }
       };
@@ -417,7 +442,7 @@ export async function handleCmsv6Request(input: Cmsv6HandleInput): Promise<Cmsv6
           authMode: "sso",
           result: result.login.result,
           session: false,
-          ssoUser: result.account,
+          ssoUser: connectionUser(input, ready, result.account),
           error: loginError
         }
       };
@@ -431,7 +456,7 @@ export async function handleCmsv6Request(input: Cmsv6HandleInput): Promise<Cmsv6
         result: result.login.result,
         session: false,
         openTelemetry: true,
-        ssoUser: result.account,
+        ssoUser: connectionUser(input, ready, result.account),
         message: "Live 808 telemetry is available. Set the platform password for video archives when needed."
       }
     };
@@ -907,8 +932,7 @@ export async function handleCmsv6Request(input: Cmsv6HandleInput): Promise<Cmsv6
       live: buildCmsv6PlayerUrl(config, "808gps/open/player/video.html", {
         lang: config.language || "en",
         ...(jsession ? { jsession } : {}),
-        ...(!jsession && textOf(config.account) ? { account: config.account } : {}),
-        ...(!jsession && textOf(config.password) ? { password: config.password } : {}),
+        ...cmsv6BrowserLoginParams(config, jsession),
         devIdno: device,
         vehiIdno: vehicle,
         channel: Number.isFinite(channel) ? channel + 1 : 1
@@ -922,8 +946,7 @@ export async function handleCmsv6Request(input: Cmsv6HandleInput): Promise<Cmsv6
       playback: buildCmsv6PlayerUrl(config, "808gps/open/player/PlayBackVideo.html", {
         lang: config.language || "en",
         ...(jsession ? { jsession } : {}),
-        ...(!jsession && textOf(config.account) ? { account: config.account } : {}),
-        ...(!jsession && textOf(config.password) ? { password: config.password } : {}),
+        ...cmsv6BrowserLoginParams(config, jsession),
         PlateNum: vehicle || device,
         ...(device ? { devIdno: device } : {}),
         ...(textOf(payload.begintime) ? { begintime: payload.begintime } : {}),
@@ -932,7 +955,7 @@ export async function handleCmsv6Request(input: Cmsv6HandleInput): Promise<Cmsv6
       }),
       map: buildCmsv6PlayerUrl(config, "808gps/open/map/vehicleMap.html", {
         ...(jsession ? { jsession } : {}),
-        ...(!jsession ? { account: config.account, password: config.password } : {}),
+        ...cmsv6BrowserLoginParams(config, jsession),
         devIdno: device
       }),
       track: buildCmsv6PlayerUrl(config, "808gps/open/trackReplay/Track.html", {
@@ -968,10 +991,16 @@ export async function resolveLiveStreamFromCmsv6(
   cameraId: string,
   channel: number,
   userId = "",
-  options: { deviceScope?: () => Promise<Cmsv6DeviceScope> } = {}
+  options: { deviceScope?: () => Promise<Cmsv6DeviceScope>; serverManaged?: boolean; serverLogin?: Cmsv6ServerLogin } = {}
 ): Promise<string> {
   const raw = await kv.get(cmsv6ConfigKey(tenantId, site));
-  const config = parseCmsv6Config(raw ?? null) || { ...CMSV6_DEFAULT_CONFIG, site, enabled: true };
+  const saved = parseCmsv6Config(raw ?? null);
+  const config: Cmsv6PlatformConfig = options.serverManaged
+    ? {
+        ...withCmsv6ServerLogin(saved || { ...CMSV6_DEFAULT_CONFIG, ...CMSV6_FLEETSCONTROL_DEFAULTS, site, enabled: true }, options.serverLogin),
+        credentialsHidden: true
+      }
+    : saved || { ...CMSV6_DEFAULT_CONFIG, site, enabled: true };
   if (!textOf(cameraId)) return "";
   // Site isolation: a camera id from another site never opens a stream here.
   if (options.deviceScope) {
