@@ -148,6 +148,7 @@ import {
   cms808HierarchyActive,
   mapCms808Pool,
   primeCms808GpsBatch,
+  cmsv6StandaloneDeviceId,
   cms808KarongoHierarchyActive,
   cms808SiteName,
   cms808VehicleToAssetRecord,
@@ -285,7 +286,7 @@ type DragPoint = {
 
 const mapCachedAssetToRow = (asset: Record<string, unknown>, index: number): AssetRow => {
   const id = String(asset.id ?? asset.assetId ?? index);
-  const imei = deriveImeiFromAsset(asset) || "";
+  const imei = deriveImeiFromAsset(asset) || cmsv6StandaloneDeviceId(asset);
   const registration = preferHumanAssetLabel(asset.registration, asset.registration, imei);
   const assetDescription =
     formatAssetDescription(asset) ||
@@ -4021,7 +4022,7 @@ export default function LiveTracking() {
             const lat = hasValidSiteCoordinates ? latRaw : undefined;
             const lng = hasValidSiteCoordinates ? lngRaw : undefined;
             const id = String(asset.id ?? asset.assetId ?? index);
-            const imei = deriveImeiFromAsset(asset) || "";
+            const imei = deriveImeiFromAsset(asset) || cmsv6StandaloneDeviceId(asset);
             const registration = preferHumanAssetLabel(
               (asset as any).registration,
               (asset as any).registration,

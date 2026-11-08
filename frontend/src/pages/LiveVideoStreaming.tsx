@@ -15,6 +15,7 @@ import {
 import { subscribeScopeChange } from "../utils/tenantContext";
 import {
   cms808HierarchyActive,
+  cms808StreamsNotOnAssets,
   isCms808PlayerUrl,
   isCms808StreamId,
   loadCms808LiveStream,
@@ -579,7 +580,7 @@ export default function LiveVideoStreaming({ embed = false }: LiveVideoStreaming
         }))
         .filter((asset) => asset.id);
 
-      const merged = mergeStreamAssets([...fromCms, ...fromAssets, ...fromCameras]);
+      const merged = mergeStreamAssets([...cms808StreamsNotOnAssets(fromCms, fromAssets), ...fromAssets, ...fromCameras]);
       setAllAssets(assetOptions);
       setAllStandaloneCameras(cameraOptions);
       setCameraAssetBindings(mappings);
@@ -696,7 +697,7 @@ export default function LiveVideoStreaming({ embed = false }: LiveVideoStreaming
     setAllStandaloneCameras(cameraOptions);
     setCameraAssetBindings(mappings);
 
-    const merged = mergeStreamAssets([...fromCms, ...fromAssets, ...fromCameras]);
+    const merged = mergeStreamAssets([...cms808StreamsNotOnAssets(fromCms, fromAssets), ...fromAssets, ...fromCameras]);
     setStreamAssets((current) => (merged.length === 0 && current.length > 0 ? current : JSON.stringify(current) === JSON.stringify(merged) ? current : merged));
     setSelectedIds((current) => current.filter((id) => merged.some((row) => row.id === id)));
   };

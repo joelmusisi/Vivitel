@@ -15,6 +15,10 @@ import {
   isCms808PlayerUrl,
   loadCms808VehiclesForActiveHierarchy,
   mapCms808Pool,
+  cms808IdentityKeys,
+  cms808StreamsNotOnAssets,
+  cmsv6StandaloneDeviceId,
+  findCms808LiveMatch,
   mapCms808AlarmTypeToVt,
   buildCms808TimelineTrips,
   mapCms808TracksToTrailPoints,
@@ -328,5 +332,31 @@ describe("polling many cameras", () => {
     });
     expect(results).toEqual(items.map((item) => item * 2));
     expect(peak).toBeLessThanOrEqual(6);
+  });
+});
+
+describe("a Standalone camera appears once", () => {
+  const assetRow = { id: "asset-ua-3451", registration: "UA 3451 FN", standaloneMode: "yes", imei: "052049999997", cameraSerial: "" };
+
+  it("reads the 12-digit CMSV6 ID from the serial or the IMEI field", () => {
+    expect(cmsv6StandaloneDeviceId(assetRow)).toBe("052049999997");
+    expect(cmsv6StandaloneDeviceId({ ...assetRow, imei: "", cameraSerial: "053020001022" })).toBe("053020001022");
+  });
+
+  it("leaves trackers out", () => {
+    expect(cmsv6StandaloneDeviceId({ standaloneMode: "no", imei: "861937083471913" })).toBe("");
+  });
+
+  it("matches the saved asset to its CMSV6 row named by device ID", () => {
+    const live = { id: "cms808:052049999997", registration: "052049999997", imei: "052049999997" };
+    const row = { id: assetRow.id, registration: assetRow.registration, imei: cmsv6StandaloneDeviceId(assetRow) };
+    expect(cms808IdentityKeys(row)).toContain("052049999997");
+    expect(findCms808LiveMatch(row, [live])).toBe(live);
+  });
+
+  it("drops CMSV6 video entries a saved asset already covers", () => {
+    const covered = { id: "052049999997", streamId: "cms808:052049999997" };
+    const extra = { id: "053020000769", streamId: "cms808:053020000769" };
+    expect(cms808StreamsNotOnAssets([covered, extra], [{ streamId: covered.streamId }, { streamId: "asset:a2" }])).toEqual([extra]);
   });
 });

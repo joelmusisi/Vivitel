@@ -162,6 +162,22 @@ export function cmsv6StandaloneBypassesTraccar(asset: { standaloneMode?: unknown
   return !isCms808Server() && isCmsv6StandaloneAsset(asset);
 }
 
+/**
+ * Off ZA: the CMSV6 ID of a Standalone camera asset, from its camera serial or IMEI field.
+ * CMSV6 IDs are 12 digits, so the 15-digit IMEI checks used for trackers reject them.
+ */
+export function cmsv6StandaloneDeviceId(asset: object | null | undefined): string {
+  if (!asset || !cmsv6StandaloneBypassesTraccar(asset as { standaloneMode?: unknown })) return "";
+  const row = asset as Record<string, unknown>;
+  return (text(row.cameraSerial) || text(row.imei)).replace(/^cms808:/i, "");
+}
+
+/** CMSV6 list entries for cameras a saved asset already covers are the same camera, not extra ones. */
+export function cms808StreamsNotOnAssets<T extends { streamId?: string }>(cmsStreams: T[], assetStreams: Array<{ streamId?: string }>): T[] {
+  const onAssets = new Set(assetStreams.map((row) => text(row.streamId)).filter((id) => id.startsWith("cms808:")));
+  return cmsStreams.filter((row) => !onAssets.has(text(row.streamId)));
+}
+
 /** Assets the Traccar feeds must never touch: platform rows and standalone cameras. */
 export function isCmsv6SourcedAsset(asset: object | null | undefined): boolean {
   if (!asset) return false;
