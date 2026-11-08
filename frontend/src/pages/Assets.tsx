@@ -62,6 +62,7 @@ import { readActiveSiteName } from "../utils/notificationLibraryStore";
 import {
   cms808DisplayTime,
   cms808HierarchyActive,
+  primeCmsv6SitePlatform,
   cms808VehicleToAssetRecord,
   findCms808LiveMatch,
   isCms808LiveAsset,
@@ -4444,6 +4445,8 @@ export default function Assets() {
     }
 
     if (result.body?.cmsv6Camera) {
+      // Saving a standalone camera puts its site on CMSV6: refresh that now, not on next visit.
+      void primeCmsv6SitePlatform();
       // Standalone cameras get positions and video from CMSV6, not Traccar.
       showToast("Asset saved. Standalone camera: data comes from CMSV6, no VIVI device sync needed.", "success");
     } else if (result.body?.traccarError) {

@@ -49,6 +49,13 @@ export const CMSV6_DEFAULT_CONFIG: Cmsv6PlatformConfig = {
   videoProtocol: "JT/T1078"
 };
 
+/** Hosted CMSV6 used by every server except ZA, whose Karongo platform is the default above. */
+export const CMSV6_FLEETSCONTROL_DEFAULTS = {
+  baseUrl: "https://fleetscontrol.com",
+  mediaHost: "fleetscontrol.com",
+  mediaPort: 6604
+} as const;
+
 export function cmsv6ConfigKey(tenantId: string, siteName: string) {
   return buildScopedKvKey(CMSV6_KV_BASE, tenantId, siteName);
 }

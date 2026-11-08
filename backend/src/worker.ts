@@ -49,6 +49,7 @@ import { isCmsv6CompanyPath } from "./shared/cmsv6/companyRoutes";
 import {
   cms808TelemetryEventId,
   cmsv6StoredConfigEnabled,
+  cmsv6SiteHasStandaloneCamera,
   isCmsv6StandaloneAssetRecord,
   normalizeCmsv6DeviceId,
   standaloneCmsv6RefreshTenants,
@@ -8720,12 +8721,14 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           const denied = await cmsv6SiteAccessDenied(request, env, tenantId, site);
           if (denied) return denied;
         }
-        // Off ZA, a site needs its own enabled CMSV6 platform. Settings and the catalog stay
-        // reachable so the platform can be configured in the first place.
-        if (!zaCms808 && cmsv6Path !== "/cmsv6/config" && cmsv6Path !== "/cmsv6/catalog") {
+        // Off ZA, a site is on CMSV6 when it has an asset saved as a Standalone camera or a saved,
+        // enabled platform. Settings and the catalog stay reachable so a login can be added.
+        const siteHasStandaloneCamera =
+          !zaCms808 && Boolean(site) && cmsv6SiteHasStandaloneCamera(await listEntity(env, "assets", tenantId).catch(() => []), site);
+        if (!zaCms808 && !siteHasStandaloneCamera && cmsv6Path !== "/cmsv6/config" && cmsv6Path !== "/cmsv6/catalog") {
           const raw = site ? await kvGetWithVpsFallback(env, cmsv6ConfigKey(tenantId, site), tenantId).catch(() => null) : null;
           if (!cmsv6StoredConfigEnabled(raw)) {
-            return json({ error: "CMSV6 is not enabled for this site. Save the 808 GPS platform settings first." }, { status: 404 });
+            return json({ error: "CMSV6 is not enabled for this site. Save an asset as a Standalone camera, or save the 808 GPS platform settings." }, { status: 404 });
           }
         }
         const principal = await getPrincipal(request, env);
@@ -8761,6 +8764,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           // The server's CMS808 login is the ZA Karongo account; other servers use their site's own.
           defaultLogin: zaCms808 ? { account: env.CMS808_ACCOUNT, password: env.CMS808_PASSWORD, baseUrl: env.CMS808_BASE_URL } : undefined,
           allowDefaultLogin: zaCms808,
+          siteHasStandaloneCamera,
           telemetryRows: async (assetIds) => readCmsv6TelemetryRows(env, tenantId, assetIds),
           // Off ZA every list and device request is confined to this site's standalone cameras.
           deviceScope: zaCms808 ? undefined : () => loadCmsv6SiteScope(env, tenantId, site),
