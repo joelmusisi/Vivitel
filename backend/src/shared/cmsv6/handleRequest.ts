@@ -5,6 +5,7 @@ import {
   clearCmsv6Session,
   cmsv6BrowserLoginParams,
   cmsv6Login,
+  cmsv6SessionCacheKey,
   resolveCmsv6LiveUrls
 } from "./client";
 import {
@@ -123,6 +124,28 @@ function withDefaultPlatformLogin(
     password,
     baseUrl: textOf(config.baseUrl) || textOf(login?.baseUrl) || textOf(env.CMS808_BASE_URL) || CMSV6_DEFAULT_CONFIG.baseUrl
   };
+}
+
+const PLATFORM_PLATE_TTL_MS = 60_000;
+const platformPlates = new Map<string, { at: number; plates: Map<string, string> }>();
+
+/** The plate CMSV6 holds for a device, or "" if it cannot say. */
+async function cmsv6PlatformPlate(config: Cmsv6PlatformConfig, device: string): Promise<string> {
+  const key = cmsv6SessionCacheKey(config);
+  let entry = platformPlates.get(key);
+  if (!entry || Date.now() - entry.at > PLATFORM_PLATE_TTL_MS) {
+    const listed = await cmsv6Call(config, "StandardApiAction_queryUserVehicle", { language: config.language || "en" });
+    if (!listed.ok) return "";
+    const plates = new Map<string, string>();
+    for (const vehicle of flattenCmsv6Vehicles(listed.data)) {
+      const id = normalizeCmsv6DeviceId(vehicle.devIdno || vehicle.deviceId);
+      if (id && vehicle.vehiIdno) plates.set(id, vehicle.vehiIdno);
+    }
+    if (platformPlates.size > 200) platformPlates.clear();
+    entry = { at: Date.now(), plates };
+    platformPlates.set(key, entry);
+  }
+  return entry.plates.get(normalizeCmsv6DeviceId(device)) ?? "";
 }
 
 type SsoSession = { jsession: string; account: string; expiresAt: number };
@@ -493,6 +516,12 @@ export async function handleCmsv6Request(input: Cmsv6HandleInput): Promise<Cmsv6
     const checked = checkCmsv6RequestScope(path, payload, scope);
     if (!checked.ok) return { status: checked.status, body: { ok: false, error: checked.error } };
     payload = checked.payload;
+    // VIVI knows a camera by its registration; CMSV6 only accepts the plate it holds itself.
+    const namedDevice = textOf(payload.devIdno ?? payload.DevIDNO ?? payload.did ?? payload.deviceId ?? payload.imei ?? payload.cameraSerial);
+    if (namedDevice && !namedDevice.includes(",")) {
+      const { PlateNum: _plateNum, registration: _registration, ...rest } = payload;
+      payload = { ...rest, vehiIdno: (await cmsv6PlatformPlate(config, namedDevice)) || namedDevice };
+    }
   }
   const device = textOf(payload.devIdno ?? payload.DevIDNO ?? payload.did ?? payload.deviceId ?? payload.imei ?? payload.cameraSerial);
   const vehicle = textOf(payload.vehiIdno ?? payload.PlateNum ?? payload.registration);

@@ -130,3 +130,36 @@ describe("a site with trackers and cameras together", () => {
     expect(JSON.stringify((body as any).vehicles)).not.toContain("999999999999");
   });
 });
+
+describe("trips and history use CMSV6's own vehicle name", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const report = async (tenantId: string, vehicles: unknown[]) => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      urls.push(String(url));
+      if (String(url).includes("StandardApiAction_login")) return new Response(JSON.stringify({ result: 0, jsession: "s" }));
+      if (String(url).includes("queryUserVehicle")) return new Response(JSON.stringify({ result: 0, vehicles }));
+      return new Response(JSON.stringify({ result: 0, infos: [{ id: 1 }] }));
+    }));
+    const result = await call({
+      tenantId,
+      pathname: "/cmsv6/mileage-detail",
+      query: { devIdno: "053020001022", vehiIdno: "UA 1", begintime: "2026-11-03 00:00:00", endtime: "2026-11-03 23:59:59" },
+      deviceScope: scopeOf([camera])
+    });
+    return { status: result.status, report: decodeURIComponent(urls.find((url) => url.includes("getOilTrackDetail")) ?? "") };
+  };
+
+  it("swaps the VIVI registration for the plate CMSV6 holds", async () => {
+    const { status, report: url } = await report("t-plate-1", [{ nm: "053020001022", dl: [{ id: "053020001022" }] }]);
+    expect(status).toBe(200);
+    expect(url).toContain("vehiIdno=053020001022");
+    expect(url).not.toContain("UA");
+  });
+
+  it("uses the device ID when CMSV6 has no vehicle for it", async () => {
+    const { report: url } = await report("t-plate-2", []);
+    expect(url).toContain("vehiIdno=053020001022");
+  });
+});

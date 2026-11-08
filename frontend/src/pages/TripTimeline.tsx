@@ -1998,6 +1998,12 @@ export default function TripTimeline() {
           setRawTimelineNotifications([]);
           setTachoPoints([]);
           resetFuelTrend();
+          // A Standalone camera has no tracker IMEI to resolve; it just had no trips here.
+          if (standaloneAsset) {
+            setTimelineError("No trips found for this camera in this period.");
+            if (!controller.signal.aborted) endSavingDone("Loaded");
+            return;
+          }
           setTimelineError("Unable to resolve device IMEI for this asset.");
           if (!controller.signal.aborted) endSavingError("Unable to resolve device IMEI for this asset.");
           return;
