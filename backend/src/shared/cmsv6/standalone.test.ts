@@ -82,19 +82,23 @@ describe("JT808 → standalone asset mapping", () => {
     expect(built.body.data.cmsv6DeviceId).toBe("020262202631");
   });
 
-  it("adds diagnostics fields off ZA and leaves ZA telemetry unchanged", () => {
+  it("adds diagnostics fields only for standalone cameras, never for other JT808 units", () => {
     const fix = { ...location, ignition: true, valid: false, odometerM: 1_234_500, rssi: 22 };
-    const build = (tenant: string) =>
+    const build = (tenant: string, standalone: boolean) =>
       buildJt808LocationTelemetry({
         terminalId: "13800138000",
         location: fix,
         messageId: 0x0200,
         defaultTenant: tenant,
-        findTenantForImei: () => tenant
+        findTenantForImei: () => tenant,
+        resolveStandalone: standalone
+          ? () => ({ tenantId: tenant, assetId: "a1", imei: "", deviceId: "013800138000", site: "Riham Demo" })
+          : undefined
       }).body.data;
-    expect(build("west-africa")).toMatchObject({ ignition: true, valid: false, odometer: 1_234_500, rssi: 22 });
-    const za = build("region:za:karongo");
-    for (const key of ["ignition", "valid", "odometer", "rssi"]) expect(za).not.toHaveProperty(key);
+    expect(build("west-africa", true)).toMatchObject({ ignition: true, valid: false, odometer: 1_234_500, rssi: 22 });
+    for (const data of [build("region:za:karongo", false), build("", false), build("west-africa", false)]) {
+      for (const key of ["ignition", "valid", "odometer", "rssi"]) expect(data).not.toHaveProperty(key);
+    }
   });
 
   it("leaves every other JT808 device on the existing tenant lookup", () => {

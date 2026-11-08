@@ -269,7 +269,6 @@ export default function DeviceHealthStatus() {
             asset: row.asset,
             device: row.device as unknown as Record<string, unknown> | null,
             position: row.position,
-            cmsv6: row.cmsv6,
             gpsiot: row.gpsiot,
             positionSpeedKph: row.source === "cmsv6",
             now

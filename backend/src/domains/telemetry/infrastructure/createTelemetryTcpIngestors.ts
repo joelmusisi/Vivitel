@@ -695,7 +695,7 @@ export function createTelemetryTcpIngestors(deps: CreateTelemetryTcpIngestorsDep
                   speed: gps.speed,
                   heading: gps.heading,
                   satellites: gps.satellites,
-                  valid: gps.valid,
+                  ...(tenant && !String(tenant).startsWith("region:za:") ? { valid: gps.valid } : {}),
                   timestamp: gps.timestamp,
                   provider: "concox",
                   protocol: `0x${protocol.toString(16)}`

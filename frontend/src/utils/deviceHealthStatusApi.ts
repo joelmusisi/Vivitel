@@ -9,12 +9,10 @@ import {
   getTraccarGroups,
   getTraccarDevicesDetailed,
   getTraccarEvents,
-  getCmsv6Vehicles,
-  callCmsv6,
   loadGpsIotLiveDevices,
   type TraccarDevice
 } from "./api";
-import { isCms808Server, isGpsIotServer } from "./regionServers";
+import { isGpsIotServer } from "./regionServers";
 import { readActiveSiteName } from "./tenantContext";
 import { NO_SITE_LABEL, normalizeImei, type RawEvent, type RawPosition } from "./deviceHealthStatus";
 import { resolveAssetSiteName } from "./selectionScope";
@@ -69,76 +67,6 @@ export async function loadAssetImeis(
   return { imeis: [...siteByImei.keys()].sort(), siteByImei, cameraRows, assetByImei };
 }
 
-/** CMSV6 getDeviceStatus accepts a comma-separated devIdno list; keep each call's URL short. */
-const CMSV6_STATUS_BATCH = 40;
-
-/** The page reloads every minute; CMS 808 is read at most this often. */
-const CMSV6_STATUS_CACHE_MS = 5 * 60_000;
-/** The list never waits longer than this for CMS 808; a slow read fills the columns on a later refresh. */
-const CMSV6_STATUS_WAIT_MS = 5_000;
-
-type Cmsv6StatusMap = Map<string, Record<string, unknown>>;
-let cmsv6StatusCache: { key: string; at: number; rows: Cmsv6StatusMap } | null = null;
-let cmsv6StatusInflight: { key: string; promise: Promise<Cmsv6StatusMap> } | null = null;
-
-async function readCmsv6StatusByDevice(): Promise<Cmsv6StatusMap> {
-  const out: Cmsv6StatusMap = new Map();
-  const listed = await getCmsv6Vehicles().catch(() => null);
-  const vehicles = Array.isArray(listed?.vehicles) ? listed!.vehicles : [];
-  const byDevice = new Map<string, Record<string, unknown>>();
-  for (const vehicle of vehicles) {
-    const devIdno = String(vehicle.devIdno || vehicle.deviceId || "").trim();
-    if (devIdno) byDevice.set(devIdno, { ...vehicle });
-  }
-  const ids = [...byDevice.keys()];
-  for (let index = 0; index < ids.length; index += CMSV6_STATUS_BATCH) {
-    const batch = ids.slice(index, index + CMSV6_STATUS_BATCH);
-    const result = await callCmsv6<{ gps?: unknown }>(`/cmsv6/gps?devIdno=${encodeURIComponent(batch.join(","))}`).catch(() => null);
-    for (const row of asArray<Record<string, unknown>>(result?.gps)) {
-      const id = String(row?.id ?? row?.did ?? row?.devIdno ?? "").trim();
-      const vehicle = byDevice.get(id);
-      if (vehicle) byDevice.set(id, { ...vehicle, ...row });
-    }
-  }
-  for (const [devIdno, row] of byDevice) {
-    const key = normalizeImei(devIdno);
-    if (key.length >= MIN_IMEI_DIGITS) out.set(key, row);
-  }
-  return out;
-}
-
-/**
- * ZA CMS 808 / CMSV6: each vehicle's device with its latest status row (gt, sp, hx, lc, ol, s1),
- * keyed by the device number's digits. Empty on other servers. Read-only and cached.
- */
-export async function loadCmsv6StatusByDevice(): Promise<Cmsv6StatusMap> {
-  if (!isCms808Server()) return new Map();
-  const key = `${getTenantId()}|${readActiveSiteName()}`;
-  const cached = cmsv6StatusCache?.key === key ? cmsv6StatusCache : null;
-  if (cached && Date.now() - cached.at < CMSV6_STATUS_CACHE_MS) return cached.rows;
-  if (cmsv6StatusInflight?.key !== key) {
-    const promise = readCmsv6StatusByDevice()
-      .then((rows) => {
-        cmsv6StatusCache = { key, at: Date.now(), rows };
-        return rows;
-      })
-      .finally(() => {
-        if (cmsv6StatusInflight?.promise === promise) cmsv6StatusInflight = null;
-      });
-    cmsv6StatusInflight = { key, promise };
-  }
-  const stale = cached?.rows ?? new Map<string, Record<string, unknown>>();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<Cmsv6StatusMap>((resolve) => {
-    timer = setTimeout(() => resolve(stale), CMSV6_STATUS_WAIT_MS);
-  });
-  try {
-    return await Promise.race([cmsv6StatusInflight!.promise, timeout]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /** UK hybrid: GPS IoT live devices by IMEI. Empty on other servers. */
 export async function loadGpsIotByImei(): Promise<Map<string, Record<string, unknown>>> {
   const out = new Map<string, Record<string, unknown>>();
@@ -161,8 +89,6 @@ export type FleetDeviceRow = {
   position: RawPosition | null;
   /** VIVI asset record (Diagnostics: description, registration, asset id, SIM). */
   asset?: Record<string, unknown> | null;
-  /** ZA CMS 808 / CMSV6 status row merged with its vehicle. */
-  cmsv6?: Record<string, unknown> | null;
   /** UK GPS IoT live device. */
   gpsiot?: Record<string, unknown> | null;
   /** "cmsv6": a standalone camera; its status comes from CMSV6, not the tracking server. */
@@ -180,10 +106,9 @@ export async function loadFleetDevices(
   cameraRows: FleetDeviceRow[] = [],
   assetByImei: Map<string, Record<string, unknown>> = new Map()
 ): Promise<{ rows: FleetDeviceRow[]; serverReachable: boolean }> {
-  const [detailed, groups, cmsv6ByDevice, gpsiotByImei] = await Promise.all([
+  const [detailed, groups, gpsiotByImei] = await Promise.all([
     getTraccarDevicesDetailed().catch(() => ({ devices: [] as TraccarDevice[], unreachable: true })),
     getTraccarGroups().catch(() => []),
-    loadCmsv6StatusByDevice().catch(() => new Map<string, Record<string, unknown>>()),
     loadGpsIotByImei().catch(() => new Map<string, Record<string, unknown>>())
   ]);
   const groupNameById = new Map<number, string>();
@@ -214,7 +139,6 @@ export async function loadFleetDevices(
   const rows = imeis.map((imei) => {
     const device = byImei.get(imei) ?? null;
     const position = device ? positionsById.get(Number(device.positionId)) ?? null : null;
-    const cmsv6 = cmsv6ByDevice.get(imei) ?? null;
     const site =
       siteByImei.get(imei) || (device ? groupNameById.get(Number(device.groupId)) ?? "" : "") || NO_SITE_LABEL;
     return {
@@ -224,7 +148,6 @@ export async function loadFleetDevices(
       device,
       position,
       asset: assetByImei.get(imei) ?? null,
-      cmsv6,
       gpsiot: gpsiotByImei.get(imei) ?? null
     };
   });

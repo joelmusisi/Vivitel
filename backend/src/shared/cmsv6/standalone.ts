@@ -178,7 +178,7 @@ export type Jt808LocationFix = {
   rssi?: number;
 };
 
-/** Device Health Diagnostics fields of a fix. ZA tenants get none, so ZA telemetry stays exactly as it was. */
+/** Device Health Diagnostics fields of a standalone camera's fix. Other JT808 units, including ZA, stay exactly as they were. */
 function jt808DiagnosticFields(tenant: string, location: Jt808LocationFix): Record<string, unknown> {
   if (isZaTenant(tenant)) return {};
   return {
@@ -221,8 +221,7 @@ export function buildJt808LocationTelemetry(input: {
     status: location.status
   };
   if (!standalone) {
-    const tenant = input.findTenantForImei(terminalId, input.defaultTenant);
-    return { tenant, body: { data: { ...data, ...jt808DiagnosticFields(tenant, location) } }, standalone: null };
+    return { tenant: input.findTenantForImei(terminalId, input.defaultTenant), body: { data }, standalone: null };
   }
   return {
     tenant: standalone.tenantId,
