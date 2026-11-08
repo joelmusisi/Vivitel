@@ -102,6 +102,8 @@ import { liveText, liveHasValue, liveNormalizeChannelKey, liveChannelLabelByInde
 import { liveNormalizeUrlCandidate, liveReadChannelUrl, liveResolveSessionUrl, liveReadUrlFromUnknown } from "./shared/live-url";
 import { resolveLiveStreamFromDeviceServer, resolveLiveStreamFromProvider, liveBuildChannels, liveFindRecordByNeedle, probeStreamQuality, liveResolveBoundCameraIdForAsset } from "./shared/live-stream";
 import { requireApiKey, isLoopbackRequest, getAdminSessionHotCacheStats } from "./shared/api-key";
+import { createOperationalVpsGuard } from "./shared/operationalProxyAuth";
+import { isOperationalD1Path } from "./shared/vpsOperationalProxy";
 import { sendRbacInviteEmail } from "./shared/mail";
 import { createGzipJsonMiddleware, gzipBuffer } from "./shared/performance/gzip";
 import { buildIoNamedSnapshotFromTelemetry, extractMonitoredValue, normalizeTelemetryKey } from "./shared/teltonika-io";
@@ -513,6 +515,10 @@ if (VPS_RATE_LIMIT_ENABLED) {
     `[rate-limit] enabled window=${VPS_RATE_LIMIT_WINDOW_MS}ms max=${VPS_RATE_LIMIT_MAX}/window`
   );
 }
+
+// Operational storage (/d1/assets, /d1/bindings, …): this host is public, so every method
+// needs the Worker's service key. The Worker checks the user session and tenant first.
+app.use(createOperationalVpsGuard(isOperationalD1Path, requireApiKey));
 
 const normalizeNumber = (value: unknown) => {
   const num = typeof value === "number" ? value : Number(String(value ?? "").trim());
@@ -1104,6 +1110,7 @@ registerJt808HealthRoutes({
   parseStoredJson,
   coerceNumber,
   postgresTelemetryMirror,
+  requireApiKey,
 });
 
 registerAuthRoutes({
@@ -1508,7 +1515,8 @@ registerSupportAgentRoutes({
 registerSupportChatRoutes({
   app,
   db,
-  generateId: cryptoRandom
+  generateId: cryptoRandom,
+  requireApiKey
 });
 }
 
