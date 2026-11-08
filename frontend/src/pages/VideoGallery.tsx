@@ -23,6 +23,7 @@ import {
   isCms808PlayerUrl,
   loadCms808Evidence,
   loadCms808VehiclesForActiveHierarchy,
+  cms808PlayerClips,
   cmsv6StandaloneDeviceId,
   type Cms808EvidenceItem
 } from "../utils/cms808";
@@ -171,6 +172,7 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
     return () => window.removeEventListener("keydown", onKey);
   }, [playerItem, saveOpen]);
   const channelOf = (clip: Cms808EvidenceItem) => {
+    if (!isCms808Server() && clip.channel !== undefined) return clip.channel;
     const match = /CH(?:N)?[=\s]?(\d+)/i.exec(`${clip.alarmType} ${clip.url}`);
     return match ? Number(match[1]) : undefined;
   };
@@ -179,11 +181,13 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
     const channel = channelOf(clip);
     const name = channel !== undefined ? CHANNEL_NAMES[channel - 1] : undefined;
     const sameChannel = playerChannels.filter((other) => channelOf(other) === channel).length > 1;
-    if (!name) return `Clip ${index + 1}`;
+    if (!name) return channel !== undefined && !isCms808Server() ? `CH ${channel}` : `Clip ${index + 1}`;
     return sameChannel ? `${name} · clip ${index + 1}` : name;
   };
   const playerChannels = playerItem
-    ? Array.from(
+    ? !isCms808Server()
+      ? cms808PlayerClips(playerItem, rawEvidenceItems)
+      : Array.from(
         new Map(
           rawEvidenceItems
             .filter(

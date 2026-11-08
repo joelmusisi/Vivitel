@@ -1325,7 +1325,30 @@ export type Cms808EvidenceItem = {
   vehicleLabel: string;
   location: string;
   mediaKind: "image" | "video";
+  /** Channel CMSV6 reports for this clip, when it reports one. */
+  channel?: number;
 };
+
+const CMS808_SAME_RECORDING_MS = 5_000;
+
+/**
+ * Off ZA: the clips to play together. The chosen clip, plus the other channels recorded at
+ * the same moment. Never two clips from one channel, and nothing extra if the channel is unknown.
+ */
+export function cms808PlayerClips(selected: Cms808EvidenceItem, all: Cms808EvidenceItem[]): Cms808EvidenceItem[] {
+  const playable = (clip: Cms808EvidenceItem) => clip.mediaKind === "video" && Boolean(clip.url) && !isCms808PlayerUrl(clip.url);
+  if (!playable(selected)) return [];
+  if (selected.channel === undefined) return [selected];
+  const byChannel = new Map<number, Cms808EvidenceItem>([[selected.channel, selected]]);
+  const gap = (clip: Cms808EvidenceItem) => Math.abs(clip.atMs - selected.atMs);
+  for (const clip of all) {
+    if (clip.channel === undefined || clip.channel === selected.channel || clip.deviceId !== selected.deviceId) continue;
+    if (!playable(clip) || gap(clip) > CMS808_SAME_RECORDING_MS) continue;
+    const current = byChannel.get(clip.channel);
+    if (!current || gap(clip) < gap(current)) byChannel.set(clip.channel, clip);
+  }
+  return Array.from(byChannel.values()).sort((left, right) => (left.channel ?? 0) - (right.channel ?? 0));
+}
 
 export function cms808PhotoUrl(row: Record<string, unknown>): string {
   const candidates = [
@@ -1405,7 +1428,8 @@ export function mapCms808PhotoToEvidence(row: Record<string, unknown>, vehicle?:
     driver: driver || "Unknown",
     vehicleLabel: vehicleLabel || deviceId || "Unknown asset",
     location,
-    mediaKind: cms808EvidenceKind(row, url)
+    mediaKind: cms808EvidenceKind(row, url),
+    ...(channel !== "" && Number.isFinite(Number(channel)) ? { channel: Number(channel) } : {})
   };
 }
 

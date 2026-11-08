@@ -15,6 +15,7 @@ import {
   isCms808PlayerUrl,
   loadCms808VehiclesForActiveHierarchy,
   mapCms808Pool,
+  cms808PlayerClips,
   cms808IdentityKeys,
   cms808StreamsNotOnAssets,
   cmsv6StandaloneDeviceId,
@@ -377,5 +378,43 @@ describe("CMSV6 alarm codes show as names", () => {
 
   it("leaves named alarms as they were", () => {
     expect(mapCms808AlarmTypeToVt("Video loss")).toBe("Ai: Video loss");
+  });
+});
+
+describe("Video Gallery plays one recording at a time", () => {
+  const clip = (id: string, atMs: number, channel?: number, url = `https://x/${id}.mp4`): any => ({
+    id, deviceId: "1", atMs, url, channel, mediaKind: "video", plate: "", at: "", alarmType: "", site: "", driver: "", vehicleLabel: "", location: ""
+  });
+
+  it("plays only the chosen clip from a channel", () => {
+    const chosen = clip("a", 100_000, 1);
+    expect(cms808PlayerClips(chosen, [chosen, clip("b", 101_000, 1), clip("c", 160_000, 1)])).toEqual([chosen]);
+  });
+
+  it("adds the other channels recorded at the same moment", () => {
+    const chosen = clip("a", 100_000, 2);
+    const road = clip("b", 101_000, 1);
+    expect(cms808PlayerClips(chosen, [chosen, road]).map((row) => row.id)).toEqual(["b", "a"]);
+  });
+
+  it("keeps later clips from other channels out", () => {
+    const chosen = clip("a", 100_000, 1);
+    expect(cms808PlayerClips(chosen, [chosen, clip("b", 130_000, 2)])).toEqual([chosen]);
+  });
+
+  it("takes the closest clip when a channel has several", () => {
+    const chosen = clip("a", 100_000, 1);
+    const near = clip("b", 101_000, 2);
+    expect(cms808PlayerClips(chosen, [chosen, clip("c", 104_000, 2), near]).map((row) => row.id)).toEqual(["a", "b"]);
+  });
+
+  it("plays one clip when the channel is unknown", () => {
+    const chosen = clip("a", 100_000);
+    expect(cms808PlayerClips(chosen, [chosen, clip("b", 100_000), clip("c", 100_000, 2)])).toEqual([chosen]);
+  });
+
+  it("ignores other cameras", () => {
+    const chosen = clip("a", 100_000, 1);
+    expect(cms808PlayerClips(chosen, [chosen, { ...clip("b", 100_000, 2), deviceId: "2" }])).toEqual([chosen]);
   });
 });

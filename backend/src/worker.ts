@@ -43,6 +43,7 @@ import { CMSV6_ALARM_EVENTS_TABLE_SQL, CMSV6_ALARM_EVENT_UPSERT_SQL, cmsv6AlarmE
 import { cmsv6RuleRegistryStore } from "./shared/cmsv6/rules";
 import { handleCmsv6Request, resolveLiveStreamFromCmsv6 } from "./shared/cmsv6/handleRequest";
 import { cmsv6ConfigKey, hasCmsv6ServerLogin, type Cmsv6ServerLogin } from "./shared/cmsv6/storage";
+import { registerCmsv6StandaloneAsset } from "./shared/cmsv6/registerAsset";
 import { cmsv6Call } from "./shared/cmsv6/client";
 import { carryCmsv6SiteRename, renameCmsv6RegisteredCompanies, resolveCmsv6HierarchyPath } from "./shared/cmsv6/companyLink";
 import { isCmsv6CompanyPath } from "./shared/cmsv6/companyRoutes";
@@ -13446,6 +13447,21 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
                 deviceSyncJob = null;
               }
             }
+            // Off ZA, a saved Standalone camera is also put on CMSV6. The VIVI save stands either way.
+            const cmsv6Registration = cmsv6Camera
+              ? await registerCmsv6StandaloneAsset({
+                  kv: {
+                    get: (key) => kvGetWithVpsFallback(env, key, tenantId),
+                    set: async (key, value) => {
+                      await kvPutWithVpsFallback(env, key, value, tenantId);
+                    }
+                  },
+                  tenantId,
+                  site: String((syncPayload as any).site ?? "").trim(),
+                  serverLogin: cmsv6ServerLogin(env),
+                  asset: syncPayload
+                })
+              : null;
             const assetForResponse = traccarSynced
               ? ((await readEntityById(env, "assets", tenantId, result.id)) as Record<string, unknown> | null) ?? savedRow
               : savedRow;
@@ -13455,7 +13471,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
               asset: assetForResponse ?? { ...body, id: result.id },
               assetId: assignedAssetId,
               traccarSynced,
-              ...(cmsv6Camera ? { cmsv6Camera: true } : {}),
+              ...(cmsv6Camera ? { cmsv6Camera: true, cmsv6Registration } : {}),
               ...(traccarError ? { traccarError } : {}),
               traccarSyncQueued: Boolean(deviceSyncJob),
               ...(deviceSyncJob ? { traccarSyncJobId: deviceSyncJob.jobId, traccarSyncQueuedAt: deviceSyncJob.queuedAt } : {}),
