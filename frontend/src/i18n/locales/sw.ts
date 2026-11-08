@@ -40,7 +40,7 @@ const sw: Messages = {
     "Weka jina lako, barua pepe, nenosiri, na shirika, muuzaji, hifadhidata na kituo.",
   "Password must be at least 8 characters.": "Nenosiri lazima liwe na angalau herufi 8.",
   "Could not create the demo account.": "Imeshindwa kuunda akaunti ya majaribio.",
-  "Demo account created. Sign in to start your 14 days.": "Akaunti ya majaribio imeundwa. Ingia ili kuanza siku zako 14.",
+  "Demo account created. Your 14 days have started. Sign in to begin.": "Akaunti ya majaribio imeundwa. Siku zako 14 zimeanza. Ingia ili uanze.",
   "Login token was not saved.": "Tokeni ya kuingia haikuhifadhiwa.",
   "Enter email and password.": "Weka barua pepe na nenosiri.",
   "Login failed.": "Kuingia kumeshindikana.",

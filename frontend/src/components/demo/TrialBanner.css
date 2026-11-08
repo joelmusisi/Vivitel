@@ -121,3 +121,35 @@
     margin-left: 42px;
   }
 }
+
+.trial-banner--compact {
+  width: auto;
+  left: auto;
+  right: 16px;
+  transform: none;
+  gap: 8px;
+  padding: 6px 14px;
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+}
+
+.trial-banner--compact strong {
+  font-size: 0.85rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.trial-banner__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #fff;
+}
+
+@media (max-width: 720px) {
+  .trial-banner--compact {
+    right: 16px;
+    flex-wrap: nowrap;
+  }
+}

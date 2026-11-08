@@ -5,14 +5,18 @@ import {
   claimDemoNotifications,
   createPendingDemoRecord,
   demoBlocksAccess,
+  demoSharedHierarchyNeedsRevoke,
   dismissDemoTour,
   demoRecordHasPersonalHierarchy,
   demoSharedHierarchyVisible,
   loadDemoRecord,
   markDemoNotificationResult,
+  markDemoSharedHierarchyRevoked,
   mergeActiveDemoPermissions,
+  parseDemoRecord,
   parseSupportNotifyEmails,
   saveDemoRecord,
+  startDemoTrial,
   toPublicDemoStatus,
   DEMO_EXPIRED_MESSAGE,
   type DemoAccessRecord,
@@ -4020,6 +4024,103 @@ async function revokeTenantAssignment(env: Env, userId: string, tenantId: string
   await env.VIVI_D1.prepare(`DELETE FROM rbac_user_tenants WHERE tenant_id = ?1 AND user_id = ?2`).bind(scoped, uid).run();
 }
 
+/** Remove every shared Demo database assignment from one account. */
+async function revokeSharedDemoAssignments(env: Env, userId: string) {
+  const uid = normalizeId(userId);
+  if (!uid) return;
+  const tenants = new Set<string>([DEMO_TENANT_ID]);
+  try {
+    const rows = await env.VIVI_D1
+      .prepare(
+        `SELECT tenant_id AS tenantId FROM rbac_user_tenants WHERE user_id = ?1
+         UNION SELECT tenant_id AS tenantId FROM rbac_user_sites WHERE user_id = ?1
+         UNION SELECT tenant_id AS tenantId FROM rbac_user_roles WHERE user_id = ?1`
+      )
+      .bind(uid)
+      .all<{ tenantId: string }>();
+    for (const row of rows.results ?? []) {
+      const id = String(row?.tenantId ?? "").trim();
+      if (id && isSharedDemoDatabaseTenant(id)) tenants.add(id);
+    }
+  } catch {
+    // Fall back to the default shared Demo database only.
+  }
+  const shared = String((await kvGetSafe(env, SHARED_DEMO_TENANT_KEY)) ?? "").trim();
+  if (shared) tenants.add(shared);
+  for (const tenantId of tenants) await revokeTenantAssignment(env, uid, tenantId);
+}
+
+/** A demo account that is still on its trial cannot activate anyone, including itself. */
+async function actorIsUnactivatedDemo(env: Env, userId: string) {
+  const record = await loadDemoRecord(demoKv(env), userId);
+  return Boolean(record && !record.activatedAt);
+}
+
+/** Own Support or admin rights, held on a real database (not the shared Demo or a trial's own database). */
+async function actorCanActivateDemo(env: Env, actorUserId: string) {
+  const roleRows = await env.VIVI_D1
+    .prepare(
+      `SELECT r.name AS name, ur.tenant_id AS tenantId
+       FROM rbac_user_roles ur
+       JOIN rbac_roles r ON r.id = ur.role_id
+       WHERE ur.user_id = ?1`
+    )
+    .bind(actorUserId)
+    .all<{ name: string; tenantId: string }>();
+  for (const row of roleRows.results ?? []) {
+    const roleName = String(row?.name ?? "");
+    if (!isAdminLikeRoleName(roleName) && !isOwnSupportLikeRoleName(roleName)) continue;
+    const tenantId = String(row?.tenantId ?? "").trim();
+    if (!tenantId || isSharedDemoDatabaseTenant(tenantId)) continue;
+    if (String((await kvGetSafe(env, demoPersonalTenantKey(tenantId))) ?? "").trim()) continue;
+    return true;
+  }
+  return false;
+}
+
+const DEMO_SWEEP_PREFIX = "vivi:demo-access:";
+
+/**
+ * Suspend demo accounts whose 14 days ran out without activation, and take the shared Demo site
+ * off activated or expired accounts. Runs from the cron on the raw (unscoped) KV.
+ */
+async function sweepDemoAccounts(env: Env) {
+  const prefixes = [DEMO_SWEEP_PREFIX, ...REGION_IDS.map((id) => `region:${id}:${DEMO_SWEEP_PREFIX}`)];
+  const seen = new Set<string>();
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  let suspended = 0;
+  let revoked = 0;
+  for (const prefix of prefixes) {
+    for (const key of await kvListSafe(env, prefix)) {
+      const userId = key.slice(key.lastIndexOf(":") + 1).trim();
+      if (!userId || seen.has(userId)) continue;
+      seen.add(userId);
+      // Global key first: it is the record every host reads now.
+      const raw = (await kvGetSafe(env, `${DEMO_SWEEP_PREFIX}${userId}`)) ?? (await kvGetSafe(env, key));
+      const record = parseDemoRecord(raw, userId);
+      if (!record) continue;
+      try {
+        if (demoBlocksAccess(record, nowMs)) {
+          const result = await env.VIVI_D1
+            .prepare(`UPDATE rbac_users SET status = 'suspended', updated_at = ?2 WHERE id = ?1 AND lower(status) = 'active'`)
+            .bind(userId, nowIso)
+            .run();
+          if (Number((result as any)?.meta?.changes ?? 0) > 0) suspended += 1;
+        }
+        if (demoSharedHierarchyNeedsRevoke(record, nowMs)) {
+          await revokeSharedDemoAssignments(env, userId);
+          await kvPutSafe(env, `${DEMO_SWEEP_PREFIX}${userId}`, JSON.stringify(markDemoSharedHierarchyRevoked(record, nowIso)));
+          revoked += 1;
+        }
+      } catch (error) {
+        console.warn("[demo-sweep] user", userId, error);
+      }
+    }
+  }
+  if (suspended || revoked) console.log("[demo-sweep]", JSON.stringify({ suspended, revoked, checked: seen.size }));
+}
+
 async function resolveSharedDemoPath(env: Env, region: string): Promise<SharedDemoPath> {
   const stored = await readHierarchy(env, DEMO_TENANT_ID);
   let path = sharedDemoPathFromHierarchy(stored);
@@ -4118,7 +4219,17 @@ async function syncDemoHierarchyAccess(env: Env, userId: string, region: string)
   const empty: DemoHierarchySync = { record: null, shared: null, personalTenantId: "", allowedTenants: allowedNow };
   if (!uid) return empty;
   const record = await loadDemoRecord(demoKv(env), uid);
-  if (!record || !demoRecordHasPersonalHierarchy(record)) return { ...empty, record };
+  if (!record) return empty;
+  if (!demoRecordHasPersonalHierarchy(record)) {
+    // Older demo@ sign-ins only ever had the shared Demo site. Take it away once on activation or expiry.
+    if (demoSharedHierarchyNeedsRevoke(record, Date.now())) {
+      const revokedRecord = markDemoSharedHierarchyRevoked(record, new Date().toISOString());
+      await revokeSharedDemoAssignments(env, uid);
+      await saveDemoRecord(demoKv(env), revokedRecord);
+      return { ...empty, record: revokedRecord, allowedTenants: await readAllowedTenantIdsForUser(env, uid) };
+    }
+    return { ...empty, record };
+  }
   const path = await resolveSharedDemoPath(env, region);
   const personalTenantId = await resolvePersonalDemoTenantId(env, uid, record, path.tenantId);
   let nextRecord = record;
@@ -4146,9 +4257,12 @@ async function syncDemoHierarchyAccess(env: Env, userId: string, region: string)
       role?.id ? [{ tenantId: path.tenantId, roleId: String(role.id) }] : [],
       now
     );
-  } else {
+  } else if (demoSharedHierarchyNeedsRevoke(nextRecord, Date.now())) {
+    // Once only: activation or day 14 removes the shared Demo site. If someone adds it back later, it stays.
     await revokeTenantAssignment(env, uid, path.tenantId);
-    if (path.tenantId !== DEMO_TENANT_ID) await revokeTenantAssignment(env, uid, DEMO_TENANT_ID);
+    await revokeSharedDemoAssignments(env, uid);
+    nextRecord = markDemoSharedHierarchyRevoked(nextRecord, now);
+    await saveDemoRecord(demoKv(env), nextRecord);
   }
   let allowedTenants = await readAllowedTenantIdsForUser(env, uid);
   if (visible) allowedTenants = [path.tenantId, ...allowedTenants.filter((id) => id !== path.tenantId)];
@@ -8215,6 +8329,10 @@ export default {
       ViviTEL: createRegionScopedKv(env.ViviTEL, "za")
     };
     ctx.waitUntil(refreshZaCms808Fleet(zaEnv));
+    // Demo trials: suspend after 14 days without activation; drop the shared Demo site after activation.
+    if (new Date().getUTCMinutes() % 10 < 2) {
+      ctx.waitUntil(sweepDemoAccounts(env).catch((error) => console.warn("Demo sweep failed:", error)));
+    }
     // Standalone CMSV6 cameras on other servers (sites with an enabled CMSV6 platform).
     ctx.waitUntil(refreshStandaloneCmsv6Fleets(env));
   },
@@ -9351,6 +9469,8 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         const siteName = String(parsed.value?.site ?? "").trim();
         if (!name || name.length > 80) return badRequest("Enter your name.");
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200) return badRequest("Enter a valid email.");
+        // demo@ addresses sign in to the shared Demo on every server. A trial must not claim one.
+        if (isDemoLoginEmail(email)) return badRequest("Use your own email address for a demo account.");
         if (password.length < 8) return badRequest("Password must be at least 8 characters.");
         if (!organisationName || !dealerName || !databaseName || !siteName) {
           return badRequest("Enter organisation, dealer, database, and site.");
@@ -9436,19 +9556,23 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             },
             { mode: "merge" }
           );
+          // The 14 days start now, whether or not the account ever signs in.
           await saveDemoRecord(
             demoKv(env),
-            createPendingDemoRecord({
-              userId: id,
-              email,
-              name,
-              nowIso: now,
-              organisationName,
-              dealerName,
-              databaseName,
-              siteName,
-              personalTenantId: tenantId
-            })
+            startDemoTrial(
+              createPendingDemoRecord({
+                userId: id,
+                email,
+                name,
+                nowIso: now,
+                organisationName,
+                dealerName,
+                databaseName,
+                siteName,
+                personalTenantId: tenantId
+              }),
+              Date.parse(now)
+            )
           );
           await syncDemoHierarchyAccess(env, id, resolveLoginRegion(request, parsed.value?.region));
         } catch (error) {
@@ -9465,7 +9589,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           }
           return serviceUnavailable({ error: "Demo signup could not be completed. Try again." });
         }
-        return json({ ok: true, message: "Demo account created. Sign in to start your 14 days." });
+        return json({ ok: true, message: "Demo account created. Your 14 days have started. Sign in to begin." });
       }
       case "/auth/login": {
         if (request.method !== "POST") return badRequest("Use POST with a JSON payload.");
@@ -9515,7 +9639,13 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
 
           const userId = String((found as any).id ?? "").trim();
           const region = resolveLoginRegion(request, parsed.value?.region);
-          if (isDemoLoginEmail(email)) {
+          const existingDemoRecord = await loadDemoRecord(demoKv(env), userId);
+          const legacyDemoLogin =
+            isDemoLoginEmail(email) &&
+            !existingDemoRecord?.activatedAt &&
+            !existingDemoRecord?.sharedDemoRevokedAt &&
+            !demoRecordHasPersonalHierarchy(existingDemoRecord);
+          if (legacyDemoLogin && !demoBlocksAccess(existingDemoRecord, Date.now())) {
             const now = new Date().toISOString();
             for (const regionId of REGION_IDS) {
               await grantUserRegion(env, userId, regionId, now);
@@ -9533,7 +9663,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
               demoRole?.id ? [{ tenantId: DEMO_TENANT_ID, roleId: String(demoRole.id) }] : [],
               now
             );
-            if (!(await loadDemoRecord(demoKv(env), userId))) {
+            if (!existingDemoRecord) {
               const identity = await readRbacUserIdentity(env, userId);
               try {
                 await saveDemoRecord(
@@ -9636,28 +9766,24 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         const auth = await requireApiKey(request, env);
         if (auth) return auth;
         const principal = await getPrincipal(request, env);
-        if (principal.kind === "user") {
-          const roleRows = await env.VIVI_D1
-            .prepare(
-              `SELECT r.name AS name
-               FROM rbac_user_roles ur
-               JOIN rbac_roles r ON r.id = ur.role_id
-               WHERE ur.user_id = ?1`
-            )
-            .bind(principal.userId)
-            .all<{ name: string }>();
-          const allowed = (roleRows.results ?? []).some((row) => {
-            const roleName = String(row?.name ?? "");
-            return isAdminLikeRoleName(roleName) || isOwnSupportLikeRoleName(roleName);
-          });
-          if (!allowed) return unauthorized();
-        } else if (principal.kind !== "admin") {
-          return unauthorized();
-        }
         const parsed = await readJsonBody<{ userId?: string }>(request);
         if (!parsed.ok) return badRequest(parsed.error);
         const targetUserId = normalizeId(parsed.value?.userId);
         if (!targetUserId) return badRequest("userId is required");
+        if (principal.kind === "user") {
+          // Only Own Support or an admin on a real database activates a trial. Never the trial itself.
+          if (normalizeId(principal.userId) === targetUserId) {
+            return json({ error: "A demo account cannot activate itself." }, { status: 403 });
+          }
+          const sessionPayload = await getUserSessionPayload(env, principal.token);
+          if (sessionPayload?.impersonatedBy) {
+            return json({ error: "Stop impersonating before activating a demo account." }, { status: 403 });
+          }
+          if (await actorIsUnactivatedDemo(env, principal.userId)) return unauthorized();
+          if (!(await actorCanActivateDemo(env, principal.userId))) return unauthorized();
+        } else if (principal.kind !== "admin") {
+          return unauthorized();
+        }
         const record = await loadDemoRecord(demoKv(env), targetUserId);
         if (!record) return json({ error: "This account is not a demo." }, { status: 404 });
         const now = new Date().toISOString();

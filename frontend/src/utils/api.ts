@@ -661,7 +661,7 @@ export async function refreshAuthMe(): Promise<{
           !allowedSiteNames.length ||
           allowedSiteNames.some((name: string) => siteScopesMatch(name, currentSite));
         // Demo and site-scoped users: never keep a site from another account's browser session.
-        if (body?.demo?.active || (allowedSiteNames.length > 0 && !currentSiteAllowed)) {
+        if ((body?.demo?.active && !body?.demo?.activated) || (allowedSiteNames.length > 0 && !currentSiteAllowed)) {
           const parts = resolvedTenantId.split(":").map((part: string) => part.trim()).filter(Boolean);
           if (parts.length >= 3) {
             window.localStorage.setItem("vivi.activeDealerId", parts[0]);

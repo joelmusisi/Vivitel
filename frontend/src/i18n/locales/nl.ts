@@ -40,7 +40,7 @@ const nl: Messages = {
     "Vul uw naam, e-mailadres, wachtwoord en de organisatie, dealer, database en locatie in.",
   "Password must be at least 8 characters.": "Het wachtwoord moet minimaal 8 tekens bevatten.",
   "Could not create the demo account.": "Het demo-account kon niet worden aangemaakt.",
-  "Demo account created. Sign in to start your 14 days.": "Demo-account aangemaakt. Log in om uw 14 dagen te starten.",
+  "Demo account created. Your 14 days have started. Sign in to begin.": "Demo-account aangemaakt. Uw 14 dagen zijn begonnen. Log in om te beginnen.",
   "Login token was not saved.": "Het inlogtoken is niet opgeslagen.",
   "Enter email and password.": "Vul e-mailadres en wachtwoord in.",
   "Login failed.": "Inloggen mislukt.",

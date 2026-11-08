@@ -1,4 +1,4 @@
-import { DEFAULT_REGION, isRegionId, regionUsesTraccar, type RegionId } from "./regionServers";
+import { DEFAULT_REGION, REGION_IDS, isRegionId, regionUsesTraccar, type RegionId } from "./regionServers";
 
 /** Logical keys under these prefixes stay shared (sign-in secrets and reset links). */
 const GLOBAL_KEY_PREFIXES = [
@@ -7,8 +7,18 @@ const GLOBAL_KEY_PREFIXES = [
   "auth:session:",
   "rbac:reset:",
   "rbac:invite:",
-  "health:kv"
+  "health:kv",
+  // A demo trial belongs to the account, not to one regional host. One record ends it everywhere.
+  "vivi:demo-access:"
 ];
+
+/** Global keys that older builds wrote per region. Reads fall back to the regional copy once. */
+const REGION_LEGACY_GLOBAL_PREFIXES = ["vivi:demo-access:"];
+
+export const isRegionLegacyGlobalKey = (key: string) => {
+  const normalized = String(key ?? "").trim();
+  return REGION_LEGACY_GLOBAL_PREFIXES.some((prefix) => normalized.startsWith(prefix));
+};
 
 export const regionKeyPrefix = (region: RegionId) => `region:${region}:`;
 
@@ -82,7 +92,23 @@ export function createRegionScopedKv(kv: KVNamespace, region: RegionId): KVNames
 
   const get = (async (key: string, options?: any) => {
     const logical = String(key ?? "");
-    if (isGlobalRegionKey(logical)) return kv.get(logical, options);
+    if (isGlobalRegionKey(logical)) {
+      const hit = await kv.get(logical, options);
+      if (hit != null || options !== undefined || !isRegionLegacyGlobalKey(logical)) return hit;
+      // Older builds stored this per region. Read this host first, then the others, and keep a global copy.
+      const order = [region, ...REGION_IDS.filter((id) => id !== region)];
+      for (const id of order) {
+        const legacy = await kv.get(`${regionKeyPrefix(id)}${logical}`);
+        if (legacy == null) continue;
+        try {
+          await kv.put(logical, legacy);
+        } catch {
+          // The regional copy still answers next time.
+        }
+        return legacy;
+      }
+      return null;
+    }
     const scoped = regionStorageKey(region, logical);
     const hit = await kv.get(scoped, options);
     if (hit != null) return hit;
@@ -109,6 +135,10 @@ export function createRegionScopedKv(kv: KVNamespace, region: RegionId): KVNames
     },
     list: async (options?: KVNamespaceListOptions) => {
       const logicalPrefix = String(options?.prefix ?? "");
+      if (logicalPrefix && isGlobalRegionKey(logicalPrefix)) {
+        const keys = await drainKeys(kv, logicalPrefix);
+        return { keys, list_complete: true, cursor: "", cacheStatus: null } as KVNamespaceListResult<unknown, string>;
+      }
       const scoped = await drainKeys(kv, `${prefix}${logicalPrefix}`);
       const keys = new Map<string, ListedKey>();
       for (const key of scoped) {

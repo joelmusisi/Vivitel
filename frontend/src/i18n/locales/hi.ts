@@ -40,7 +40,7 @@ const hi: Messages = {
     "अपना नाम, ईमेल, पासवर्ड और संगठन, डीलर, डेटाबेस तथा साइट दर्ज करें।",
   "Password must be at least 8 characters.": "पासवर्ड कम से कम 8 अक्षरों का होना चाहिए।",
   "Could not create the demo account.": "डेमो खाता नहीं बनाया जा सका।",
-  "Demo account created. Sign in to start your 14 days.": "डेमो खाता बन गया। अपने 14 दिन शुरू करने के लिए साइन इन करें।",
+  "Demo account created. Your 14 days have started. Sign in to begin.": "डेमो खाता बन गया। आपके 14 दिन शुरू हो गए हैं। शुरू करने के लिए साइन इन करें।",
   "Login token was not saved.": "लॉगिन टोकन सहेजा नहीं गया।",
   "Enter email and password.": "ईमेल और पासवर्ड दर्ज करें।",
   "Login failed.": "लॉगिन विफल रहा।",

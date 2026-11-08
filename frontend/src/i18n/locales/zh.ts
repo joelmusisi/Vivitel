@@ -39,7 +39,7 @@ const zh: Messages = {
     "请输入您的姓名、邮箱、密码，以及组织、经销商、数据库和站点。",
   "Password must be at least 8 characters.": "密码至少需要 8 个字符。",
   "Could not create the demo account.": "无法创建试用账户。",
-  "Demo account created. Sign in to start your 14 days.": "试用账户已创建。登录即可开始 14 天试用。",
+  "Demo account created. Your 14 days have started. Sign in to begin.": "演示账户已创建。您的 14 天已开始。请登录开始使用。",
   "Login token was not saved.": "登录令牌未能保存。",
   "Enter email and password.": "请输入邮箱和密码。",
   "Login failed.": "登录失败。",

@@ -171,7 +171,7 @@ export default function Login() {
         }
         const result = await login(e, p, region);
         if (!result.ok) {
-          setNotice(created.message ?? t("Demo account created. Sign in to start your 14 days."));
+          setNotice(created.message ?? t("Demo account created. Your 14 days have started. Sign in to begin."));
           setPanel("signin");
           return;
         }
