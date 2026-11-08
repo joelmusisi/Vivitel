@@ -346,10 +346,14 @@ const resolveChannelCount = (asset: Record<string, unknown>) => {
   return 0;
 };
 
+/** Off ZA, a Standalone camera's CMSV6 ID is its camera serial, or its IMEI field when the serial is empty. */
+const standaloneCameraId = (asset: Record<string, unknown>) =>
+  isStandaloneAsset(asset) && !isCms808Server() ? String(asset.cameraSerial || asset.imei || "").trim() : "";
+
 const toStreamAsset = (asset: Record<string, unknown>): StreamAsset | null => {
   if (!matchesLiveVideoHierarchy(asset)) return null;
-  if (!hasAttachedCamera(asset)) return null;
-  if (!isCommissionedAsset(asset) && !(isStandaloneAsset(asset) && isNonEmptyValue(asset.cameraSerial))) return null;
+  if (!hasAttachedCamera(asset) && !standaloneCameraId(asset)) return null;
+  if (!isCommissionedAsset(asset) && !(isStandaloneAsset(asset) && isNonEmptyValue(asset.cameraSerial)) && !standaloneCameraId(asset)) return null;
 
   const derivedLabels = extractChannelLabels(asset);
   const additionalComponentKeys = parseAdditionalComponents(
@@ -369,9 +373,7 @@ const toStreamAsset = (asset: Record<string, unknown>): StreamAsset | null => {
   if (channelCount < 1) return null;
 
   // Off ZA, standalone cameras on a CMSV6 site stream from the CMSV6 player by device ID.
-  const cmsv6Device = isStandaloneAsset(asset) && !isCms808Server() && cms808HierarchyActive()
-    ? String(asset.cameraSerial ?? asset.imei ?? "").trim()
-    : "";
+  const cmsv6Device = cms808HierarchyActive() ? standaloneCameraId(asset) : "";
   return {
     id: String(asset.id ?? asset.assetId ?? asset.registration ?? asset.assetDescription ?? Math.random()),
     streamId: cmsv6Device
@@ -384,7 +386,7 @@ const toStreamAsset = (asset: Record<string, unknown>): StreamAsset | null => {
     activeChannelKeys,
     liveEnabled: Boolean(asset.aiDevice ?? asset.isAiDevice ?? true),
     source: "asset",
-    cameraId: String(asset.cameraSerial ?? asset.cameraId ?? asset.devIdno ?? "").trim() || undefined
+    cameraId: cmsv6Device || String(asset.cameraSerial ?? asset.cameraId ?? asset.devIdno ?? "").trim() || undefined
   };
 };
 
