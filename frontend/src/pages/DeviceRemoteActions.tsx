@@ -1556,6 +1556,7 @@ import {
   primeCms808GpsBatch
 } from "../utils/cms808";
 import Cms808DeviceSettings from "../components/Cms808DeviceSettings";
+import Cms808Performance from "../components/Cms808Performance";
 import { readActiveSiteName } from "../utils/tenantContext";
 import { readScopeNaming } from "../utils/selectionScope";
 import { computeAssetDotStatus } from "../utils/assetStatus";
@@ -2200,7 +2201,7 @@ const sidebarMenuItems = [
     ]
   },
   { label: "Surveillance", sub: ["Live View", "Record", "IPC Setup", "Camera Setup", "PTZ"] },
-  { label: "808 GPS", sub: ["Platform", "Device Settings"] },
+  { label: "808 GPS", sub: ["Platform", "Device Settings", "Performance"] },
   { label: "Collection", sub: ["Collection"] },
   { label: "Alarm", sub: ["Video", "AI App"] },
   { label: "Others", sub: ["General", "Preview", "Playback", "Intercom"] }
@@ -3233,7 +3234,7 @@ export default function DeviceRemoteActions() {
                         </button>
                         {item.sub && openSidebarItem === item.label && (
                           <div className="remote-access-sub">
-                            {(item.label === "808 GPS" && !isCms808Server() ? item.sub.filter((sub) => sub !== "Platform") : item.sub).map((sub) => (
+                            {(item.label === "808 GPS" ? item.sub.filter((sub) => sub !== (isCms808Server() ? "Performance" : "Platform")) : item.sub).map((sub) => (
                               <button
                                 key={sub}
                                 type="button"
@@ -3524,6 +3525,9 @@ export default function DeviceRemoteActions() {
                             deviceId={String(activeDevice?.cameraSerial || activeDevice?.deviceId || "").trim()}
                             plate={String(activeDevice?.plate ?? "")}
                           />
+                        ) : null}
+                        {!isCms808Server() && activeGeneralMenu === "808 GPS" && active808Sub === "Performance" ? (
+                          <Cms808Performance key={readActiveSiteName()} site={readActiveSiteName()} />
                         ) : null}
                         {active808Sub === "GPS Status" ? (
                           <div className="cms808-actions">

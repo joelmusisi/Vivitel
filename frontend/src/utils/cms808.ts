@@ -675,6 +675,19 @@ export async function loadCms808Alarms(devIdno: string, from: Date, to: Date): P
   return Array.isArray(result?.alarms) ? result.alarms.filter((row): row is Record<string, unknown> => Boolean(row && typeof row === "object")) : [];
 }
 
+/** Every alarm of the given CMSV6 types for a device over a range, up to maxPages of 50 rows. */
+export async function loadCms808AlarmsPaged(
+  devIdno: string,
+  from: Date,
+  to: Date,
+  armType: string,
+  maxPages = 10
+): Promise<Record<string, unknown>[]> {
+  const device = text(devIdno);
+  if (!device) return [];
+  return loadCms808PagedRows("/cmsv6/alarms", { devIdno: device, ...cms808RangeFromDates(from, to), armType }, "alarms", maxPages);
+}
+
 function cms808Rows(value: unknown): Record<string, unknown>[] {
   if (Array.isArray(value)) {
     return value.filter((row): row is Record<string, unknown> => Boolean(row && typeof row === "object" && !Array.isArray(row)));
