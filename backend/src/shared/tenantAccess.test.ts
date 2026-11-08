@@ -225,7 +225,9 @@ describe("realtime sockets for site-limited users", () => {
 });
 
 describe("Worker wiring", () => {
-  const source = readFileSync(new URL("../worker.ts", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../worker.ts", import.meta.url), "utf8").replace(/
+/g, "
+");
   const between = (from: string, to: string) => {
     const start = source.indexOf(from);
     expect(start).toBeGreaterThan(0);
