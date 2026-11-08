@@ -1,6 +1,9 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { handleCmsv6Request } from "./handleRequest";
 import {
   buildJt808LocationTelemetry,
+  cmsv6SiteHasStandaloneCamera,
   cms808TelemetryEventId,
   cmsv6StoredConfigEnabled,
   isCmsv6StandaloneAssetRecord,
@@ -114,5 +117,67 @@ describe("cmsv6 forwarding status", () => {
       { id: "c", created_at: "2026-11-03T08:05:00.000Z", data: "{}" }
     ]);
     expect(summary).toEqual({ jt808: "2026-11-03T08:10:00.000Z", api: "2026-11-03T08:05:00.000Z" });
+  });
+});
+
+describe("standalone asset puts its site on CMSV6", () => {
+  const standalone = { id: "a1", site: "MarkH", standaloneMode: "yes", cameraSerial: "020262202629" };
+  const tracker = { id: "a2", site: "MarkH", standaloneMode: "no", imei: "861937083471913" };
+
+  it("needs a standalone asset on that exact site", () => {
+    expect(cmsv6SiteHasStandaloneCamera([standalone, tracker], "MarkH")).toBe(true);
+    expect(cmsv6SiteHasStandaloneCamera([tracker], "MarkH")).toBe(false);
+    expect(cmsv6SiteHasStandaloneCamera([standalone], "Other Site")).toBe(false);
+    expect(cmsv6SiteHasStandaloneCamera(null, "MarkH")).toBe(false);
+  });
+
+  const config = async (overrides: Record<string, unknown>, stored: string | null = null) => {
+    const result = await handleCmsv6Request({
+      method: "GET",
+      pathname: "/cmsv6/config",
+      query: {},
+      body: {},
+      tenantId: "d:o:db",
+      site: "MarkH",
+      kv: { get: async () => stored, set: async () => undefined },
+      ...overrides
+    } as any);
+    return result.body as any;
+  };
+
+  it("reports the site as on CMSV6 once it has a standalone asset", async () => {
+    expect((await config({ allowDefaultLogin: false })).platformEnabled).toBe(false);
+    expect((await config({ allowDefaultLogin: false, siteHasStandaloneCamera: true })).platformEnabled).toBe(true);
+  });
+
+  it("starts an unsaved site off ZA on FleetsControl, never the ZA server", async () => {
+    const body = await config({ allowDefaultLogin: false });
+    expect(body.config.baseUrl).toBe("https://fleetscontrol.com");
+    expect(body.config.mediaHost).toBe("fleetscontrol.com");
+    expect(body.config.mediaPort).toBe(6604);
+  });
+
+  it("leaves ZA defaults and saved settings exactly as they were", async () => {
+    expect((await config({})).config.baseUrl).toBe("https://gps.hboiot.com:8088");
+    const saved = JSON.stringify({ site: "MarkH", enabled: true, baseUrl: "https://cms.example:9000", mediaHost: "cms.example" });
+    expect((await config({ allowDefaultLogin: false }, saved)).config.baseUrl).toBe("https://cms.example:9000");
+  });
+
+  it("keeps every Traccar write path closed to standalone cameras", () => {
+    const worker = readFileSync(new URL("../../worker.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+    for (const guard of [
+      "const cmsv6Camera = isCmsv6StandaloneAssetRecord(asset);",
+      "if (isCmsv6StandaloneAssetRecord(payload)) {",
+      "if (existing && isCmsv6StandaloneAssetRecord(existing)) {",
+      "const cmsv6Camera = !regionUsesCms808(region) && isCmsv6StandaloneAssetRecord(syncPayload);"
+    ]) {
+      expect(worker).toContain(guard);
+    }
+    expect(worker).toMatch(/!isTraccarStorageTenant\(tenantId\) \|\|\s+isCmsv6StandaloneAssetRecord\(asset\)/);
+  });
+
+  it("never lets the ZA server go through the standalone gate", () => {
+    const worker = readFileSync(new URL("../../worker.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+    expect(worker).toContain('!zaCms808 && Boolean(site) && cmsv6SiteHasStandaloneCamera(');
   });
 });

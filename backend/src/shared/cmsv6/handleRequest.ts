@@ -10,6 +10,7 @@ import {
   cmsv6ConfigKey,
   cmsv6SsoSessionKey,
   CMSV6_DEFAULT_CONFIG,
+  CMSV6_FLEETSCONTROL_DEFAULTS,
   normalizeCmsv6Config,
   parseCmsv6Config,
   publicCmsv6Config,
@@ -50,6 +51,8 @@ export type Cmsv6HandleInput = {
    * uses its own stored platform login, so callers pass false there. Default true.
    */
   allowDefaultLogin?: boolean;
+  /** Off ZA: the site has an asset saved as a Standalone camera, so it is on CMSV6. */
+  siteHasStandaloneCamera?: boolean;
   /** Recent cms808 telemetry rows for these asset ids (forwarding status). */
   telemetryRows?: (assetIds: string[]) => Promise<Array<{ id?: unknown; created_at?: unknown; data?: unknown }>>;
   /**
@@ -82,7 +85,9 @@ async function loadConfig(input: Cmsv6HandleInput): Promise<Cmsv6PlatformConfig 
   const key = cmsv6ConfigKey(input.tenantId, site);
   const raw = await input.kv.get(key);
   const parsed = parseCmsv6Config(raw ?? null);
-  const found = parsed ? { ...parsed, site: parsed.site || site } : site ? { ...CMSV6_DEFAULT_CONFIG, site } : null;
+  // A site with nothing saved starts on its server's platform; saved settings are never altered.
+  const unsaved = input.allowDefaultLogin === false ? { ...CMSV6_DEFAULT_CONFIG, ...CMSV6_FLEETSCONTROL_DEFAULTS } : CMSV6_DEFAULT_CONFIG;
+  const found = parsed ? { ...parsed, site: parsed.site || site } : site ? { ...unsaved, site } : null;
   if (!found) return null;
   // Runtime only: keeps cached platform sessions per tenant.
   const base = { ...found, tenantId: input.tenantId };
@@ -326,7 +331,10 @@ export async function handleCmsv6Request(input: Cmsv6HandleInput): Promise<Cmsv6
     const session = await loadSsoSession(input);
     const publicConfig = publicCmsv6Config(config);
     // Saved and enabled for this site (server default logins do not count).
-    const platformEnabled = site ? cmsv6StoredConfigEnabled(await input.kv.get(cmsv6ConfigKey(input.tenantId, site))) : false;
+    const platformEnabled = site
+      ? cmsv6StoredConfigEnabled(await input.kv.get(cmsv6ConfigKey(input.tenantId, site))) ||
+        input.siteHasStandaloneCamera === true
+      : false;
     return {
       status: 200,
       body: {
