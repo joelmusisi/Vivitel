@@ -40,7 +40,7 @@ const ar: Messages = {
     "أدخل اسمك وبريدك الإلكتروني وكلمة المرور، والمؤسسة والوكيل وقاعدة البيانات والموقع.",
   "Password must be at least 8 characters.": "يجب أن تتكون كلمة المرور من 8 أحرف على الأقل.",
   "Could not create the demo account.": "تعذّر إنشاء الحساب التجريبي.",
-  "Demo account created. Sign in to start your 14 days.": "تم إنشاء الحساب التجريبي. سجّل الدخول لبدء أيامك الأربعة عشر.",
+  "Demo account created. Your 14 days have started. Sign in to begin.": "تم إنشاء الحساب التجريبي. بدأت أيامك الأربعة عشر. سجّل الدخول للبدء.",
   "Login token was not saved.": "لم يتم حفظ رمز تسجيل الدخول.",
   "Enter email and password.": "أدخل البريد الإلكتروني وكلمة المرور.",
   "Login failed.": "فشل تسجيل الدخول.",

@@ -3,26 +3,78 @@ import { readDemoSession, type DemoSessionStatus } from "../../utils/api";
 import { showToast } from "../../utils/toast";
 import "./TrialBanner.css";
 
-const HIDE_KEY = "vivi.demo.banner.hidden";
+const COMPACT_KEY = "vivi.demo.banner.compact";
+const DAY_MS = 24 * 60 * 60 * 1000;
+const TOTAL_DAYS = 14;
 
+/** Days left from the server's end date, so the count stays right in a tab left open for days. */
+function daysLeft(demo: DemoSessionStatus, nowMs: number) {
+  const expires = Date.parse(String(demo.expiresAt ?? ""));
+  if (!Number.isFinite(expires)) return Math.max(0, Math.min(TOTAL_DAYS, demo.daysRemaining));
+  if (expires <= nowMs) return 0;
+  return Math.max(1, Math.min(TOTAL_DAYS, Math.ceil((expires - nowMs) / DAY_MS)));
+}
+
+/**
+ * The trial notice stays on screen for the whole 14 days, until Own Support or an admin
+ * activates the account. It can be shrunk to a pill but not closed.
+ */
 export function TrialBanner() {
   const [demo, setDemo] = useState<DemoSessionStatus | null>(() => readDemoSession());
-  const [hidden, setHidden] = useState(() => {
-    if (typeof window === "undefined") return false;
-    return window.sessionStorage.getItem(HIDE_KEY) === "1";
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [compact, setCompact] = useState(() => {
+    try {
+      return typeof window !== "undefined" && window.localStorage.getItem(COMPACT_KEY) === "1";
+    } catch {
+      return false;
+    }
   });
 
   useEffect(() => {
     const sync = () => setDemo(readDemoSession());
     window.addEventListener("vivi:authchange", sync);
-    return () => window.removeEventListener("vivi:authchange", sync);
+    const timer = window.setInterval(() => setNowMs(Date.now()), 60 * 1000);
+    return () => {
+      window.removeEventListener("vivi:authchange", sync);
+      window.clearInterval(timer);
+    };
   }, []);
 
-  if (!demo?.active || demo.activated || demo.expired || !demo.startedAt || hidden) return null;
+  if (!demo || demo.activated) return null;
 
-  const total = 14;
-  const left = Math.max(0, Math.min(total, demo.daysRemaining));
-  const width = `${Math.max(8, (left / total) * 100)}%`;
+  const left = daysLeft(demo, nowMs);
+  // Day 14 passed: the server refuses this session on the next request and suspends the account.
+  if (demo.expired || left <= 0) return null;
+
+  const setCompactMode = (next: boolean) => {
+    try {
+      window.localStorage.setItem(COMPACT_KEY, next ? "1" : "0");
+    } catch {
+      // ignore
+    }
+    setCompact(next);
+  };
+
+  const label = `Trial ending in ${left} day${left === 1 ? "" : "s"}`;
+
+  if (compact) {
+    return (
+      <button
+        type="button"
+        className="trial-banner trial-banner--compact"
+        role="status"
+        aria-label={`${label}. Show trial details`}
+        onClick={() => setCompactMode(false)}
+      >
+        <span className="trial-banner__dot" aria-hidden="true" />
+        <strong>
+          {left} day{left === 1 ? "" : "s"} left
+        </strong>
+      </button>
+    );
+  }
+
+  const width = `${Math.max(8, (left / TOTAL_DAYS) * 100)}%`;
 
   return (
     <div className="trial-banner" role="status">
@@ -34,9 +86,7 @@ export function TrialBanner() {
         <div className="trial-banner__meter" aria-hidden="true">
           <i style={{ width }} />
         </div>
-        <strong>
-          Trial ending in {left} day{left === 1 ? "" : "s"}
-        </strong>
+        <strong>{label}</strong>
       </div>
       <button
         type="button"
@@ -50,13 +100,11 @@ export function TrialBanner() {
       <button
         type="button"
         className="trial-banner__close"
-        aria-label="Hide trial countdown"
-        onClick={() => {
-          window.sessionStorage.setItem(HIDE_KEY, "1");
-          setHidden(true);
-        }}
+        aria-label="Shrink trial countdown"
+        title="Shrink"
+        onClick={() => setCompactMode(true)}
       >
-        ×
+        –
       </button>
     </div>
   );

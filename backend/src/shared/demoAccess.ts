@@ -25,6 +25,8 @@ export type DemoAccessRecord = {
   supportNotifyClaimAt: string | null;
   tourDismissedAt: string | null;
   activatedAt: string | null;
+  /** When the shared Demo site was taken off this account (activation or day 14). Set once so a manual re-add sticks. */
+  sharedDemoRevokedAt: string | null;
   organisationName: string;
   dealerName: string;
   databaseName: string;
@@ -118,6 +120,7 @@ export function parseDemoRecord(raw: string | null, userId: string): DemoAccessR
       supportNotifyClaimAt: textOrNull(parsed.supportNotifyClaimAt),
       tourDismissedAt: textOrNull(parsed.tourDismissedAt),
       activatedAt: textOrNull(parsed.activatedAt),
+      sharedDemoRevokedAt: textOrNull(parsed.sharedDemoRevokedAt),
       organisationName: String(parsed.organisationName ?? "").trim(),
       dealerName: String(parsed.dealerName ?? "").trim(),
       databaseName: String(parsed.databaseName ?? "").trim(),
@@ -153,6 +156,7 @@ export function createPendingDemoRecord(input: {
     supportNotifyClaimAt: null,
     tourDismissedAt: null,
     activatedAt: null,
+    sharedDemoRevokedAt: null,
     organisationName: String(input.organisationName ?? "").trim(),
     dealerName: String(input.dealerName ?? "").trim(),
     databaseName: String(input.databaseName ?? "").trim(),
@@ -174,15 +178,41 @@ export function demoRecordHasPersonalHierarchy(record: DemoAccessRecord | null) 
 }
 
 /**
- * The shared Demo database stays on the account until the 14-day window ends.
- * Activating the account does not remove it early and does not keep it afterwards.
+ * When the 14-day window ends. The clock starts when the account is created,
+ * so an account that never signs in still runs out.
+ */
+export function demoTrialExpiresAtMs(record: DemoAccessRecord | null): number | null {
+  if (!record) return null;
+  const expires = Date.parse(String(record.expiresAt ?? ""));
+  if (Number.isFinite(expires)) return expires;
+  const started = Date.parse(String(record.startedAt ?? ""));
+  if (Number.isFinite(started)) return started + DEMO_TRIAL_MS;
+  const created = Date.parse(String(record.createdAt ?? ""));
+  if (Number.isFinite(created)) return created + DEMO_TRIAL_MS;
+  return null;
+}
+
+/**
+ * The shared Demo database is on the account only while the trial runs.
+ * Activation or day 14 takes it away. It is not added back automatically.
  */
 export function demoSharedHierarchyVisible(record: DemoAccessRecord | null, nowMs: number) {
   if (!demoRecordHasPersonalHierarchy(record) || !record) return false;
-  if (!record.expiresAt) return true;
-  const expires = Date.parse(record.expiresAt);
-  if (!Number.isFinite(expires)) return true;
+  if (record.activatedAt) return false;
+  const expires = demoTrialExpiresAtMs(record);
+  if (expires == null) return true;
   return expires > nowMs;
+}
+
+/** The shared Demo site still has to be removed once (after activation or expiry). */
+export function demoSharedHierarchyNeedsRevoke(record: DemoAccessRecord | null, nowMs: number) {
+  if (!record || record.sharedDemoRevokedAt) return false;
+  if (!record.activatedAt && !demoBlocksAccess(record, nowMs)) return false;
+  return true;
+}
+
+export function markDemoSharedHierarchyRevoked(record: DemoAccessRecord, nowIso: string): DemoAccessRecord {
+  return { ...record, sharedDemoRevokedAt: record.sharedDemoRevokedAt || nowIso };
 }
 
 export async function loadDemoRecord(kv: DemoKv, userId: string): Promise<DemoAccessRecord | null> {
@@ -208,10 +238,25 @@ export function demoDaysRemaining(expiresAt: string | null, nowMs: number) {
   return Math.max(1, Math.ceil((expires - nowMs) / (24 * 60 * 60 * 1000)));
 }
 
+/** True once the 14 days are over and nobody with Own Support or admin rights has activated the account. */
 export function demoBlocksAccess(record: DemoAccessRecord | null, nowMs: number) {
-  if (!record?.startedAt || !record.expiresAt || record.activatedAt) return false;
-  const expires = Date.parse(record.expiresAt);
-  return Number.isFinite(expires) && expires <= nowMs;
+  if (!record || record.activatedAt) return false;
+  const expires = demoTrialExpiresAtMs(record);
+  return expires != null && expires <= nowMs;
+}
+
+/** Start the window at account creation. Used at signup and for older records that never started. */
+export function startDemoTrial(record: DemoAccessRecord, nowMs: number): DemoAccessRecord {
+  if (record.startedAt && record.expiresAt) return record;
+  const created = Date.parse(String(record.createdAt ?? ""));
+  const startMs = Number.isFinite(created) && created <= nowMs ? created : nowMs;
+  const startedAt = record.startedAt || new Date(startMs).toISOString();
+  const startedMs = Date.parse(startedAt);
+  return {
+    ...record,
+    startedAt,
+    expiresAt: record.expiresAt || new Date((Number.isFinite(startedMs) ? startedMs : startMs) + DEMO_TRIAL_MS).toISOString()
+  };
 }
 
 export function activateDemoRecord(record: DemoAccessRecord, nowIso: string) {
@@ -222,8 +267,9 @@ export function toPublicDemoStatus(record: DemoAccessRecord | null, nowMs: numbe
   if (!record) return null;
   const activated = Boolean(record.activatedAt);
   const expired = !activated && demoBlocksAccess(record, nowMs);
-  const pending = !record.startedAt && !activated;
-  const active = activated || pending || (!expired && Boolean(record.startedAt));
+  const active = activated || !expired;
+  const expiresMs = demoTrialExpiresAtMs(record);
+  const expiresAt = expiresMs != null ? new Date(expiresMs).toISOString() : null;
   const hierarchy =
     record.organisationName || record.dealerName || record.databaseName || record.siteName
       ? {
@@ -237,8 +283,8 @@ export function toPublicDemoStatus(record: DemoAccessRecord | null, nowMs: numbe
     active,
     expired,
     startedAt: record.startedAt,
-    expiresAt: record.expiresAt,
-    daysRemaining: activated ? 0 : pending ? 14 : demoDaysRemaining(record.expiresAt, nowMs),
+    expiresAt,
+    daysRemaining: activated ? 0 : demoDaysRemaining(expiresAt, nowMs),
     showTour: !activated && active && !record.tourDismissedAt,
     activated,
     personalTenantId: record.personalTenantId || null,
@@ -257,18 +303,8 @@ export function advanceDemoOnLogin(record: DemoAccessRecord | null, nowMs: numbe
   if (demoBlocksAccess(record, nowMs)) {
     return { record, changed: false, blocked: true, blockMessage: DEMO_EXPIRED_MESSAGE };
   }
-  if (!record.startedAt) {
-    const startedAt = new Date(nowMs).toISOString();
-    return {
-      record: {
-        ...record,
-        startedAt,
-        expiresAt: new Date(nowMs + DEMO_TRIAL_MS).toISOString()
-      },
-      changed: true,
-      blocked: false,
-      blockMessage: ""
-    };
+  if (!record.startedAt || !record.expiresAt) {
+    return { record: startDemoTrial(record, nowMs), changed: true, blocked: false, blockMessage: "" };
   }
   return { record, changed: false, blocked: false, blockMessage: "" };
 }

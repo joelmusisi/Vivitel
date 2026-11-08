@@ -9,7 +9,11 @@ import {
   clearDemoAccessCache,
   createPendingDemoRecord,
   demoBlocksAccess,
+  demoSharedHierarchyNeedsRevoke,
   demoSharedHierarchyVisible,
+  markDemoSharedHierarchyRevoked,
+  parseDemoRecord,
+  startDemoTrial,
   mergeActiveDemoPermissions,
   parseSupportNotifyEmails,
   toPublicDemoStatus
@@ -72,7 +76,7 @@ describe("demo access", () => {
     });
   });
 
-  it("keeps the shared demo site until day 14 even after activation", () => {
+  it("removes the shared demo site as soon as the account is activated", () => {
     const pending = createPendingDemoRecord({
       userId: "user-1",
       email: "client@example.com",
@@ -86,10 +90,61 @@ describe("demo access", () => {
     });
     expect(demoSharedHierarchyVisible(pending, START)).toBe(true);
     const started = advanceDemoOnLogin(pending, START).record!;
+    expect(demoSharedHierarchyVisible(started, START + 3 * 24 * 60 * 60 * 1000)).toBe(true);
+    expect(demoSharedHierarchyNeedsRevoke(started, START + 3 * 24 * 60 * 60 * 1000)).toBe(false);
     const activated = activateDemoRecord(started, new Date(START + 2 * 24 * 60 * 60 * 1000).toISOString());
-    expect(demoSharedHierarchyVisible(activated, START + 3 * 24 * 60 * 60 * 1000)).toBe(true);
-    expect(demoSharedHierarchyVisible(activated, START + DEMO_TRIAL_MS)).toBe(false);
+    expect(demoSharedHierarchyVisible(activated, START + 2 * 24 * 60 * 60 * 1000 + 1)).toBe(false);
+    expect(demoSharedHierarchyNeedsRevoke(activated, START + 2 * 24 * 60 * 60 * 1000 + 1)).toBe(true);
+    // Revoked once. A support user can add the Demo site back and it is not taken away again.
+    const revoked = markDemoSharedHierarchyRevoked(activated, new Date(START + 2 * 24 * 60 * 60 * 1000 + 1).toISOString());
+    expect(demoSharedHierarchyNeedsRevoke(revoked, START + DEMO_TRIAL_MS * 3)).toBe(false);
+    expect(parseDemoRecord(JSON.stringify(revoked), "user-1")?.sharedDemoRevokedAt).toBe(revoked.sharedDemoRevokedAt);
     expect(advanceDemoOnLogin(activated, START + DEMO_TRIAL_MS + 1000).blocked).toBe(false);
+  });
+
+  it("starts the 14 days at signup, so an account that never signs in still expires", () => {
+    const signup = startDemoTrial(
+      createPendingDemoRecord({
+        userId: "user-2",
+        email: "late@example.com",
+        name: "Late",
+        nowIso: new Date(START).toISOString(),
+        organisationName: "Org",
+        dealerName: "Dealer",
+        databaseName: "DB",
+        siteName: "Site",
+        personalTenantId: "org:dealer:db"
+      }),
+      START
+    );
+    expect(signup.startedAt).toBe(new Date(START).toISOString());
+    expect(Date.parse(signup.expiresAt!) - START).toBe(DEMO_TRIAL_MS);
+    // Notice counts down from signup and stays until the last day.
+    expect(toPublicDemoStatus(signup, START + 1000)).toMatchObject({ active: true, expired: false, daysRemaining: 14 });
+    expect(toPublicDemoStatus(signup, START + 10 * 24 * 60 * 60 * 1000)).toMatchObject({ daysRemaining: 4 });
+    expect(toPublicDemoStatus(signup, START + DEMO_TRIAL_MS - 1000)).toMatchObject({ active: true, daysRemaining: 1 });
+    // First sign-in on day 20: blocked, not a fresh 14 days.
+    const late = advanceDemoOnLogin(signup, START + 20 * 24 * 60 * 60 * 1000);
+    expect(late.blocked).toBe(true);
+    expect(demoBlocksAccess(signup, START + DEMO_TRIAL_MS)).toBe(true);
+    expect(demoSharedHierarchyVisible(signup, START + DEMO_TRIAL_MS)).toBe(false);
+    expect(demoSharedHierarchyNeedsRevoke(signup, START + DEMO_TRIAL_MS)).toBe(true);
+    expect(toPublicDemoStatus(signup, START + DEMO_TRIAL_MS)).toMatchObject({ active: false, expired: true, daysRemaining: 0 });
+  });
+
+  it("expires older records that were created but never started", () => {
+    const pending = createPendingDemoRecord({
+      userId: "user-3",
+      email: "old@example.com",
+      name: "Old",
+      nowIso: new Date(START).toISOString()
+    });
+    expect(pending.startedAt).toBeNull();
+    expect(demoBlocksAccess(pending, START + DEMO_TRIAL_MS + 1)).toBe(true);
+    expect(advanceDemoOnLogin(pending, START + DEMO_TRIAL_MS + 1).blocked).toBe(true);
+    const startedLate = advanceDemoOnLogin(pending, START + 5 * 24 * 60 * 60 * 1000).record!;
+    expect(startedLate.startedAt).toBe(new Date(START).toISOString());
+    expect(toPublicDemoStatus(pending, START + 5 * 24 * 60 * 60 * 1000)?.daysRemaining).toBe(9);
   });
 
   it("claims onboarding mail once and skips support when it is not configured", () => {

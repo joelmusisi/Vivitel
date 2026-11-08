@@ -40,7 +40,7 @@ const fr: Messages = {
     "Saisissez votre nom, votre e-mail, votre mot de passe, ainsi que l'organisation, le revendeur, la base de données et le site.",
   "Password must be at least 8 characters.": "Le mot de passe doit contenir au moins 8 caractères.",
   "Could not create the demo account.": "Impossible de créer le compte de démonstration.",
-  "Demo account created. Sign in to start your 14 days.": "Compte de démonstration créé. Connectez-vous pour démarrer vos 14 jours.",
+  "Demo account created. Your 14 days have started. Sign in to begin.": "Compte de démonstration créé. Vos 14 jours ont commencé. Connectez-vous pour commencer.",
   "Login token was not saved.": "Le jeton de connexion n'a pas été enregistré.",
   "Enter email and password.": "Saisissez l'e-mail et le mot de passe.",
   "Login failed.": "Échec de la connexion.",
