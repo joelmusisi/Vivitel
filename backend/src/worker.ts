@@ -186,6 +186,16 @@ import {
   readRawOperationalTenant
 } from "./shared/operationalProxyAuth";
 import {
+  deviceIdentifiers,
+  filterOperationalBody,
+  findOwnedDevice,
+  kvAccessDenial,
+  rowInSiteScope,
+  rowSite,
+  rowsInWriteBody,
+  type SiteScope
+} from "./shared/tenantAccess";
+import {
   deleteEntityOnVps,
   isOperationalD1Path,
   listRealtimePresenceFromVps,
@@ -202,7 +212,7 @@ import {
 } from "./shared/vpsOperationalProxy";
 import { parseForwardAllowlist, syncTraccarForwarding } from "./shared/traccarForwarding";
 import { readMaintenanceForWorker } from "./shared/maintenanceWorkerRead";
-import { buildRealtimeScope, sitesMatch } from "./realtime/realtimeScope";
+import { ALLOWED_SITES_HEADER, buildRealtimeScope, encodeAllowedSites, sitesMatch } from "./realtime/realtimeScope";
 import {
   MITAC_SOFTWARE_R2_KEY,
   MITAC_SOFTWARE_CONTENT_TYPE,
@@ -5219,6 +5229,183 @@ async function readRbacActorContext(request: Request, env: Env, tenantId: string
   };
 }
 
+type OperationalAccess = {
+  isAdmin: boolean;
+  /** Tenants the user holds (grants plus site assignments), exact ids. */
+  allowedTenants: string[];
+  /** Site names the caller is limited to in the checked tenant; null = every site. */
+  siteNames: string[] | null;
+};
+
+const OPERATIONAL_ACCESS_TTL_MS = 30_000;
+const OPERATIONAL_ACCESS_MAX_ENTRIES = 2_000;
+const operationalAccessCache = new Map<string, { at: number; value: OperationalAccess | null }>();
+
+/**
+ * Read-only rights check for operational traffic (proxied /d1 rows, /kv, /device, /ws).
+ * Same tenant rule as readRbacActorContext, but it never writes to D1 or KV: site-assignment
+ * tenants are merged in memory instead of being healed into rbac_user_tenants. Results are
+ * cached in this isolate's memory for 30 s so polling pages do not repeat the D1 reads.
+ * null = the caller may not use this tenant.
+ */
+async function readOperationalAccess(request: Request, env: Env, tenantId: string): Promise<OperationalAccess | null> {
+  const token = request.headers.get("x-api-key")?.trim() ?? "";
+  if (!token) return null;
+  const region = resolveRequestRegion(request);
+  const cacheKey = `${region}|${tenantId}|${token}`;
+  const now = Date.now();
+  const hit = operationalAccessCache.get(cacheKey);
+  if (hit && now - hit.at < OPERATIONAL_ACCESS_TTL_MS) return hit.value;
+
+  const value = await (async (): Promise<OperationalAccess | null> => {
+    const principal = await getPrincipal(request, env);
+    if (principal.kind === "admin") return { isAdmin: true, allowedTenants: [], siteNames: null };
+    if (principal.kind !== "user") return null;
+    const siteRefs = await readAllAssignedSiteRefsForUser(env, principal.userId);
+    const allowedTenants = Array.from(
+      new Set([...(await readAllowedTenantIdsForUser(env, principal.userId)), ...siteRefs.map((row) => row.tenantId)])
+    );
+    if (!tenantId) return { isAdmin: false, allowedTenants, siteNames: null };
+    const roleNames = (await readDatabaseRolesForUser(env, tenantId, principal.userId))
+      .map((row) => row.roleName)
+      .filter(Boolean);
+    const isTenantAdmin = roleNames.some((name) => isAdminLikeRoleName(name));
+    const isOwnSupport = isTenantAdmin || roleNames.some((name) => isOwnSupportLikeRoleName(name));
+    const isDealerSupport = roleNames.some((name) => isDealerSupportLikeRoleName(name));
+    const isDatabaseSupport = roleNames.some((name) => isDatabaseSupportLikeRoleName(name));
+    if (!actorCanAccessTenantId(allowedTenants, tenantId) && !isTenantAdmin && !isOwnSupport) return null;
+    // Same rule as allowedTraccarDeviceIdsForCaller: support roles see the whole tenant; other
+    // users with site assignments in it see only those sites.
+    const tenantWide = isTenantAdmin || isOwnSupport || isDealerSupport || isDatabaseSupport;
+    const siteNames = tenantWide
+      ? []
+      : siteRefs.filter((row) => row.tenantId === tenantId && row.siteName).map((row) => String(row.siteName));
+    return { isAdmin: false, allowedTenants, siteNames: siteNames.length ? siteNames : null };
+  })();
+
+  if (operationalAccessCache.size >= OPERATIONAL_ACCESS_MAX_ENTRIES) {
+    for (const [key, entry] of operationalAccessCache) {
+      if (now - entry.at >= OPERATIONAL_ACCESS_TTL_MS) operationalAccessCache.delete(key);
+    }
+    if (operationalAccessCache.size >= OPERATIONAL_ACCESS_MAX_ENTRIES) operationalAccessCache.clear();
+  }
+  operationalAccessCache.set(cacheKey, { at: now, value });
+  return value;
+}
+
+const OPERATIONAL_TABLE_BY_PREFIX: Array<[string, string]> = [
+  ["/d1/assets", "assets"],
+  ["/d1/cameras", "cameras"],
+  ["/d1/trips", "trips"],
+  ["/d1/warehouses", "warehouses"],
+  ["/d1/configuration-groups", "configuration_groups"],
+  ["/d1/bindings", "bindings"]
+];
+
+/**
+ * For a site-limited caller, refuse a write that touches rows on sites they do not have:
+ * rows in the body must be on their sites, an existing row being changed or deleted must be
+ * too, and tenant-wide operations (purge, delete without an id) are not theirs to make.
+ * Reads the current rows from the VPS; writes nothing.
+ */
+async function operationalWriteOutsideSites(
+  request: Request,
+  env: Env,
+  url: URL,
+  tenantId: string,
+  scope: SiteScope
+): Promise<Response | null> {
+  if (!scope.siteNames) return null;
+  const method = request.method.toUpperCase();
+  const entry = OPERATIONAL_TABLE_BY_PREFIX.find(
+    ([prefix]) => url.pathname === prefix || url.pathname.startsWith(`${prefix}/`)
+  );
+  // device-reporting-settings and anything else unlisted is tenant-wide configuration.
+  if (!entry) return json({ error: "Only tenant-wide users can change this setting." }, { status: 403 });
+  const [prefix, table] = entry;
+  const siteRequired = table === "assets";
+  if (url.searchParams.get("purge")) return json({ error: "Only tenant-wide users can purge." }, { status: 403 });
+
+  let bodyRows: Record<string, unknown>[] = [];
+  if (method !== "DELETE") {
+    const body = await request.clone().json().catch(() => null);
+    bodyRows = rowsInWriteBody(body);
+    if (bodyRows.some((row) => rowSite(row) && !rowInSiteScope(row, scope, { siteRequired: false }))) {
+      return json({ error: "That site is not assigned to you." }, { status: 403 });
+    }
+  }
+
+  const refs = new Set<string>();
+  for (const name of ["id", "imei", "registration"]) {
+    const value = String(url.searchParams.get(name) ?? "").trim();
+    if (value) refs.add(value);
+  }
+  const subPath = url.pathname.slice(prefix.length).split("/").filter(Boolean)[0];
+  if (subPath) {
+    try {
+      refs.add(decodeURIComponent(subPath));
+    } catch {
+      refs.add(subPath);
+    }
+  }
+  for (const row of bodyRows) {
+    for (const value of [row.id, row.assetId, row.imei]) {
+      const ref = String(value ?? "").trim();
+      if (ref) refs.add(ref);
+    }
+  }
+  if (method === "DELETE" && !refs.size) {
+    return json({ error: "Only tenant-wide users can delete without an id." }, { status: 403 });
+  }
+  if (!refs.size) return null;
+
+  const existing =
+    table === "bindings"
+      ? await listBindingsFromVps(env, tenantId, String(url.searchParams.get("type") ?? ""))
+      : await listEntitiesFromVps(env, table, tenantId);
+  if (!existing) return json({ error: "Origin server unavailable for operational storage" }, { status: 502 });
+  for (const row of existing) {
+    const ids = deviceIdentifiers(row);
+    if (!ids.some((id) => refs.has(id))) continue;
+    if (!rowInSiteScope(row, scope, { siteRequired })) {
+      return json({ error: "That record is on a site not assigned to you." }, { status: 403 });
+    }
+  }
+  return null;
+}
+
+/** Drop rows outside the caller's sites from a proxied operational JSON response. */
+async function scopeOperationalResponse(response: Response, scope: SiteScope): Promise<Response> {
+  if (!scope.siteNames || !response.ok) return response;
+  if (!String(response.headers.get("content-type") ?? "").includes("json")) return response;
+  const body = await response.json().catch(() => undefined);
+  if (body === undefined) return json({ error: "Origin server returned invalid JSON" }, { status: 502 });
+  const filtered = filterOperationalBody(body, scope);
+  if (filtered === null) return json({ error: "Not found" }, { status: 404 });
+  const headers = new Headers(response.headers);
+  for (const name of ["content-length", "content-encoding", "etag"]) headers.delete(name);
+  headers.set("content-type", "application/json; charset=utf-8");
+  return new Response(JSON.stringify(filtered), { status: response.status, headers });
+}
+
+/** The device a /device/* request is about: path id, else ?imei=, else body imei. */
+async function requestedDeviceId(request: Request, url: URL): Promise<string> {
+  const match = /^\/device\/([^/]+)(\/command)?$/.exec(url.pathname);
+  if (match && !CAMERA_DEVICE_VPS_PATHS.has(url.pathname)) {
+    try {
+      return decodeURIComponent(match[1]).trim();
+    } catch {
+      return match[1].trim();
+    }
+  }
+  const fromQuery = String(url.searchParams.get("imei") ?? "").trim();
+  if (fromQuery) return fromQuery;
+  const method = request.method.toUpperCase();
+  if (method === "GET" || method === "HEAD") return "";
+  const body = (await request.clone().json().catch(() => null)) as Record<string, unknown> | null;
+  return String(body?.imei ?? "").trim();
+}
+
 function roleIsAtOrAboveDealerSupport(name: string, standardKey: string): boolean {
   const key = String(standardKey ?? "").trim().toLowerCase();
   if (key === "admin" || key === "own-support" || key === "dealer-support") return true;
@@ -8140,8 +8327,8 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         if (auth) return auth;
         // The hub trusts the service key and joins whatever tenant it is told: only a caller
         // with rights on that tenant may open its socket.
-        const wsActor = await readRbacActorContext(authedRequest, env, tenantId);
-        if (!wsActor) return forbidden();
+        const wsAccess = await readOperationalAccess(authedRequest, env, tenantId);
+        if (!wsAccess) return forbidden();
         const principal = await getPrincipal(authedRequest, env);
         // requireApiKey already validated the token; never block the upgrade if principal
         // resolution lags (e.g. permanent API key variants).
@@ -8166,6 +8353,8 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           doHeaders.delete("authorization");
           doHeaders.set("x-tenant-id", doTenant);
           doHeaders.set("x-user-id", userId);
+          doHeaders.delete(ALLOWED_SITES_HEADER);
+          if (wsAccess.siteNames) doHeaders.set(ALLOWED_SITES_HEADER, encodeAllowedSites(wsAccess.siteNames));
           const stub = env.REALTIME_HUB.get(env.REALTIME_HUB.idFromName(doTenant));
           return stub.fetch(new Request(forwardUrl.toString(), { method: "GET", headers: doHeaders }));
         };
@@ -8179,6 +8368,9 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         headers.delete("authorization");
         headers.set("x-tenant-id", doTenant);
         headers.set("x-user-id", userId);
+        // Users limited to some sites of the tenant: the hub never widens past these.
+        headers.delete(ALLOWED_SITES_HEADER);
+        if (wsAccess.siteNames) headers.set(ALLOWED_SITES_HEADER, encodeAllowedSites(wsAccess.siteNames));
         headers.set("x-vivi-forwarded-by", "cloudflare-worker");
         const apiKey = String(env.API_KEY ?? env.API_KEY_PERMANENT ?? "").trim();
         if (apiKey) headers.set("x-api-key", apiKey);
@@ -8692,8 +8884,29 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
       if (isCameraDeviceVpsPath(url.pathname)) {
         const callerAuth = await requireApiKey(request, env);
         if (callerAuth) return callerAuth;
+        // The VPS queues settings/commands for whatever tenant and device it is told. Users may
+        // only reach devices of a tenant they hold, on their sites; platform keys (cameras, ops) all.
+        const deviceTenant = readRawOperationalTenant(request, url);
+        const deviceAccess = await readOperationalAccess(request, env, getTenantId(request, url));
+        if (!deviceAccess) return forbidden();
+        if (!deviceAccess.isAdmin) {
+          if (!deviceTenant) return badRequest("A tenant (x-tenant-id or ?tenant=) is required.");
+          const deviceId = await requestedDeviceId(request, url);
+          if (!deviceId) return badRequest("A device id or imei is required.");
+          const [tenantAssets, tenantCameras] = await Promise.all([
+            listEntitiesFromVps(env, "assets", deviceTenant),
+            listEntitiesFromVps(env, "cameras", deviceTenant)
+          ]);
+          const owned = findOwnedDevice(deviceId, tenantAssets ?? [], tenantCameras ?? [], {
+            siteNames: deviceAccess.siteNames
+          });
+          if (!owned) return forbidden();
+        }
         try {
-          const proxied = await proxyOperationalRequestToVps(request, env, { useServiceKey: true });
+          const proxied = await proxyOperationalRequestToVps(request, env, {
+            useServiceKey: true,
+            ...(deviceTenant ? { tenantId: deviceTenant, search: pinOperationalTenant(url, deviceTenant) } : {})
+          });
           if (proxied) return proxied;
         } catch (err: any) {
           return json({ error: "Origin server unavailable", message: String(err?.message ?? err ?? "") }, { status: 502 });
@@ -8710,21 +8923,29 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           // Sessions live in the worker (D1); the VPS only knows the service key.
           // Every method (reads too) needs a valid caller with rights on the named tenant;
           // only then is the request forwarded with the service key, pinned to that tenant.
+          const rights: { access: OperationalAccess | null } = { access: null };
           const access = await authorizeOperationalRequest({
             authenticate: () => requireApiKey(request, env),
-            resolveActor: (tenantId) => readRbacActorContext(request, env, tenantId),
+            resolveActor: async (tenantId) => (rights.access = await readOperationalAccess(request, env, tenantId)),
             storageTenantId: getTenantId(request, url),
             rawTenantId: readRawOperationalTenant(request, url),
             forbidden: () => forbidden(),
             badRequest: (message) => badRequest(message)
           });
           if (!access.ok) return access.response;
+          // Users limited to some sites of the tenant only see and change rows on those sites.
+          const siteScope: SiteScope = { siteNames: rights.access?.siteNames ?? null };
+          const method = request.method.toUpperCase();
+          if (siteScope.siteNames && method !== "GET" && method !== "HEAD") {
+            const outside = await operationalWriteOutsideSites(request, env, url, access.tenantId, siteScope);
+            if (outside) return outside;
+          }
           const proxied = await proxyOperationalRequestToVps(request, env, {
             useServiceKey: true,
             tenantId: access.tenantId,
             search: pinOperationalTenant(url, access.tenantId)
           });
-          if (proxied) return proxied;
+          if (proxied) return method === "GET" ? scopeOperationalResponse(proxied, siteScope) : proxied;
         } catch (err: any) {
           return json(
             {
@@ -15113,6 +15334,18 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             key = rawKey;
           }
           if (!key) return badRequest("Key is required.");
+          // Server-internal keys (sessions, password hashes, share links, …) are never reachable
+          // here, and a key scoped to a tenant/site needs rights on that tenant/site.
+          const kvAccess = await readOperationalAccess(request, env, getTenantId(request, url));
+          if (!kvAccess) return forbidden();
+          const kvDenied = kvAccessDenial({
+            key,
+            isAdmin: kvAccess.isAdmin,
+            checkedTenant: readRawOperationalTenant(request, url),
+            allowedTenants: kvAccess.allowedTenants,
+            siteNames: kvAccess.siteNames
+          });
+          if (kvDenied) return json({ error: kvDenied }, { status: 403 });
 
           if (request.method === "POST") {
             try {

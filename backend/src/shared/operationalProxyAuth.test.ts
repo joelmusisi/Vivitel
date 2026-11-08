@@ -242,7 +242,7 @@ describe("Worker wiring", () => {
     const source = readFileSync(new URL("../worker.ts", import.meta.url), "utf8");
     const start = source.indexOf('if (wsPath === "/ws" || wsPath === "/stream/ws" || wsPath === "/realtime/ws") {');
     const block = source.slice(start, start + 6000);
-    const check = block.indexOf("readRbacActorContext(authedRequest, env, tenantId)");
+    const check = block.indexOf("readOperationalAccess(authedRequest, env, tenantId)");
     expect(check).toBeGreaterThan(0);
     expect(check).toBeLessThan(block.indexOf('headers.set("x-api-key", apiKey)'));
   });

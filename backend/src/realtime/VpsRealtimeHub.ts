@@ -3,7 +3,15 @@ import type { Server as HttpsServer } from "https";
 import type { Express } from "express";
 import { WebSocketServer, WebSocket } from "ws";
 import { buildTraccarLivePayload, type TraccarLivePayload } from "./traccarLivePayload";
-import { alertInSite, buildRealtimeScope, inScope, type RealtimeScope } from "./realtimeScope";
+import {
+  ALLOWED_SITES_HEADER,
+  alertInSite,
+  buildRealtimeScope,
+  clampSocketSite,
+  inScope,
+  parseAllowedSites,
+  type RealtimeScope
+} from "./realtimeScope";
 import { isVerifiedRealtimeUser } from "./realtimeRouting";
 
 type RealtimeChannel = "live" | "streams" | "support";
@@ -14,6 +22,8 @@ type RealtimeSocket = WebSocket & {
   userLocked?: boolean;
   channels?: RealtimeChannel[];
   site?: string;
+  /** Sites a site-limited user may see (set by the Worker); undefined/null = whole tenant. */
+  allowedSites?: string[] | null;
   since?: string;
   watchId?: string;
   lastLiveHash?: string;
@@ -82,8 +92,13 @@ function sharedStreamsEvents(deps: VpsRealtimeHubDeps, scopeKey: string, scope: 
   return events;
 }
 
-async function scopeFor(deps: VpsRealtimeHubDeps, tenantId: string, site: string): Promise<RealtimeScope> {
-  const key = scopeKeyFor(tenantId, site);
+async function scopeFor(
+  deps: VpsRealtimeHubDeps,
+  tenantId: string,
+  site: string,
+  allowedSites: string[] | null = null
+): Promise<RealtimeScope> {
+  const key = `${scopeKeyFor(tenantId, site)}|${allowedSites ? allowedSites.join(",").toLowerCase() : "*"}`;
   const hit = scopeCache.get(key);
   if (hit && Date.now() - hit.at < SCOPE_CACHE_MS) return hit.scope;
   if (!traccarDevicesCache || Date.now() - traccarDevicesCache.at >= SCOPE_CACHE_MS) {
@@ -108,7 +123,7 @@ async function scopeFor(deps: VpsRealtimeHubDeps, tenantId: string, site: string
   } catch {
     assets = [];
   }
-  const scope = buildRealtimeScope(assets, traccarDevicesCache.devices, site);
+  const scope = buildRealtimeScope(assets, traccarDevicesCache.devices, site, allowedSites);
   if (scopeCache.size > 500) scopeCache.clear();
   scopeCache.set(key, { at: Date.now(), scope });
   return scope;
@@ -198,6 +213,7 @@ export function attachVpsRealtimeHub(
       client.tenantId = tenantId;
       client.userId = userId;
       client.userLocked = isVerifiedRealtimeUser(userId);
+      client.allowedSites = parseAllowedSites(request.headers[ALLOWED_SITES_HEADER]);
       client.channels = [];
       client.since = new Date().toISOString();
       sockets.add(client);
@@ -244,7 +260,7 @@ async function handleMessage(socket: RealtimeSocket, raw: string, deps: VpsRealt
           .filter((channel: string): channel is RealtimeChannel => ALLOWED_CHANNELS.has(channel as RealtimeChannel))
       : [];
     socket.channels = channels;
-    socket.site = String(message.site ?? "").trim();
+    socket.site = clampSocketSite(message.site, socket.allowedSites ?? null);
     if (message.userId && !socket.userLocked) socket.userId = String(message.userId).trim();
     if (channels.includes("support") && socket.userId && socket.tenantId) {
       persistPresence(deps.db, socket.tenantId, socket.userId);
@@ -286,8 +302,9 @@ async function sendUpdates(socket: RealtimeSocket, deps: VpsRealtimeHubDeps, for
   if (!tenantId || !socket.channels?.length || socket.readyState !== WebSocket.OPEN) return;
   let pushed = false;
   const site = String(socket.site ?? "").trim();
+  const allowedSites = socket.allowedSites ?? null;
   const needsScope = socket.channels.includes("live") || socket.channels.includes("streams");
-  const scope = needsScope ? await scopeFor(deps, tenantId, site) : null;
+  const scope = needsScope ? await scopeFor(deps, tenantId, site, allowedSites) : null;
 
   if (socket.channels.includes("live") && scope) {
     const payload = scopeLivePayload(await sharedLivePayload(deps), scope);
@@ -302,7 +319,7 @@ async function sendUpdates(socket: RealtimeSocket, deps: VpsRealtimeHubDeps, for
     if (telemetry.events.length) {
       socket.since = telemetry.newestAt;
       // Tenant rows already; with a site selected keep that site's devices only.
-      const events = site
+      const events = site || allowedSites
         ? telemetry.events.filter((event: any) => inScope(scope, event?.deviceId, event?.imei ?? event?.data?.imei))
         : telemetry.events;
       if (events.length) {
@@ -314,8 +331,11 @@ async function sendUpdates(socket: RealtimeSocket, deps: VpsRealtimeHubDeps, for
 
   if (socket.channels.includes("streams") && scope) {
     // Only this tenant/site's devices: never the whole shared Traccar server.
-    const events = await sharedStreamsEvents(deps, scopeKeyFor(tenantId, site), scope);
-    const alerts = readUserAlerts(deps.db, tenantId, socket.userId ?? "").filter((alert) => alertInSite(alert, site));
+    const streamsKey = `${scopeKeyFor(tenantId, site)}|${allowedSites ? allowedSites.join(",").toLowerCase() : "*"}`;
+    const events = await sharedStreamsEvents(deps, streamsKey, scope);
+    const alerts = readUserAlerts(deps.db, tenantId, socket.userId ?? "").filter((alert) =>
+      alertInSite(alert, site, allowedSites)
+    );
     // Like the Durable Object hub: send only on change; "tick" keeps an idle socket awake.
     const hash = JSON.stringify({
       events: events.map((event) => event?.id ?? event),
