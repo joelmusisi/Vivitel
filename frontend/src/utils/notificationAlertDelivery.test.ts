@@ -33,7 +33,7 @@ describe("notificationAlertDelivery", () => {
       }
     };
     expect(resolveUserAlertDeliveryForRow(row)).toEqual({ email: true, inApp: true, sms: true });
-    expect(buildTraccarNotificatorsForLibraryRow(row)).toBe("");
+    expect(buildTraccarNotificatorsForLibraryRow(row)).toBe("web");
   });
 
   it("never delivers when active message is not enabled", () => {

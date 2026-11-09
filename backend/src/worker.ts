@@ -33,6 +33,7 @@ import {
   isStandardRoleName,
   isSupportLikeRoleName
 } from "./shared/standardRoles";
+import { TRACCAR_USER_ALERT_NOTIFICATORS } from "./shared/notificationAlertDelivery";
 import { mergeRolePermissionRows } from "./shared/buttonPermissions";
 import { filterHierarchyForActorScope, validateAssignmentForRoleScope, validateAssignmentWithinActorAccess, tenantIdsWithinActorAccess, sitesWithinActorAccessForTenant, isActorAdminScope, resolveRoleScopeRules, canManageHierarchyLevel, type HierarchyAction, type HierarchySegment } from "./shared/roleScopeRules";
 import { handleHomeDashboardRequest } from "./shared/homeDashboardService";
@@ -1918,7 +1919,7 @@ const buildTraccarNotificationPayload = (bindingId: string, payload: Record<stri
     type: resolveType(),
     description,
     always: false,
-    notificators: "",
+    notificators: TRACCAR_USER_ALERT_NOTIFICATORS,
     commandId: 0,
     calendarId: 0,
     attributes: {

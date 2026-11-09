@@ -56,7 +56,7 @@ describe("demo Over Speeding notification → Traccar", () => {
 
   it("is an alarm notification Traccar does not deliver itself, linked per device", () => {
     expect(notification.type).toBe("alarm");
-    expect(notification.notificators).toBe("");
+    expect(notification.notificators).toBe("web");
     expect(notification.always).toBe(false);
     expect(attrs.viviSource).toBe("notification-library");
     expect(attrs.viviTenantId).toBe("demo-tenant");

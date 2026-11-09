@@ -32,9 +32,11 @@ import {
   loadDevicePositions,
   loadFleetDevices,
   loadAssetImeis,
+  loadNotificationFaults,
   runLimited,
   type FleetDeviceRow
 } from "../../utils/deviceHealthStatusApi";
+import type { NotificationFault } from "../../utils/traccarNotificationFaults";
 import { showToast } from "../../utils/toast";
 import {
   DIAG_FIELDS,
@@ -139,7 +141,12 @@ type ListRow = FleetDeviceRow & {
  * One row per IMEI (all sites, assigned or server-only): is the device talking to the server, how often, and
  * with what signal / power. "More" opens every raw packet and event for the selected window.
  */
+/** The list refreshes every minute; the notification check does not need to. */
+const NOTIFICATION_CHECK_MS = 10 * 60_000;
+
 export default function DeviceHealthStatus() {
+  const [notificationFaults, setNotificationFaults] = useState<Map<string, NotificationFault[]>>(() => new Map());
+  const notificationCheck = useRef({ at: 0, run: 0 });
   const [imeis, setImeis] = useState<string[]>([]);
   const [fleet, setFleet] = useState<FleetDeviceRow[]>([]);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
@@ -212,6 +219,15 @@ export default function DeviceHealthStatus() {
       setServerReachable(result.serverReachable);
       setStatus("ready");
       setLastLoadedAt(Date.now());
+      if (result.serverReachable && (options?.force || Date.now() - notificationCheck.current.at >= NOTIFICATION_CHECK_MS)) {
+        notificationCheck.current.at = Date.now();
+        const run = (notificationCheck.current.run += 1);
+        void loadNotificationFaults(result.rows)
+          .then((faults) => {
+            if (run === notificationCheck.current.run) setNotificationFaults(faults);
+          })
+          .catch(() => undefined);
+      }
     } catch {
       setStatus("error");
     } finally {
@@ -580,6 +596,14 @@ export default function DeviceHealthStatus() {
         </div>
       )}
 
+      {notificationFaults.size > 0 && (
+        <div className="device-health-error">
+          ⚠ {notificationFaults.size} {notificationFaults.size === 1 ? "device has" : "devices have"} a notification with an invalid
+          delivery channel. The tracking server throws an error when it fires, and a Status Online notification drops the device
+          straight after login. Flagged devices are marked in the list; open one to see which notification.
+        </div>
+      )}
+
       <section className="admin-panel">
         <div className="dhs-filter-bar">
           <div className="dhs-filter-group">
@@ -745,6 +769,11 @@ export default function DeviceHealthStatus() {
                         {row.imei}
                         {!row.onAsset && <div className="dhs-sub" title="Registered on the tracking server but not on any VIVI asset">server only</div>}
                         {row.source === "cmsv6" && <div className="dhs-sub" title="Standalone camera: status from the CMSV6 platform">CMSV6 camera</div>}
+                        {notificationFaults.has(row.imei) && (
+                          <div className="dhs-sub dhs-sub-bad" title="A linked notification has an invalid delivery channel. Open this device for details.">
+                            {notificationFaults.get(row.imei)!.some((fault) => fault.dropsAtLogin) ? "dropped at login" : "notification fault"}
+                          </div>
+                        )}
                       </td>
                       <td>
                         <span className={`dhs-state dhs-state-${row.health}`}>{HEALTH_STATE_LABEL[row.health]}</span>
@@ -946,6 +975,7 @@ export default function DeviceHealthStatus() {
           silentAfterMs={silentAfterMs}
           timeZone={timeZone}
           diagnostics={rows.find((row) => row.imei === modalImei)?.diag ?? null}
+          notificationFaults={notificationFaults.get(modalImei)}
           onClose={() => setModalImei(null)}
         />
       )}
