@@ -12,7 +12,7 @@ import {
   getTenantId
 } from "../utils/api";
 import { computeAssetDotStatus } from "../utils/assetStatus";
-import { cmsv6StandaloneDeviceId, isCms808LiveAsset, loadCms808DashboardRecords } from "../utils/cms808";
+import { cmsv6StandaloneDeviceId, cmsv6StandaloneSiteActive, isCms808LiveAsset, loadCms808DashboardRecords } from "../utils/cms808";
 import { notificationDisplayName } from "../utils/notificationDisplayName";
 import { loadNotificationPickerEventsForSite, type NotificationPickerEvent, readActiveSiteName } from "../utils/notificationLibraryStore";
 import { notificationToken, trackedNotificationMatcher, useTrackedNotifications } from "../utils/trackedNotifications";
@@ -315,13 +315,16 @@ const movementForEvent = (event: HistoryEvent): string => {
   return toText(data?.movement ?? attrs?.movement).toLowerCase();
 };
 
-const deviceKeyForEvent = (event: HistoryEvent): string => {
-  const imei = toText(event.imei || event.data?.imei);
-  if (imei) return `imei:${imei}`;
-  const assetId = toText(event.assetId || event.data?.assetId || event.data?.id);
-  if (assetId) return `asset:${assetId}`;
-  return "";
-};
+const cleanDeviceId = (value: unknown): string =>
+  toText(value).replace(/^cms808:/i, "").replace(/^0+/, "").toLowerCase();
+
+const idsForEvent = (event: HistoryEvent): unknown[] => [
+  event.imei,
+  event.data?.imei,
+  event.assetId,
+  event.data?.assetId,
+  event.data?.id
+];
 
 const fetchTelemetryHistory = async (from: Date, to: Date): Promise<HistoryEvent[]> => {
   try {
@@ -452,6 +455,25 @@ const deriveDashboardData = (
       alarmTrendByDay.set(day, (alarmTrendByDay.get(day) ?? 0) + 1);
     }
   }
+
+  // Telemetry history covers the whole account, so only this page's devices are counted.
+  const deviceKeyById = new Map<string, string>();
+  for (const row of devices) {
+    const key = pickDeviceKey(row);
+    if (!key) continue;
+    const record = row as DashboardRecord;
+    for (const id of [record.imei, record.cameraSerial, record.cameraId, record.assetId, record.deviceId, record.id]) {
+      const clean = cleanDeviceId(id);
+      if (clean) deviceKeyById.set(clean, key);
+    }
+  }
+  const deviceKeyForEvent = (event: HistoryEvent): string => {
+    for (const id of idsForEvent(event)) {
+      const key = deviceKeyById.get(cleanDeviceId(id));
+      if (key) return key;
+    }
+    return "";
+  };
 
   const onlineTrendByDay = new Map<string, Set<string>>();
   for (const day of dayKeys) onlineTrendByDay.set(day, new Set());
@@ -682,7 +704,12 @@ export default function VideoTelematicsDashboard() {
         ...(Array.isArray(cameraRows) ? cameraRows : []).filter(notFromCms)
       ]);
       setAlerts([...(Array.isArray(alertRows) ? alertRows : []), ...cmsAlarms]);
-      setHistory([...(Array.isArray(historyRows) ? historyRows : []), ...cmsHistory]);
+      // Standalone cameras report through CMSV6 only, never Traccar telemetry.
+      const standaloneSite = cmsv6StandaloneSiteActive();
+      const telemetryRows = (Array.isArray(historyRows) ? historyRows : []).filter(
+        (event) => !standaloneSite || !cmsDeviceIds.has(event.imei || event.assetId)
+      );
+      setHistory([...telemetryRows, ...cmsHistory]);
       setLastLoadedAt(Date.now());
       setLoading(false);
     };

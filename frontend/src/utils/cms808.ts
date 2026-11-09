@@ -11,7 +11,7 @@ import {
 } from "./api";
 import { movementFromSpeedKph } from "./assetTelemetryFields";
 import { isCms808Server, isTraccarOnlyServer } from "./regionServers";
-import { cmsv6AlarmDisplayName } from "./cmsv6AlarmTypes";
+import { allMappedCmsv6ArmTypes, cmsv6AlarmDisplayName } from "./cmsv6AlarmTypes";
 import { siteScopesMatch } from "./scopeIsolation";
 import { readScopeNaming } from "./selectionScope";
 import { readActiveSiteName, readActiveTenantId } from "./tenantContext";
@@ -1787,7 +1787,62 @@ export async function loadCms808LiveStream(devIdno: string, channel = 1): Promis
   return { streamUrl, playerKind };
 }
 
+const cmsv6AlarmMs = (alarm: Record<string, unknown>): number => {
+  const iso = text(alarm.createdAt);
+  return iso ? Date.parse(iso) : parseCms808TimeMs(alarm.bTime ?? alarm.time ?? alarm.gpsTime ?? alarm.gt);
+};
+
+const cmsv6AlarmCode = (alarm: Record<string, unknown>): unknown =>
+  alarm.armType ?? alarm.alarmType ?? alarm.atp ?? alarm.type;
+
+/** Live rows first; a stored alarm of the same type within a minute is the same alarm. */
+export function mergeCmsv6DashboardAlarms(
+  live: Record<string, unknown>[],
+  stored: Record<string, unknown>[]
+): Record<string, unknown>[] {
+  const merged = live.slice();
+  for (const alarm of stored) {
+    const atMs = cmsv6AlarmMs(alarm);
+    const code = text(cmsv6AlarmCode(alarm));
+    if (merged.some((row) => text(cmsv6AlarmCode(row)) === code && Math.abs(cmsv6AlarmMs(row) - atMs) <= 60_000)) continue;
+    merged.push(alarm);
+  }
+  return merged;
+}
+
+const CMSV6_DASHBOARD_ALARM_CACHE_MS = 2 * 60 * 1000;
+const cmsv6DashboardAlarmCache = new Map<string, { until: number; value: Record<string, unknown>[] }>();
+
+/**
+ * Standalone cameras off ZA. The platform's default alarm list has no AI / video codes, so every
+ * mapped type is requested, and alarms the cron stored are added for history past platform limits.
+ */
+async function loadCmsv6StandaloneDashboardAlarms(device: string, from: Date, to: Date): Promise<Record<string, unknown>[]> {
+  const cacheKey = `${readActiveTenantId()}|${device}|${from.getTime()}|${to.getTime()}`;
+  const cached = cmsv6DashboardAlarmCache.get(cacheKey);
+  if (cached && cached.until > Date.now()) return cached.value;
+  const [live, stored] = await Promise.all([
+    loadCms808AlarmsPaged(device, from, to, allMappedCmsv6ArmTypes().join(",")).catch(() => []),
+    callCmsv6<{ events?: Array<{ createdAt?: string; alarm?: Record<string, unknown> }> }>(
+      `/cmsv6/alarm-events?devIdno=${encodeURIComponent(device)}&from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}`
+    )
+      .then((result) =>
+        (Array.isArray(result?.events) ? result.events : [])
+          .filter((event) => event?.alarm && typeof event.alarm === "object")
+          .map((event) => ({ ...(event.alarm as Record<string, unknown>), createdAt: event.createdAt }))
+      )
+      .catch(() => [] as Record<string, unknown>[])
+  ]);
+  const value = mergeCmsv6DashboardAlarms(live, stored).map((alarm) => {
+    const atMs = cmsv6AlarmMs(alarm);
+    return { ...alarm, armType: cmsv6AlarmCode(alarm), ...(Number.isFinite(atMs) ? { bTime: new Date(atMs).toISOString() } : {}) };
+  });
+  cmsv6DashboardAlarmCache.set(cacheKey, { until: Date.now() + CMSV6_DASHBOARD_ALARM_CACHE_MS, value });
+  return value;
+}
+
 export async function loadCms808DashboardRecords(from: Date, to: Date) {
+  const standaloneSite = cmsv6StandaloneSiteActive();
   const vehicles = await loadCms808VehiclesForActiveHierarchy();
   const settled = await Promise.all(
     vehicles.slice(0, 20).map(async (vehicle) => {
@@ -1796,7 +1851,9 @@ export async function loadCms808DashboardRecords(from: Date, to: Date) {
       const device = text(vehicle.devIdno || vehicle.deviceId);
       const plate = text(vehicle.vehiIdno) || device;
       const [rows, mileage] = await Promise.all([
-        device ? loadCms808Alarms(device, from, to).catch(() => []) : Promise.resolve([]),
+        device
+          ? (standaloneSite ? loadCmsv6StandaloneDashboardAlarms(device, from, to) : loadCms808Alarms(device, from, to)).catch(() => [])
+          : Promise.resolve([]),
         plate ? loadCms808MileageDetail(plate, from, to, device).catch(() => []) : Promise.resolve([])
       ]);
       // Trips become activity points so the online trend and work-time charts have real data.
