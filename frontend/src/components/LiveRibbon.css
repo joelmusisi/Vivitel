@@ -1,0 +1,131 @@
+.live-ribbon {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #ffffff;
+  box-shadow: 0 -4px 14px rgba(15, 23, 42, 0.06);
+  overflow: hidden;
+}
+
+.live-ribbon-badge {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #dc2626;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  animation: live-ribbon-pulse 1.6s ease-in-out infinite;
+}
+
+.live-ribbon-viewport {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+}
+
+.live-ribbon-track {
+  display: flex;
+  width: max-content;
+  animation-name: live-ribbon-scroll;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+.live-ribbon:hover .live-ribbon-track,
+.live-ribbon:focus-within .live-ribbon-track {
+  animation-play-state: paused;
+}
+
+/* A short list still fills the ribbon, so the loop never shows blank space beside it. */
+.live-ribbon-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 8px;
+  min-width: 100vw;
+}
+
+.live-ribbon-item {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid #e2e8f0;
+  border-left-width: 4px;
+  background: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.live-ribbon-item.is-clickable {
+  cursor: pointer;
+}
+
+.live-ribbon-item.is-active {
+  background: #eff6ff;
+  border-color: #2563eb;
+}
+
+.live-ribbon-device {
+  border-left-width: 1px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-weight: 500;
+}
+
+.live-ribbon-up { color: #15803d; }
+.live-ribbon-down { color: #b91c1c; }
+.live-ribbon-warn { color: #b45309; }
+
+@keyframes live-ribbon-scroll {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+
+@keyframes live-ribbon-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-ribbon-track { animation: none; }
+  .live-ribbon-viewport { overflow-x: auto; }
+}
+
+[data-theme="dark"] .live-ribbon,
+[data-theme="dark"] .live-ribbon-item {
+  background: #0f172a;
+  border-color: #334155;
+  color: #e2e8f0;
+}
+
+/* Matches the Vehicle Viewer's navy cards in either app theme. */
+.live-ribbon-navy,
+[data-theme="dark"] .live-ribbon-navy {
+  border-color: rgba(148, 163, 184, 0.25);
+  background: linear-gradient(120deg, rgba(7, 18, 46, 0.98), rgba(8, 26, 70, 0.98));
+  box-shadow: 0 -8px 24px rgba(3, 7, 31, 0.35);
+}
+
+.live-ribbon-navy .live-ribbon-item,
+[data-theme="dark"] .live-ribbon-navy .live-ribbon-item {
+  background: rgba(15, 23, 42, 0.7);
+  border-color: rgba(148, 163, 184, 0.28);
+  color: #e2e8f0;
+}
+
+.live-ribbon-navy .live-ribbon-up,
+[data-theme="dark"] .live-ribbon-navy .live-ribbon-up { color: #86efac; }
+.live-ribbon-navy .live-ribbon-down,
+[data-theme="dark"] .live-ribbon-navy .live-ribbon-down { color: #fca5a5; }
+.live-ribbon-navy .live-ribbon-warn,
+[data-theme="dark"] .live-ribbon-navy .live-ribbon-warn { color: #fcd34d; }
