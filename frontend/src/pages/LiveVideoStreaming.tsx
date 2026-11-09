@@ -13,6 +13,7 @@ import {
   type LiveVideoSessionResponse
 } from "../utils/api";
 import { subscribeScopeChange } from "../utils/tenantContext";
+import { useLiveStreamOnline } from "../utils/liveStreamOnline";
 import {
   cms808HierarchyActive,
   cms808StreamsNotOnAssets,
@@ -514,6 +515,7 @@ const saveCameraAssetBindings = async (mappings: CameraAssetBinding[]) => {
 
 export default function LiveVideoStreaming({ embed = false }: LiveVideoStreamingProps) {
   const navigate = useNavigate();
+  const isStreamOnline = useLiveStreamOnline();
   const [streamAssets, setStreamAssets] = useState<StreamAsset[]>(initialAssets);
   const [allAssets, setAllAssets] = useState<AssetOption[]>([]);
   const [allStandaloneCameras, setAllStandaloneCameras] = useState<CameraOption[]>([]);
@@ -1154,7 +1156,14 @@ export default function LiveVideoStreaming({ embed = false }: LiveVideoStreaming
                     aria-label={`Select ${asset.description}`}
                   />
                 </div>
-                <div className="live-stream-cell">{asset.description}</div>
+                <div className="live-stream-cell live-stream-asset">
+                  <span className="live-stream-dot-slot">
+                    {isStreamOnline(asset) && (
+                      <span className="status-dot status-online" role="img" aria-label="Online" title="Online" />
+                    )}
+                  </span>
+                  <span>{asset.description}</span>
+                </div>
                 <div className="live-stream-cell">{asset.registration}</div>
                 {Array.from({ length: maxChannelCount }, (_, index) => {
                   const channelNumber = index + 1;

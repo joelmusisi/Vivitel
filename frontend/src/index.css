@@ -24240,6 +24240,24 @@ label.vivi-required-missing select,
   border-top: 1px solid rgba(15, 23, 42, 0.06);
 }
 
+.live-stream-asset {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* Fixed width so names stay lined up whether or not a row has a dot. */
+.live-stream-dot-slot {
+  flex: 0 0 10px;
+  display: inline-flex;
+}
+
+.live-stream-dot-slot .status-dot {
+  width: 10px;
+  height: 10px;
+}
+
 .live-stream-head {
   background: #f8fafc;
   font-weight: 700;
