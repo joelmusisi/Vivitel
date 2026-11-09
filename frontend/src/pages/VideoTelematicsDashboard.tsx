@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import LiveRibbon, { type LiveRibbonItem } from "../components/LiveRibbon";
+import NotificationPickerModal, { type NotificationPickerRow } from "../components/NotificationPickerModal";
 import ScheduleDateTimePicker from "../components/ScheduleDateTimePicker";
 import { BreakdownRing, RankedBars, TrendChart } from "../components/VehicleViewerCharts";
 import {
@@ -12,6 +13,9 @@ import {
 } from "../utils/api";
 import { computeAssetDotStatus } from "../utils/assetStatus";
 import { cmsv6StandaloneDeviceId, isCms808LiveAsset, loadCms808DashboardRecords } from "../utils/cms808";
+import { notificationDisplayName } from "../utils/notificationDisplayName";
+import { loadNotificationPickerEventsForSite, type NotificationPickerEvent, readActiveSiteName } from "../utils/notificationLibraryStore";
+import { notificationToken, trackedNotificationMatcher, useTrackedNotifications } from "../utils/trackedNotifications";
 import { formatAgo, formatWorkHours, listDayKeys, localDayKey } from "../utils/vtDashboardCharts";
 import "../index.css";
 
@@ -54,13 +58,15 @@ type DerivedDashboardData = {
   offlineRate: number;
   alarmTypes: RankedPoint[];
   deviceExceptions: RankedPoint[];
-  alarmCountByDevice: RankedPoint[];
   workTime: RankedPoint[];
   alarmTrend: TrendPoint[];
   onlineTrend: TrendPoint[];
   devices: DeviceActivity[];
   recentAlerts: RecentAlert[];
   alertsInRange: number;
+  /** Notifications in the period that the tracked selection leaves out. */
+  alertsHidden: number;
+  seenAlertTypes: string[];
 };
 
 const toText = (value: unknown): string => String(value ?? "").trim();
@@ -235,48 +241,6 @@ const weekAgoStr = () => {
 };
 
 // ─── Sub-components ──────────────────────────────────────────────────────────
-interface NotifSelectorProps {
-  /** null means every type is shown. */
-  enabled: Set<string> | null;
-  options: string[];
-  onSave: (next: Set<string> | null) => void;
-  onClose: () => void;
-}
-
-function NotifSelectorModal({ enabled, options, onSave, onClose }: NotifSelectorProps) {
-  const [draft, setDraft] = useState(() => new Set(enabled ?? options));
-  const toggle = (name: string) => {
-    setDraft(prev => {
-      const next = new Set(prev);
-      if (next.has(name)) next.delete(name); else next.add(name);
-      return next;
-    });
-  };
-  return (
-    <div className="vt-modal-overlay" onClick={onClose}>
-      <div className="vt-modal" onClick={e => e.stopPropagation()}>
-        <div className="vt-modal-header">
-          <span>Select Notifications to Display</span>
-          <button className="vt-modal-close" onClick={onClose}>✕</button>
-        </div>
-        <p className="vt-modal-hint">Selections are saved per account independently.</p>
-        <div className="vt-modal-list">
-          {options.map(name => (
-            <label key={name} className="vt-modal-item">
-              <input type="checkbox" checked={draft.has(name)} onChange={() => toggle(name)} />
-              <span>{name}</span>
-            </label>
-          ))}
-        </div>
-        <div className="vt-modal-footer">
-          <button className="vt-modal-btn vt-modal-btn-secondary" onClick={onClose}>Cancel</button>
-          <button className="vt-modal-btn vt-modal-btn-primary" onClick={() => { onSave(options.every(name => draft.has(name)) ? null : draft); onClose(); }}>Save</button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 interface ContainerPrefsModalProps {
   prefs: ContainerPrefs;
   onSave: (next: ContainerPrefs) => void;
@@ -421,13 +385,14 @@ const fallbackDashboardData = (days: string[]): DerivedDashboardData => {
     offlineRate: 0,
     alarmTypes: [],
     deviceExceptions: [],
-    alarmCountByDevice: [],
     workTime: [],
     alarmTrend: dates,
     onlineTrend: dates,
     devices: [],
     recentAlerts: [],
-    alertsInRange: 0
+    alertsInRange: 0,
+    alertsHidden: 0,
+    seenAlertTypes: []
   };
 };
 
@@ -472,14 +437,13 @@ const deriveDashboardData = (
     return !Number.isFinite(ms) || daysInRange.has(localDayKey(ms));
   });
 
-  const alarmTypes = groupByCount(alertsInRange.map((alert) => labelForAlertType(alert)));
-  const deviceExceptions = groupByCount(alertsInRange.map((alert) => labelForAlertDevice(alert)));
-  const alarmCountByDevice = groupByCount(
-    alertsInRange.filter((alert) => isTypeShown(labelForAlertType(alert))).map((alert) => labelForAlertDevice(alert))
-  );
+  const trackedAlerts = alertsInRange.filter((alert) => isTypeShown(labelForAlertType(alert)));
+
+  const alarmTypes = groupByCount(trackedAlerts.map((alert) => labelForAlertType(alert)));
+  const deviceExceptions = groupByCount(trackedAlerts.map((alert) => labelForAlertDevice(alert)));
 
   const alarmTrendByDay = new Map(dayKeys.map((day) => [day, 0]));
-  for (const alert of alertsInRange) {
+  for (const alert of trackedAlerts) {
     const stamp = createdAtForAlert(alert);
     const ms = toMs(stamp);
     if (!Number.isFinite(ms)) continue;
@@ -559,7 +523,6 @@ const deriveDashboardData = (
     offlineRate: percentage(offline, total),
     alarmTypes,
     deviceExceptions,
-    alarmCountByDevice,
     workTime,
     alarmTrend,
     onlineTrend,
@@ -568,7 +531,7 @@ const deriveDashboardData = (
       const seen = [record.lastSeen, record.lastPosition, record.lastTrip].map(toMs).filter(Number.isFinite);
       return { label: pickDeviceLabel(row), online: isOnlineRow(row), lastSeenMs: seen.length ? Math.max(...seen) : null };
     }),
-    recentAlerts: alertsInRange
+    recentAlerts: trackedAlerts
       .map((alert) => ({
         device: labelForAlertDevice(alert),
         type: labelForAlertType(alert),
@@ -577,7 +540,9 @@ const deriveDashboardData = (
       .filter((alert) => Number.isFinite(alert.atMs))
       .sort((a, b) => b.atMs - a.atMs)
       .slice(0, 8),
-    alertsInRange: alertsInRange.length
+    alertsInRange: trackedAlerts.length,
+    alertsHidden: alertsInRange.length - trackedAlerts.length,
+    seenAlertTypes: Array.from(new Set(alertsInRange.map((alert) => labelForAlertType(alert))))
   };
 };
 
@@ -635,23 +600,25 @@ export default function VideoTelematicsDashboard() {
     setShowDatePickerModal(false);
   };
 
-  // ── Notification selector (per-account) ─────────────────────────────────
-  // No saved choice means every type is shown, so real notifications are never hidden by default.
-  const [enabledNotifs, setEnabledNotifs] = useState<Set<string> | null>(() => {
-    try {
-      const raw = localStorage.getItem(storageKey("enabledNotifs"));
-      if (raw) return new Set(JSON.parse(raw) as string[]);
-    } catch { /* ignore */ }
-    return null;
-  });
-  const [showNotifSelector, setShowNotifSelector] = useState(false);
+  // ── Tracked notifications, shared with every page that has a notification picker ──
+  const { tokens: trackedTokens, commit: commitTracked } = useTrackedNotifications();
+  const isTracked = useMemo(() => trackedNotificationMatcher(trackedTokens), [trackedTokens]);
+  const [showNotifPicker, setShowNotifPicker] = useState(false);
+  const [notifDraft, setNotifDraft] = useState<Set<string>>(() => new Set());
+  const [boundNotifs, setBoundNotifs] = useState<NotificationPickerEvent[]>([]);
 
-  const saveNotifs = (next: Set<string> | null) => {
-    setEnabledNotifs(next);
-    try {
-      if (next) localStorage.setItem(storageKey("enabledNotifs"), JSON.stringify([...next]));
-      else localStorage.removeItem(storageKey("enabledNotifs"));
-    } catch { /* ignore */ }
+  useEffect(() => {
+    if (!showNotifPicker) return;
+    let cancelled = false;
+    loadNotificationPickerEventsForSite(readActiveSiteName())
+      .then((rows) => { if (!cancelled) setBoundNotifs(rows); })
+      .catch(() => { if (!cancelled) setBoundNotifs([]); });
+    return () => { cancelled = true; };
+  }, [showNotifPicker]);
+
+  const openNotifPicker = () => {
+    setNotifDraft(new Set(trackedTokens));
+    setShowNotifPicker(true);
   };
 
   // ── Container prefs ──────────────────────────────────────────────────────
@@ -739,9 +706,8 @@ export default function VideoTelematicsDashboard() {
     if (loading && assets.length === 0 && cameras.length === 0 && alerts.length === 0) {
       return fallbackDashboardData(dayKeys);
     }
-    const isTypeShown = (type: string) => !enabledNotifs || enabledNotifs.has(type);
-    return deriveDashboardData(assets, cameras, alerts, history, dayKeys, isTypeShown);
-  }, [assets, cameras, alerts, history, loading, dayKeys, enabledNotifs]);
+    return deriveDashboardData(assets, cameras, alerts, history, dayKeys, isTracked);
+  }, [assets, cameras, alerts, history, loading, dayKeys, isTracked]);
 
   const stats = useMemo(() => {
     const ofTotal = `of ${data.total.toLocaleString()} devices`;
@@ -753,15 +719,38 @@ export default function VideoTelematicsDashboard() {
     ];
   }, [data.alertsInRange, data.offline, data.offlineRate, data.online, data.onlineRate, data.total]);
 
-  // Apply the notification selection and top-N prefs to the derived data
-  const shownAlarmTypes = useMemo(
-    () => data.alarmTypes.filter((item) => !enabledNotifs || enabledNotifs.has(item.label)),
-    [data.alarmTypes, enabledNotifs]
-  );
-  const notifOptions = useMemo(
-    () => [...new Set([...VT_NOTIFICATION_TYPES, ...data.alarmTypes.map((item) => item.label)])],
-    [data.alarmTypes]
-  );
+  // Two source names can share one "VIVI Vision" name, so counts are combined by what people see.
+  const alarmTypeRows = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of data.alarmTypes) {
+      const label = notificationDisplayName(item.label);
+      counts.set(label, (counts.get(label) ?? 0) + item.value);
+    }
+    return Array.from(counts, ([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value);
+  }, [data.alarmTypes]);
+
+  const notifPickerRows = useMemo<NotificationPickerRow[]>(() => {
+    const rows = new Map<string, NotificationPickerRow>();
+    const add = (name: string, eventType: string) => {
+      const id = notificationToken(name);
+      if (id && !rows.has(id)) rows.set(id, { id, name, eventType });
+    };
+    for (const row of boundNotifs) add(row.name, row.eventType);
+    for (const name of VT_NOTIFICATION_TYPES) add(name, "Video");
+    for (const name of data.seenAlertTypes) add(name, "Video");
+    return Array.from(rows.values()).sort((a, b) =>
+      notificationDisplayName(a.name).localeCompare(notificationDisplayName(b.name))
+    );
+  }, [boundNotifs, data.seenAlertTypes]);
+
+  const saveNotifPicker = () => {
+    commitTracked(
+      notifPickerRows.map((row) => row.name),
+      notifPickerRows.filter((row) => notifDraft.has(row.id)).map((row) => row.name)
+    );
+    setShowNotifPicker(false);
+  };
+
   const topDeviceExceptions = data.deviceExceptions.slice(0, prefs.devsTopN);
   const topWorkTime = data.workTime.slice(0, prefs.workTimeTopN);
 
@@ -770,10 +759,11 @@ export default function VideoTelematicsDashboard() {
 
   const rangeLabel = `${dateFrom} to ${dateTo}`;
   const emptyMessage = (what: string) => (loading ? "Loading…" : `No ${what} from ${rangeLabel}.`);
-  // Only a saved selection can hide notifications, and the message says how to bring them back.
-  const selectionEmptyMessage = data.alarmTypes.length
-    ? `Your selection hides all ${data.alertsInRange.toLocaleString()} notifications in this period. Click "Select" to change it.`
-    : emptyMessage("notifications");
+  // Only a tracked selection can hide notifications, and the message says how to change it.
+  const alertEmptyMessage = (what: string) =>
+    !loading && data.alertsHidden > 0
+      ? `Your tracked notifications leave out all ${data.alertsHidden.toLocaleString()} notifications in this period. Use the Notifications button to change them.`
+      : emptyMessage(what);
 
   // Built from what this page has already loaded for the selected scope, so it adds no data calls.
   const ribbonItems = useMemo<LiveRibbonItem[]>(() => {
@@ -791,7 +781,7 @@ export default function VideoTelematicsDashboard() {
     const seenText = (device: DeviceActivity) =>
       device.lastSeenMs === null ? "no contact yet" : formatAgo(device.lastSeenMs, lastLoadedAt);
     for (const alert of data.recentAlerts) {
-      items.push({ text: `⚠ ${alert.device} · ${alert.type} · ${formatAgo(alert.atMs, lastLoadedAt)}`, device: true, tone: "warn" });
+      items.push({ text: `⚠ ${alert.device} · ${notificationDisplayName(alert.type)} · ${formatAgo(alert.atMs, lastLoadedAt)}`, device: true, tone: "warn" });
     }
     const newestFirst = (a: DeviceActivity, b: DeviceActivity) => (b.lastSeenMs ?? 0) - (a.lastSeenMs ?? 0);
     const online = data.devices.filter((device) => device.online).sort(newestFirst).slice(0, 12);
@@ -811,12 +801,23 @@ export default function VideoTelematicsDashboard() {
 
   return (
     <div className="page video-telematicss-page">
-      {showNotifSelector && (
-        <NotifSelectorModal
-          enabled={enabledNotifs}
-          options={notifOptions}
-          onSave={saveNotifs}
-          onClose={() => setShowNotifSelector(false)}
+      {showNotifPicker && (
+        <NotificationPickerModal
+          title="Select notifications"
+          rows={notifPickerRows}
+          selected={notifDraft}
+          emptyMessage="No notifications match this filter."
+          onToggle={(id) =>
+            setNotifDraft((current) => {
+              const next = new Set(current);
+              if (next.has(id)) next.delete(id);
+              else next.add(id);
+              return next;
+            })
+          }
+          onSelectAll={(ids) => setNotifDraft(new Set(ids))}
+          onCancel={() => setShowNotifPicker(false)}
+          onConfirm={saveNotifPicker}
         />
       )}
       {showPrefsModal && (
@@ -868,6 +869,19 @@ export default function VideoTelematicsDashboard() {
             </div>
             <div className="vt-quick-links">
               <button
+                className="vt-quick-link vt-notif-btn"
+                type="button"
+                onClick={openNotifPicker}
+                title="Choose which notifications to track. Applies on every page."
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                  <path d="M18 16v-5a6 6 0 1 0-12 0v5l-2 2h16l-2-2z" />
+                  <path d="M9.5 20a2.5 2.5 0 0 0 5 0" />
+                </svg>
+                Notifications
+                <span className="vt-notif-count">{trackedTokens.size || "All"}</span>
+              </button>
+              <button
                 className="vt-quick-link vt-customize-btn"
                 type="button"
                 onClick={() => setShowPrefsModal(true)}
@@ -908,7 +922,7 @@ export default function VideoTelematicsDashboard() {
               chartStyle={prefs.trendChart}
               tone="green"
               unit={["notification", "notifications"]}
-              emptyMessage={emptyMessage("notifications")}
+              emptyMessage={alertEmptyMessage("notifications")}
               label="Notifications per day"
             />
           </div>
@@ -930,43 +944,27 @@ export default function VideoTelematicsDashboard() {
           <div className="vt-card">
             <div className="vt-card-title">
               Notification Type Statistics Top {prefs.notifTopN}
-              <button
-                className="vt-card-action-btn"
-                onClick={() => setShowNotifSelector(true)}
-                title="Select which notifications to show"
-                type="button"
-              >
-                ☰ Select
-              </button>
             </div>
-            {shownAlarmTypes.length === 0 ? (
-              <div className="vt-empty-state">{selectionEmptyMessage}</div>
+            {alarmTypeRows.length === 0 ? (
+              <div className="vt-empty-state">{alertEmptyMessage("notifications")}</div>
             ) : (
-              <BreakdownRing items={shownAlarmTypes} topN={prefs.notifTopN} caption="notifications" />
+              <BreakdownRing items={alarmTypeRows} topN={prefs.notifTopN} caption="notifications" />
             )}
           </div>
           <div className="vt-card">
             <div className="vt-card-title">
               Device Notification Count Top {prefs.notifTopN}
-              <button
-                className="vt-card-action-btn"
-                onClick={() => setShowNotifSelector(true)}
-                title="Select which notifications to show"
-                type="button"
-              >
-                ☰ Select
-              </button>
             </div>
-            {data.alarmCountByDevice.length === 0 ? (
-              <div className="vt-empty-state">{selectionEmptyMessage}</div>
+            {data.deviceExceptions.length === 0 ? (
+              <div className="vt-empty-state">{alertEmptyMessage("notifications")}</div>
             ) : (
-              <BreakdownRing items={data.alarmCountByDevice} topN={prefs.notifTopN} caption="notifications" />
+              <BreakdownRing items={data.deviceExceptions} topN={prefs.notifTopN} caption="notifications" />
             )}
           </div>
           <div className="vt-card">
             <div className="vt-card-title">Top {prefs.devsTopN} Devices Exception</div>
             {topDeviceExceptions.length === 0 ? (
-              <div className="vt-empty-state">{emptyMessage("exceptions")}</div>
+              <div className="vt-empty-state">{alertEmptyMessage("exceptions")}</div>
             ) : (
               <RankedBars items={topDeviceExceptions} tone="blue" />
             )}

@@ -1,3 +1,4 @@
+import { notificationDisplayName } from "../../utils/notificationDisplayName";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import SortableColumnHeader from "../../components/SortableColumnHeader";
 import { useColumnSort } from "../../hooks/useColumnSort";
@@ -2634,7 +2635,7 @@ export default function Libraries({
                             setEditingNotificationOriginal(row.description);
                           }}
                         >
-                          {row.description}
+                          {notificationDisplayName(row.description)}
                         </button>
                       </div>
                       <div>{row.type}</div>

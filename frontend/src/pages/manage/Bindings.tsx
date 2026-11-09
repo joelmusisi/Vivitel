@@ -1,3 +1,4 @@
+import { notificationDisplayName } from "../../utils/notificationDisplayName";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import SortableColumnHeader from "../../components/SortableColumnHeader";
@@ -3391,7 +3392,7 @@ export default function Bindings() {
                 const isMon = monitoredEventsInclude(bindingDraft.monitoredEvents, n.description);
                 return (
                   <div key={n.description} style={{ display: 'grid', gridTemplateColumns: '1fr 160px 140px 80px', gap: 8, padding: '6px 0', alignItems: 'center' }}>
-                    <div style={{ color: '#065f46' }}>{n.description}</div>
+                    <div style={{ color: '#065f46' }}>{notificationDisplayName(n.description)}</div>
                     <div style={{ color: '#374151' }}>{n.type}</div>
                     <div style={{ color: '#6b7280' }}>{n.availability}</div>
                     <div>

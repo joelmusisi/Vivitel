@@ -30621,6 +30621,34 @@ label.vivi-required-missing select,
   background: #6366f1;
 }
 
+/* ── Notifications picker button ───────────────────────────── */
+.vt-notif-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.vt-notif-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+.vt-notif-count {
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #38bdf8;
+  color: #04122e;
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-align: center;
+}
+
+/* The picker is a light card inside this dark page. */
+.video-telematicss-page .video-assets-card {
+  color: #0f172a;
+}
+
 /* ── Card action button (Select notifications) ─────────────── */
 .vt-card-title {
   display: flex;
