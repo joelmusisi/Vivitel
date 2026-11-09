@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
 import LiveRibbon, { type LiveRibbonItem } from "../components/LiveRibbon";
 import ScheduleDateTimePicker from "../components/ScheduleDateTimePicker";
 import { BreakdownRing, RankedBars, TrendChart } from "../components/VehicleViewerCharts";
@@ -583,7 +582,6 @@ const deriveDashboardData = (
 };
 
 export default function VideoTelematicsDashboard() {
-  const navigate = useNavigate();
   const [now, setNow] = useState(() => new Date());
   const [loading, setLoading] = useState(true);
   const [assets, setAssets] = useState<DashboardRecord[]>([]);
@@ -869,15 +867,6 @@ export default function VideoTelematicsDashboard() {
               </button>
             </div>
             <div className="vt-quick-links">
-              <button className="vt-quick-link" type="button" onClick={() => navigate("/Track/videos/video-gallery")}>
-                Video gallery
-              </button>
-              <button className="vt-quick-link" type="button" onClick={() => navigate("/Track/videos/live-video-streaming")}>
-                Live video streaming
-              </button>
-              <button className="vt-quick-link" type="button" onClick={() => navigate("/Track/videos/device-remote-actions")}>
-                Device Remote Actions
-              </button>
               <button
                 className="vt-quick-link vt-customize-btn"
                 type="button"

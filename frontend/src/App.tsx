@@ -554,36 +554,6 @@ export function App() {
             element={renderProtectedRoute(r.path, customComponents[r.path], r.title, r.description, contextEpoch)}
           />
         ))}
-        <Route
-          path="/Track/videos/video-gallery"
-          element={renderProtectedRoute(
-            "/Track/videos/video-gallery",
-            customComponents["/Track/videos/video-gallery"],
-            "Video gallery",
-            "Loading page",
-            contextEpoch
-          )}
-        />
-        <Route
-          path="/Track/videos/live-video-streaming"
-          element={renderProtectedRoute(
-            "/Track/videos/live-video-streaming",
-            customComponents["/Track/videos/live-video-streaming"],
-            "Live video streaming",
-            "Loading page",
-            contextEpoch
-          )}
-        />
-        <Route
-          path="/Track/videos/device-remote-actions"
-          element={renderProtectedRoute(
-            "/Track/videos/device-remote-actions",
-            customComponents["/Track/videos/device-remote-actions"],
-            "Device remote actions",
-            "Loading page",
-            contextEpoch
-          )}
-        />
         <Route path="/Track/videos/808-gps" element={<Navigate to="/Track/videos/dashboard" replace />} />
         <Route path="*" element={<PageShell title="Not Found" description="The requested page does not exist." />} />
       </Routes>
