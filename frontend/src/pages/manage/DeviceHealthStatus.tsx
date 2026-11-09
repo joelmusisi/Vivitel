@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import LiveRibbon, { type LiveRibbonItem } from "../../components/LiveRibbon";
 import DeviceHealthStatusModal, { TrendBadge, downloadText } from "../../components/DeviceHealthStatusModal";
 import { getSiteTimeZoneSettings, resolveTimeZoneForSite, SITE_TIME_ZONE_SETTINGS_UPDATED_EVENT } from "../../utils/api";
 import { readActiveSiteName } from "../../utils/tenantContext";
@@ -523,9 +524,14 @@ export default function DeviceHealthStatus() {
   const loadedAgo = lastLoadedAt ? formatDuration(now - lastLoadedAt) : null;
   // Bottom ribbon: status counts, then the latest activity (newest communication first, then the longest silent).
   const tickerItems = useMemo(() => {
-    const items: Array<{ text: string; filter?: StatusFilter; imei?: string; tone?: "up" | "down" }> = (
+    const items: LiveRibbonItem[] = (
       ["all", "online", "delayed", "silent", "never", "unregistered"] as StatusFilter[]
-    ).map((key) => ({ text: `${key === "all" ? "All" : HEALTH_STATE_LABEL[key]} ${counts[key].toLocaleString()}`, filter: key }));
+    ).map((key) => ({
+      text: `${key === "all" ? "All" : HEALTH_STATE_LABEL[key]} ${counts[key].toLocaleString()}`,
+      className: `dhs-filter-${key}`,
+      active: statusFilter === key,
+      onClick: () => setStatusFilter(key)
+    }));
     const describe = (row: ListRow) => {
       const power = attrNum(row.position, POWER_KEYS);
       const signal = attrNum(row.position, SIGNAL_KEYS);
@@ -549,10 +555,16 @@ export default function DeviceHealthStatus() {
       .filter((row) => row.health === "silent")
       .sort((a, b) => (a.lastCommunicationMs ?? 0) - (b.lastCommunicationMs ?? 0))
       .slice(0, 8);
-    for (const row of latestActive) items.push({ text: `▲ ${describe(row)}`, imei: row.imei, tone: "up" });
-    for (const row of silent) items.push({ text: `▼ ${describe(row)}`, imei: row.imei, tone: "down" });
+    const deviceItem = (row: ListRow, arrow: string, tone: "up" | "down"): LiveRibbonItem => ({
+      text: `${arrow} ${describe(row)}`,
+      device: true,
+      tone,
+      onClick: () => setModalImei(row.imei)
+    });
+    for (const row of latestActive) items.push(deviceItem(row, "▲", "up"));
+    for (const row of silent) items.push(deviceItem(row, "▼", "down"));
     return items;
-  }, [siteRows, counts, now]);
+  }, [siteRows, counts, now, statusFilter]);
 
   const filterChips: Array<{ key: StatusFilter; label: string }> = [
     { key: "all", label: "All" },
@@ -886,40 +898,7 @@ export default function DeviceHealthStatus() {
         </div>
       </section>
 
-      <div className="dhs-ticker" aria-label="Live device status" title="Hover to pause · click a status to filter">
-        <span className="dhs-ticker-badge">LIVE</span>
-        <div className="dhs-ticker-viewport">
-          <div className="dhs-ticker-track" style={{ animationDuration: `${Math.max(30, tickerItems.length * 6)}s` }}>
-            {[0, 1].map((copy) => (
-              <div className="dhs-ticker-group" key={copy} aria-hidden={copy === 1}>
-                {tickerItems.map((item, index) =>
-                  item.filter ? (
-                    <button
-                      key={`${copy}-${index}`}
-                      type="button"
-                      tabIndex={copy === 1 ? -1 : 0}
-                      className={`dhs-ticker-item dhs-filter-${item.filter}${statusFilter === item.filter ? " is-active" : ""}`}
-                      onClick={() => setStatusFilter(item.filter!)}
-                    >
-                      {item.text}
-                    </button>
-                  ) : (
-                    <button
-                      key={`${copy}-${index}`}
-                      type="button"
-                      tabIndex={copy === 1 ? -1 : 0}
-                      className={`dhs-ticker-item dhs-ticker-device dhs-ticker-${item.tone}`}
-                      onClick={() => item.imei && setModalImei(item.imei)}
-                    >
-                      {item.text}
-                    </button>
-                  )
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
+      <LiveRibbon items={tickerItems} label="Live device status" title="Hover to pause · click a status to filter" />
 
       {bulkOpen && (
         <div className="assets-add-modal" role="dialog" aria-modal="true" aria-label="Bulk IMEI search">

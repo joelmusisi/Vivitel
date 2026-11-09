@@ -89,7 +89,13 @@ const manualChunks = (id: string): string | undefined => {
 };
 
 export default defineConfig({
-  plugins: [cmsv6DevMiddleware(), react()],
+  plugins: [
+    cmsv6DevMiddleware({
+      apiTarget: API_TARGET,
+      regionHost: (id: string) => (isRegionId(id) ? REGION_SERVERS[id].host : "")
+    }),
+    react()
+  ],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "src"),

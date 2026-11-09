@@ -1,3 +1,4 @@
+import { notificationDisplayName } from "../../utils/notificationDisplayName";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import VTLoader from "../../components/VTLoader";
 import SortableColumnHeader from "../../components/SortableColumnHeader";
@@ -1098,7 +1099,7 @@ export default function DeviceAlertsAdmin() {
                             checked={checked}
                             onChange={() => toggleDraftListValue("selectedNotifications", label)}
                           />
-                          <span>{label}</span>
+                          <span>{notificationDisplayName(label)}</span>
                         </label>
                       );
                     })}

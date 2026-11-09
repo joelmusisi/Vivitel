@@ -1,3 +1,5 @@
+import { notificationDisplayName } from "../utils/notificationDisplayName";
+import { notificationToken, useTrackedNotifications } from "../utils/trackedNotifications";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import VTLoader from "../components/VTLoader";
 import ReactDOM from "react-dom";
@@ -2650,12 +2652,45 @@ export default function TripTimeline() {
 
   const notificationIdToRowKey = useMemo(() => buildNotificationIdToRowKey(notifications), [notifications]);
 
+  const { tokens: trackedNotificationTokens, commit: commitTrackedNotifications } = useTrackedNotifications();
+  const hadTrackedNotificationsRef = useRef(false);
+  const ignitionDefaultIds = () =>
+    ["Ignition on", "Ignition off"]
+      .map((label) => resolveNotificationIdByLabel(notificationCatalog, label))
+      .filter((id): id is string => Boolean(id));
+
+  // Picks made on any page show here. The ignition defaults below stay on this page only.
+  useEffect(() => {
+    if (!notifications.length) return;
+    if (trackedNotificationTokens.size === 0) {
+      if (hadTrackedNotificationsRef.current) setSelectedNotifications(ignitionDefaultIds());
+      hadTrackedNotificationsRef.current = false;
+      return;
+    }
+    hadTrackedNotificationsRef.current = true;
+    const matched = notifications
+      .filter((row) => trackedNotificationTokens.has(notificationToken(row.name)))
+      .map((row) => row.id);
+    if (!matched.length) return;
+    setSelectedNotifications((current) =>
+      current.length === matched.length && current.every((id) => matched.includes(id)) ? current : matched
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notifications, trackedNotificationTokens]);
+
+  const commitNotificationSelection = (ids: string[]) => {
+    if (!ids.length) hadTrackedNotificationsRef.current = false;
+    setSelectedNotifications(ids);
+    commitTrackedNotifications(
+      notifications.map((row) => row.name),
+      notifications.filter((row) => ids.includes(row.id)).map((row) => row.name)
+    );
+  };
+
   useEffect(() => {
     if (selectedNotifications.length > 0) return;
     // Seed only ignition on/off when nothing is selected — not the full catalog mock list.
-    const defaults = ["Ignition on", "Ignition off"]
-      .map((label) => resolveNotificationIdByLabel(notificationCatalog, label))
-      .filter((id): id is string => Boolean(id));
+    const defaults = ignitionDefaultIds();
     if (defaults.length) setSelectedNotifications(defaults);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [notificationCatalog]);
@@ -2746,7 +2781,7 @@ export default function TripTimeline() {
         const span = spans.find((entry) => queryTimeMs >= entry.startMs && queryTimeMs <= entry.endMs);
         if (!span) continue;
         hits.set(row.key, {
-          notifName: notifications.find((n) => n.id === span.event.id)?.name ?? row.label,
+          notifName: notificationDisplayName(notifications.find((n) => n.id === span.event.id)?.name ?? row.label),
           startAt: new Date(span.startMs).toISOString(),
           endAt: new Date(span.endMs).toISOString(),
           durationMs: Math.max(0, span.endMs - span.startMs),
@@ -2762,7 +2797,7 @@ export default function TripTimeline() {
       if (!matched) continue;
       const durationSec = Math.max(1, Math.round((matched.event.durationMinutes ?? 0) * 60) || 1);
       hits.set(row.key, {
-        notifName: notifications.find((n) => n.id === matched.event.id)?.name ?? row.label,
+        notifName: notificationDisplayName(notifications.find((n) => n.id === matched.event.id)?.name ?? row.label),
         startAt: matched.event.at,
         durationMs: durationSec * 1000,
         location: matched.event.location,
@@ -2823,7 +2858,7 @@ export default function TripTimeline() {
     () =>
       groupTimelineRows(visibleTimelineRows).map(({ group, rows }) => ({
         group,
-        rows: rows.map((row) => ({ ...row, label: timelineRowDisplayLabel(row.label) }))
+        rows: rows.map((row) => ({ ...row, label: notificationDisplayName(timelineRowDisplayLabel(row.label)) }))
       })),
     [visibleTimelineRows]
   );
@@ -2897,21 +2932,21 @@ export default function TripTimeline() {
                           return (
                             <div className="trip-timeline-row" key={row.key}>
                               <div className="trip-timeline-bar trip-timeline-bar--labeled trip-timeline-bar--events">
-                                <span className="trip-timeline-inline-label" title={row.label}>{row.label}</span>
+                                <span className="trip-timeline-inline-label" title={notificationDisplayName(row.label)}>{notificationDisplayName(row.label)}</span>
                                 {row.renderMode === "continuous"
                                   ? continuousSpans.map((span, index) => (
                                     <TimelineEventBar
                                       key={`${row.key}-span-${span.startMs}-${index}`}
                                       span={span}
                                       rowKey={row.key}
-                                      notifName={notifications.find((n) => n.id === span.event.id)?.name ?? row.label}
+                                      notifName={notificationDisplayName(notifications.find((n) => n.id === span.event.id)?.name ?? row.label)}
                                     />
                                   ))
                                   : rowEvents.map((event, index) => (
                                     <TimelineEventMarker
                                       key={`${row.key}-${event.at}-${index}`}
                                       event={event}
-                                      notifName={notifications.find((n) => n.id === event.id)?.name ?? row.label}
+                                      notifName={notificationDisplayName(notifications.find((n) => n.id === event.id)?.name ?? row.label)}
                                       variant={row.markerVariant}
                                       leftPct={eventLeftPercentInWindow(event.at, timelineWindow.windowStart, timelineWindow.windowEnd)}
                                     />
@@ -3917,9 +3952,9 @@ export default function TripTimeline() {
                           checked={filteredNotifications.length > 0 && filteredNotifications.every(n => selectedNotifications.includes(n.id))}
                           onChange={e => {
                             if (e.target.checked) {
-                              setSelectedNotifications(sel => Array.from(new Set([...sel, ...filteredNotifications.map(n => n.id)])));
+                              commitNotificationSelection(Array.from(new Set([...selectedNotifications, ...filteredNotifications.map(n => n.id)])));
                             } else {
-                              setSelectedNotifications(sel => sel.filter(id => !filteredNotifications.some(n => n.id === id)));
+                              commitNotificationSelection(selectedNotifications.filter(id => !filteredNotifications.some(n => n.id === id)));
                             }
                           }}
                           style={{ marginRight: 6 }}
@@ -3938,14 +3973,14 @@ export default function TripTimeline() {
                             type="checkbox"
                             checked={selectedNotifications.includes(n.id)}
                             onChange={e => {
-                              setSelectedNotifications(sel =>
+                              commitNotificationSelection(
                                 e.target.checked
-                                  ? [...sel, n.id]
-                                  : sel.filter(id => id !== n.id)
+                                  ? [...selectedNotifications, n.id]
+                                  : selectedNotifications.filter(id => id !== n.id)
                               );
                             }}
                           />
-                          {n.name}
+                          {notificationDisplayName(n.name)}
                         </label>
                       </td>
                     </tr>

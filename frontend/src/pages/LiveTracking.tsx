@@ -97,6 +97,9 @@ import {
   readActiveSiteName
 } from "../utils/notificationLibraryStore";
 import { locationLibraryRows } from "../data/locationLibrary";
+import NotificationPickerModal from "../components/NotificationPickerModal";
+import { notificationDisplayName } from "../utils/notificationDisplayName";
+import { notificationToken, useTrackedNotifications } from "../utils/trackedNotifications";
 import {
   buildRouteDistanceKm,
   computePeriodConsumedFuelLitres,
@@ -754,12 +757,7 @@ const shortestAngularDelta = (from: number, to: number) => {
   return delta;
 };
 
-const normalizeNotificationToken = (value: unknown) =>
-  String(value ?? "")
-    .trim()
-    .toLowerCase()
-    .replace(/[_-]+/g, " ")
-    .replace(/\s+/g, " ");
+const normalizeNotificationToken = notificationToken;
 
 const trailBearingDegrees = (from: { lat: number; lng: number }, to: { lat: number; lng: number }) => {
   const fromLat = (from.lat * Math.PI) / 180;
@@ -2344,7 +2342,6 @@ export default function LiveTracking() {
     }
   });
   const [showEventsModal, setShowEventsModal] = useState(false);
-  const [eventFilter, setEventFilter] = useState("");
   const [selectedEvents, setSelectedEvents] = useState<Set<string>>(() => {
     if (typeof window === "undefined") return new Set();
     try {
@@ -2362,6 +2359,7 @@ export default function LiveTracking() {
   const selectionTouchedRef = useRef(false);
   const [locations, setLocations] = useState<LocationRow[]>(STATIC_LOCATIONS);
   const [events, setEvents] = useState<EventRow[]>([]);
+  const { tokens: trackedNotificationTokens, commit: commitTrackedNotifications } = useTrackedNotifications();
   const [activeDrawTool, setActiveDrawTool] = useState<GeoShape["type"] | null>(null);
   const [shapes, setShapes] = useState<GeoShape[]>([]);
   const [drawingShape, setDrawingShape] = useState<GeoShape | null>(null);
@@ -2922,12 +2920,14 @@ export default function LiveTracking() {
 
   useEffect(() => {
     if (events.length === 0) return;
-    const allowed = new Set(events.map((row) => row.id));
-    setSelectedEvents((current) => {
-      const next = new Set([...current].filter((id) => allowed.has(id)));
-      return next.size === current.size ? current : next;
-    });
-  }, [events]);
+    // The shared selection decides what is ticked here; ids no longer on the list drop out.
+    const next = new Set(
+      events.filter((row) => trackedNotificationTokens.has(notificationToken(row.name))).map((row) => row.id)
+    );
+    setSelectedEvents((current) =>
+      current.size === next.size && [...current].every((id) => next.has(id)) ? current : next
+    );
+  }, [events, trackedNotificationTokens]);
 
   // SSE subscription to telemetry stream -> update markers in real-time.
   // Paused while WebSocket live channel is connected (WS is primary).
@@ -3571,12 +3571,6 @@ export default function LiveTracking() {
     }
     return [...byId.values()];
   }, [locations, customLocations, selectedLocations]);
-
-  const filteredEvents = events.filter((evt) => {
-    const query = eventFilter.trim().toLowerCase();
-    if (!query) return true;
-    return evt.name.toLowerCase().includes(query) || evt.eventType.toLowerCase().includes(query);
-  });
 
   const selectedNotificationTokens = useMemo(() => {
     const tokens = new Set<string>();
@@ -4659,13 +4653,19 @@ export default function LiveTracking() {
     });
   };
 
+  const commitSelectedEvents = (ids: Set<string>) => {
+    setSelectedEvents(ids);
+    commitTrackedNotifications(
+      events.map((row) => row.name),
+      events.filter((row) => ids.has(row.id)).map((row) => row.name)
+    );
+  };
+
   const toggleEvent = (id: string) => {
-    setSelectedEvents((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+    const next = new Set(selectedEvents);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    commitSelectedEvents(next);
   };
 
   const toggleAsset = (id: string) => {
@@ -8431,7 +8431,7 @@ export default function LiveTracking() {
                               </div>
                               <div className="easytrack-popup-row">
                                 <span>Notification</span>
-                                <strong>{matchedNotification.labels.join(", ") || "Unknown"}</strong>
+                                <strong>{matchedNotification.labels.map(notificationDisplayName).join(", ") || "Unknown"}</strong>
                               </div>
                               <div className="easytrack-popup-row">
                                 <span>Date and time</span>
@@ -8526,7 +8526,7 @@ export default function LiveTracking() {
                             </div>
                             <div className="easytrack-popup-row">
                               <span>Notification</span>
-                              <strong>{point.labels.join(", ") || "Unknown"}</strong>
+                              <strong>{point.labels.map(notificationDisplayName).join(", ") || "Unknown"}</strong>
                             </div>
                             <div className="easytrack-popup-row">
                               <span>Date and time</span>
@@ -8586,7 +8586,7 @@ export default function LiveTracking() {
                           </div>
                           <div className="easytrack-popup-row">
                             <span>Event</span>
-                            <strong>{point.labels.join(", ") || "Notification-triggered recording"}</strong>
+                            <strong>{point.labels.map(notificationDisplayName).join(", ") || "Notification-triggered recording"}</strong>
                           </div>
                           <div className="easytrack-popup-row">
                             <span>Date and time</span>
@@ -9533,84 +9533,16 @@ export default function LiveTracking() {
             </div>
           )}
           {showEventsModal && (
-            <div className="video-assets-modal" role="dialog" aria-modal="true" aria-label="Select alerts">
-              <div className="video-assets-card">
-                <div className="video-assets-header">
-                  <span>Select alerts</span>
-                  <button
-                    className="video-assets-close"
-                    type="button"
-                    aria-label="Close"
-                    onClick={() => setShowEventsModal(false)}
-                  >
-                    ×
-                  </button>
-                </div>
-                <div className="video-assets-body">
-                  <div className="video-assets-panel">
-                    <input
-                      className="video-assets-filter"
-                      placeholder="Filter"
-                      value={eventFilter}
-                      onChange={(event) => setEventFilter(event.target.value)}
-                    />
-                    <div className="video-assets-table">
-                      <div className="video-assets-row video-assets-row-alerts video-assets-head">
-                        <div className="video-assets-cell">
-                          <input
-                            type="checkbox"
-                            aria-label="Select all alerts"
-                            checked={
-                              filteredEvents.length > 0 &&
-                              filteredEvents.every((row) => selectedEvents.has(row.id))
-                            }
-                            onChange={(event) => {
-                              if (event.target.checked) {
-                                setSelectedEvents(new Set(filteredEvents.map((row) => row.id)));
-                              } else {
-                                setSelectedEvents(new Set());
-                              }
-                            }}
-                          />
-                        </div>
-                        <div className="video-assets-cell">Alert</div>
-                        <div className="video-assets-cell">Type</div>
-                      </div>
-                      {filteredEvents.length === 0 ? (
-                        <div className="video-assets-row video-assets-empty">
-                          <div className="video-assets-empty-text">
-                            No bound notifications for this site. Add events in Control → Bindings → Notifications Bindings.
-                          </div>
-                        </div>
-                      ) : (
-                        filteredEvents.map((row) => (
-                          <div key={row.id} className="video-assets-row video-assets-row-alerts video-assets-data">
-                            <div className="video-assets-cell">
-                              <input
-                                type="checkbox"
-                                aria-label={`Select ${row.name}`}
-                                checked={selectedEvents.has(row.id)}
-                                onChange={() => toggleEvent(row.id)}
-                              />
-                            </div>
-                            <div className="video-assets-cell" title={row.name}>{row.name}</div>
-                            <div className="video-assets-cell" title={row.eventType}>{row.eventType}</div>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-                </div>
-                <div className="video-assets-actions">
-                  <button type="button" className="video-assets-cancel" onClick={() => setShowEventsModal(false)}>
-                    Cancel
-                  </button>
-                  <button type="button" className="video-assets-select" onClick={() => setShowEventsModal(false)}>
-                    Select
-                  </button>
-                </div>
-              </div>
-            </div>
+            <NotificationPickerModal
+              title="Select alerts"
+              rows={events}
+              selected={selectedEvents}
+              emptyMessage="No bound notifications for this site. Add events in Control → Bindings → Notifications Bindings."
+              onToggle={toggleEvent}
+              onSelectAll={(ids) => commitSelectedEvents(new Set(ids))}
+              onCancel={() => setShowEventsModal(false)}
+              onConfirm={() => setShowEventsModal(false)}
+            />
           )}
           {showAssetDetailsModal && liveDetailsAsset && (
             <div className="assets-add-modal" role="dialog" aria-modal="true" aria-label="Asset details">

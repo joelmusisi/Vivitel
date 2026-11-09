@@ -100,6 +100,33 @@ async function proxyUpstream(req, pathname, method, body) {
   }
 }
 
+const SKIP_FORWARD_HEADERS = new Set(["host", "connection", "content-length", "accept-encoding", "origin"]);
+
+/** Sends a request to the real server unchanged and returns its exact answer, errors included. */
+async function forwardToServer(req, res, pathname, method, body, options) {
+  const search = String(req.url ?? "").includes("?") ? `?${String(req.url).split("?").slice(1).join("?")}` : "";
+  const headers = {};
+  for (const [key, value] of Object.entries(req.headers)) {
+    if (!SKIP_FORWARD_HEADERS.has(key) && value !== undefined) headers[key] = Array.isArray(value) ? value.join(", ") : value;
+  }
+  const query = new URL(req.url ?? "/", "http://127.0.0.1").searchParams;
+  const regionHost = options.regionHost(pickHeader(req, "x-vivi-region").toLowerCase() || text(query.get("region")).toLowerCase());
+  const origin = regionHost ? `https://${regionHost}` : pickHeader(req, "origin");
+  if (origin) headers.origin = origin;
+  try {
+    const response = await fetch(`${options.apiTarget}${pathname}${search}`, {
+      method,
+      headers,
+      body: method === "GET" || method === "HEAD" ? undefined : JSON.stringify(body ?? {})
+    });
+    res.statusCode = response.status;
+    res.setHeader("content-type", response.headers.get("content-type") || "application/json; charset=utf-8");
+    res.end(await response.text());
+  } catch (error) {
+    sendJson(res, 503, { ok: false, error: String(error?.message ?? error) || "API unavailable" });
+  }
+}
+
 async function loginPlatform(account, password) {
   const user = text(account) || text(process.env.CMSV6_ACCOUNT) || text(process.env.VITE_CMSV6_ACCOUNT);
   const pass = text(password) || text(process.env.CMSV6_PASSWORD) || text(process.env.VITE_CMSV6_PASSWORD);
@@ -166,7 +193,11 @@ function buildLiveUrls(devIdno, channel = 0, jsession = "") {
   };
 }
 
-export function cmsv6DevMiddleware() {
+/**
+ * The local stand-in below only knows the Karongo test camera. Every other site's request goes
+ * to the real server, so standalone cameras behave locally as they do when deployed.
+ */
+export function cmsv6DevMiddleware(options) {
   return {
     name: "cmsv6-dev-middleware",
     configureServer(server) {
@@ -180,6 +211,11 @@ export function cmsv6DevMiddleware() {
         const method = String(req.method ?? "GET").toUpperCase();
         const query = Object.fromEntries(new URL(req.url ?? "/", "http://127.0.0.1").searchParams.entries());
         const body = method === "GET" || method === "HEAD" ? {} : await readBody(req);
+        const site = text(query.site ?? body.site ?? pickHeader(req, "x-site-name"));
+        if (site && site.toLowerCase() !== KNOWN_VEHICLE.company.toLowerCase()) {
+          await forwardToServer(req, res, pathname, method, body, options);
+          return;
+        }
         const device = text(query.devIdno ?? body.devIdno ?? query.did ?? body.did);
         const plate = text(query.vehiIdno ?? body.vehiIdno ?? query.vid ?? body.vid);
 

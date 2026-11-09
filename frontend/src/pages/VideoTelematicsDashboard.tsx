@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { useNavigate } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState } from "react";
+import LiveRibbon, { type LiveRibbonItem } from "../components/LiveRibbon";
+import NotificationPickerModal, { type NotificationPickerRow } from "../components/NotificationPickerModal";
 import ScheduleDateTimePicker from "../components/ScheduleDateTimePicker";
+import { BreakdownRing, RankedBars, TrendChart } from "../components/VehicleViewerCharts";
 import {
   buildApiUrl,
   getAlertsFromApi,
@@ -10,7 +12,11 @@ import {
   getTenantId
 } from "../utils/api";
 import { computeAssetDotStatus } from "../utils/assetStatus";
-import { cmsv6StandaloneDeviceId, isCms808LiveAsset, loadCms808DashboardRecords } from "../utils/cms808";
+import { cmsv6StandaloneDeviceId, cmsv6StandaloneSiteActive, isCms808LiveAsset, loadCms808DashboardRecords } from "../utils/cms808";
+import { notificationDisplayName } from "../utils/notificationDisplayName";
+import { loadNotificationPickerEventsForSite, type NotificationPickerEvent, readActiveSiteName } from "../utils/notificationLibraryStore";
+import { notificationToken, trackedNotificationMatcher, useTrackedNotifications } from "../utils/trackedNotifications";
+import { formatAgo, formatWorkHours, listDayKeys, localDayKey } from "../utils/vtDashboardCharts";
 import "../index.css";
 
 type DashboardRecord = Record<string, unknown>;
@@ -32,6 +38,18 @@ type RankedPoint = {
   value: number;
 };
 
+type DeviceActivity = {
+  label: string;
+  online: boolean;
+  lastSeenMs: number | null;
+};
+
+type RecentAlert = {
+  device: string;
+  type: string;
+  atMs: number;
+};
+
 type DerivedDashboardData = {
   total: number;
   online: number;
@@ -40,10 +58,15 @@ type DerivedDashboardData = {
   offlineRate: number;
   alarmTypes: RankedPoint[];
   deviceExceptions: RankedPoint[];
-  alarmCountByDevice: RankedPoint[];
   workTime: RankedPoint[];
   alarmTrend: TrendPoint[];
   onlineTrend: TrendPoint[];
+  devices: DeviceActivity[];
+  recentAlerts: RecentAlert[];
+  alertsInRange: number;
+  /** Notifications in the period that the tracked selection leaves out. */
+  alertsHidden: number;
+  seenAlertTypes: string[];
 };
 
 const toText = (value: unknown): string => String(value ?? "").trim();
@@ -120,22 +143,12 @@ const percentage = (value: number, total: number): number => {
 };
 
 const formatShortDate = (isoDate: string): string => {
-  const dt = new Date(`${isoDate}T00:00:00.000Z`);
+  const dt = new Date(`${isoDate}T00:00:00`);
   if (Number.isNaN(dt.getTime())) return isoDate;
   return dt.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 };
 
 type VideoDatePickerTarget = "from" | "to";
-
-const getLastNDates = (days: number): string[] => {
-  const out: string[] = [];
-  const now = new Date();
-  for (let i = days - 1; i >= 0; i -= 1) {
-    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - i));
-    out.push(d.toISOString().slice(0, 10));
-  }
-  return out;
-};
 
 const groupByCount = (labels: string[]): RankedPoint[] => {
   const counts = new Map<string, number>();
@@ -198,19 +211,6 @@ const VT_NOTIFICATION_TYPES = [
   "DVR Error detected",
 ];
 
-const DEFAULT_ENABLED_NOTIFICATIONS = new Set([
-  "Ai: Driver distraction",
-  "Ai: Driver fatigue - eye closing",
-  "Ai: Driver fatigue - yawning",
-  "Ai: Driver not wearing seatbelt",
-  "Ai: Driver smoking",
-  "Ai: Forward collision warning",
-  "Ai: Lane departure warning",
-  "Ai: Speed sign overspeeding",
-  "Ai: Video loss",
-  "DVR Error detected",
-]);
-
 type TopN = 5 | 10 | 20;
 type ChartType = "line" | "bar";
 
@@ -241,46 +241,6 @@ const weekAgoStr = () => {
 };
 
 // ─── Sub-components ──────────────────────────────────────────────────────────
-interface NotifSelectorProps {
-  enabled: Set<string>;
-  onSave: (next: Set<string>) => void;
-  onClose: () => void;
-}
-
-function NotifSelectorModal({ enabled, onSave, onClose }: NotifSelectorProps) {
-  const [draft, setDraft] = useState(new Set(enabled));
-  const toggle = (name: string) => {
-    setDraft(prev => {
-      const next = new Set(prev);
-      if (next.has(name)) next.delete(name); else next.add(name);
-      return next;
-    });
-  };
-  return (
-    <div className="vt-modal-overlay" onClick={onClose}>
-      <div className="vt-modal" onClick={e => e.stopPropagation()}>
-        <div className="vt-modal-header">
-          <span>Select Notifications to Display</span>
-          <button className="vt-modal-close" onClick={onClose}>✕</button>
-        </div>
-        <p className="vt-modal-hint">Selections are saved per account independently.</p>
-        <div className="vt-modal-list">
-          {VT_NOTIFICATION_TYPES.map(name => (
-            <label key={name} className="vt-modal-item">
-              <input type="checkbox" checked={draft.has(name)} onChange={() => toggle(name)} />
-              <span>{name}</span>
-            </label>
-          ))}
-        </div>
-        <div className="vt-modal-footer">
-          <button className="vt-modal-btn vt-modal-btn-secondary" onClick={onClose}>Cancel</button>
-          <button className="vt-modal-btn vt-modal-btn-primary" onClick={() => { onSave(draft); onClose(); }}>Save</button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 interface ContainerPrefsModalProps {
   prefs: ContainerPrefs;
   onSave: (next: ContainerPrefs) => void;
@@ -355,25 +315,27 @@ const movementForEvent = (event: HistoryEvent): string => {
   return toText(data?.movement ?? attrs?.movement).toLowerCase();
 };
 
-const deviceKeyForEvent = (event: HistoryEvent): string => {
-  const imei = toText(event.imei || event.data?.imei);
-  if (imei) return `imei:${imei}`;
-  const assetId = toText(event.assetId || event.data?.assetId || event.data?.id);
-  if (assetId) return `asset:${assetId}`;
-  return "";
-};
+const cleanDeviceId = (value: unknown): string =>
+  toText(value).replace(/^cms808:/i, "").replace(/^0+/, "").toLowerCase();
 
-const fetchTelemetryHistory = async (): Promise<HistoryEvent[]> => {
+const idsForEvent = (event: HistoryEvent): unknown[] => [
+  event.imei,
+  event.data?.imei,
+  event.assetId,
+  event.data?.assetId,
+  event.data?.id
+];
+
+const fetchTelemetryHistory = async (from: Date, to: Date): Promise<HistoryEvent[]> => {
   try {
     const tenantId = toText(getTenantId());
     const apiKey = toText(getApiKey());
     if (!tenantId || !apiKey) return [];
 
-    const to = new Date();
-    const from = new Date(to.getTime() - 7 * 24 * 60 * 60 * 1000);
+    const until = new Date(Math.min(to.getTime(), Date.now()));
     const params = new URLSearchParams({
       from: from.toISOString(),
-      to: to.toISOString(),
+      to: until.toISOString(),
       limit: "5000"
     });
 
@@ -416,23 +378,8 @@ const fetchTelemetryHistory = async (): Promise<HistoryEvent[]> => {
   }
 };
 
-const computeLinePath = (values: number[]): { line: string; area: string } => {
-  if (values.length === 0) return { line: "", area: "" };
-  const max = Math.max(...values, 1);
-  const min = Math.min(...values, 0);
-  const span = max - min || 1;
-  const points = values.map((value, index) => {
-    const x = values.length === 1 ? 0 : (index / (values.length - 1)) * 100;
-    const y = 88 - ((value - min) / span) * 72;
-    return `${x.toFixed(2)},${y.toFixed(2)}`;
-  });
-  const line = points.join(" ");
-  const area = `0,88 ${line} 100,88`;
-  return { line, area };
-};
-
-const fallbackDashboardData = (): DerivedDashboardData => {
-  const dates = getLastNDates(8).map((day) => ({ label: formatShortDate(day), value: 0 }));
+const fallbackDashboardData = (days: string[]): DerivedDashboardData => {
+  const dates = days.map((day) => ({ label: formatShortDate(day), value: 0 }));
   return {
     total: 0,
     online: 0,
@@ -441,10 +388,14 @@ const fallbackDashboardData = (): DerivedDashboardData => {
     offlineRate: 0,
     alarmTypes: [],
     deviceExceptions: [],
-    alarmCountByDevice: [],
     workTime: [],
     alarmTrend: dates,
-    onlineTrend: dates
+    onlineTrend: dates,
+    devices: [],
+    recentAlerts: [],
+    alertsInRange: 0,
+    alertsHidden: 0,
+    seenAlertTypes: []
   };
 };
 
@@ -452,7 +403,9 @@ const deriveDashboardData = (
   assets: DashboardRecord[],
   cameras: DashboardRecord[],
   alerts: DashboardRecord[],
-  history: HistoryEvent[]
+  history: HistoryEvent[],
+  dayKeys: string[],
+  isTypeShown: (type: string) => boolean
 ): DerivedDashboardData => {
   const cameraStandaloneAssets = assets.filter((row) => classifyCameraStandalone(row));
   const assetCameraKeys = new Set(
@@ -480,29 +433,54 @@ const deriveDashboardData = (
   const online = devices.filter((row) => isOnlineRow(row)).length;
   const offline = Math.max(total - online, 0);
 
-  const alarmTypes = groupByCount(alerts.map((alert) => labelForAlertType(alert))).slice(0, 10);
-  const alarmByDevice = groupByCount(alerts.map((alert) => labelForAlertDevice(alert)));
-  const deviceExceptions = alarmByDevice.slice(0, 5);
-  const alarmCountByDevice = alarmByDevice.slice(0, 10);
+  // Undated alerts stay in the counts; dated ones must fall inside the chosen range.
+  const daysInRange = new Set(dayKeys);
+  const alertsInRange = alerts.filter((alert) => {
+    const ms = toMs(createdAtForAlert(alert));
+    return !Number.isFinite(ms) || daysInRange.has(localDayKey(ms));
+  });
 
-  const dayKeys = getLastNDates(8);
+  const trackedAlerts = alertsInRange.filter((alert) => isTypeShown(labelForAlertType(alert)));
+
+  const alarmTypes = groupByCount(trackedAlerts.map((alert) => labelForAlertType(alert)));
+  const deviceExceptions = groupByCount(trackedAlerts.map((alert) => labelForAlertDevice(alert)));
+
   const alarmTrendByDay = new Map(dayKeys.map((day) => [day, 0]));
-  for (const alert of alerts) {
+  for (const alert of trackedAlerts) {
     const stamp = createdAtForAlert(alert);
     const ms = toMs(stamp);
     if (!Number.isFinite(ms)) continue;
-    const day = new Date(ms).toISOString().slice(0, 10);
+    const day = localDayKey(ms);
     if (alarmTrendByDay.has(day)) {
       alarmTrendByDay.set(day, (alarmTrendByDay.get(day) ?? 0) + 1);
     }
   }
+
+  // Telemetry history covers the whole account, so only this page's devices are counted.
+  const deviceKeyById = new Map<string, string>();
+  for (const row of devices) {
+    const key = pickDeviceKey(row);
+    if (!key) continue;
+    const record = row as DashboardRecord;
+    for (const id of [record.imei, record.cameraSerial, record.cameraId, record.assetId, record.deviceId, record.id]) {
+      const clean = cleanDeviceId(id);
+      if (clean) deviceKeyById.set(clean, key);
+    }
+  }
+  const deviceKeyForEvent = (event: HistoryEvent): string => {
+    for (const id of idsForEvent(event)) {
+      const key = deviceKeyById.get(cleanDeviceId(id));
+      if (key) return key;
+    }
+    return "";
+  };
 
   const onlineTrendByDay = new Map<string, Set<string>>();
   for (const day of dayKeys) onlineTrendByDay.set(day, new Set());
   for (const event of history) {
     const ms = toMs(event.createdAt);
     if (!Number.isFinite(ms)) continue;
-    const day = new Date(ms).toISOString().slice(0, 10);
+    const day = localDayKey(ms);
     const key = deviceKeyForEvent(event);
     if (!key) continue;
     if (!onlineTrendByDay.has(day)) continue;
@@ -542,10 +520,10 @@ const deriveDashboardData = (
   const workTime = Array.from(workSecondsByDevice.entries())
     .map(([key, seconds]) => ({
       label: deviceLabelByKey.get(key) ?? key.replace(/^[^:]+:/, ""),
-      value: Math.max(1, Math.round((seconds / 3600) * 10) / 10)
+      value: Math.max(0.1, Math.round((seconds / 3600) * 10) / 10)
     }))
     .sort((a, b) => b.value - a.value)
-    .slice(0, 5);
+    .slice(0, 20);
 
   if (!workTime.length) {
     const fallback = devices
@@ -555,7 +533,7 @@ const deriveDashboardData = (
       }))
       .filter((row) => row.value > 0)
       .sort((a, b) => b.value - a.value)
-      .slice(0, 5);
+      .slice(0, 20);
     workTime.push(...fallback);
   }
 
@@ -567,21 +545,37 @@ const deriveDashboardData = (
     offlineRate: percentage(offline, total),
     alarmTypes,
     deviceExceptions,
-    alarmCountByDevice,
     workTime,
     alarmTrend,
-    onlineTrend
+    onlineTrend,
+    devices: devices.map((row) => {
+      const record = row as DashboardRecord;
+      const seen = [record.lastSeen, record.lastPosition, record.lastTrip].map(toMs).filter(Number.isFinite);
+      return { label: pickDeviceLabel(row), online: isOnlineRow(row), lastSeenMs: seen.length ? Math.max(...seen) : null };
+    }),
+    recentAlerts: trackedAlerts
+      .map((alert) => ({
+        device: labelForAlertDevice(alert),
+        type: labelForAlertType(alert),
+        atMs: toMs(createdAtForAlert(alert))
+      }))
+      .filter((alert) => Number.isFinite(alert.atMs))
+      .sort((a, b) => b.atMs - a.atMs)
+      .slice(0, 8),
+    alertsInRange: trackedAlerts.length,
+    alertsHidden: alertsInRange.length - trackedAlerts.length,
+    seenAlertTypes: Array.from(new Set(alertsInRange.map((alert) => labelForAlertType(alert))))
   };
 };
 
 export default function VideoTelematicsDashboard() {
-  const navigate = useNavigate();
   const [now, setNow] = useState(() => new Date());
   const [loading, setLoading] = useState(true);
   const [assets, setAssets] = useState<DashboardRecord[]>([]);
   const [cameras, setCameras] = useState<DashboardRecord[]>([]);
   const [alerts, setAlerts] = useState<DashboardRecord[]>([]);
   const [history, setHistory] = useState<HistoryEvent[]>([]);
+  const [lastLoadedAt, setLastLoadedAt] = useState<number | null>(null);
 
   // ── Editable date range ──────────────────────────────────────────────────
   const [dateFrom, setDateFrom] = useState(() =>
@@ -628,19 +622,25 @@ export default function VideoTelematicsDashboard() {
     setShowDatePickerModal(false);
   };
 
-  // ── Notification selector (per-account) ─────────────────────────────────
-  const [enabledNotifs, setEnabledNotifs] = useState<Set<string>>(() => {
-    try {
-      const raw = localStorage.getItem(storageKey("enabledNotifs"));
-      if (raw) return new Set(JSON.parse(raw) as string[]);
-    } catch { /* ignore */ }
-    return new Set(DEFAULT_ENABLED_NOTIFICATIONS);
-  });
-  const [showNotifSelector, setShowNotifSelector] = useState(false);
+  // ── Tracked notifications, shared with every page that has a notification picker ──
+  const { tokens: trackedTokens, commit: commitTracked } = useTrackedNotifications();
+  const isTracked = useMemo(() => trackedNotificationMatcher(trackedTokens), [trackedTokens]);
+  const [showNotifPicker, setShowNotifPicker] = useState(false);
+  const [notifDraft, setNotifDraft] = useState<Set<string>>(() => new Set());
+  const [boundNotifs, setBoundNotifs] = useState<NotificationPickerEvent[]>([]);
 
-  const saveNotifs = (next: Set<string>) => {
-    setEnabledNotifs(next);
-    try { localStorage.setItem(storageKey("enabledNotifs"), JSON.stringify([...next])); } catch { /* ignore */ }
+  useEffect(() => {
+    if (!showNotifPicker) return;
+    let cancelled = false;
+    loadNotificationPickerEventsForSite(readActiveSiteName())
+      .then((rows) => { if (!cancelled) setBoundNotifs(rows); })
+      .catch(() => { if (!cancelled) setBoundNotifs([]); });
+    return () => { cancelled = true; };
+  }, [showNotifPicker]);
+
+  const openNotifPicker = () => {
+    setNotifDraft(new Set(trackedTokens));
+    setShowNotifPicker(true);
   };
 
   // ── Container prefs ──────────────────────────────────────────────────────
@@ -692,7 +692,7 @@ export default function VideoTelematicsDashboard() {
         getAssetsFromApi<DashboardRecord>().catch(() => []),
         getCamerasFromApi<DashboardRecord>().catch(() => []),
         getAlertsFromApi<DashboardRecord>().catch(() => []),
-        fetchTelemetryHistory()
+        fetchTelemetryHistory(rangeFrom, rangeTo)
       ]);
       if (cancelled) return;
       setAssets([
@@ -704,7 +704,13 @@ export default function VideoTelematicsDashboard() {
         ...(Array.isArray(cameraRows) ? cameraRows : []).filter(notFromCms)
       ]);
       setAlerts([...(Array.isArray(alertRows) ? alertRows : []), ...cmsAlarms]);
-      setHistory([...(Array.isArray(historyRows) ? historyRows : []), ...cmsHistory]);
+      // Standalone cameras report through CMSV6 only, never Traccar telemetry.
+      const standaloneSite = cmsv6StandaloneSiteActive();
+      const telemetryRows = (Array.isArray(historyRows) ? historyRows : []).filter(
+        (event) => !standaloneSite || !cmsDeviceIds.has(event.imei || event.assetId)
+      );
+      setHistory([...telemetryRows, ...cmsHistory]);
+      setLastLoadedAt(Date.now());
       setLoading(false);
     };
 
@@ -721,54 +727,96 @@ export default function VideoTelematicsDashboard() {
     };
   }, [dateFrom, dateTo]);
 
+  const dayKeys = useMemo(() => listDayKeys(dateFrom, dateTo), [dateFrom, dateTo]);
+
   const data = useMemo(() => {
     if (loading && assets.length === 0 && cameras.length === 0 && alerts.length === 0) {
-      return fallbackDashboardData();
+      return fallbackDashboardData(dayKeys);
     }
-    return deriveDashboardData(assets, cameras, alerts, history);
-  }, [assets, cameras, alerts, history, loading]);
+    return deriveDashboardData(assets, cameras, alerts, history, dayKeys, isTracked);
+  }, [assets, cameras, alerts, history, loading, dayKeys, isTracked]);
 
-  const stats = useMemo(
-    () => [
-      { label: "Online Devices", value: String(data.online), tone: "green", icon: "📶" },
-      { label: "Offline Devices", value: String(data.offline), tone: "amber", icon: "📴" },
-      { label: "Online Rate", value: `${data.onlineRate}%`, tone: "blue", icon: "📈" },
-      { label: "Offline Rate", value: `${data.offlineRate}%`, tone: "purple", icon: "📉" }
-    ],
-    [data.offline, data.offlineRate, data.online, data.onlineRate]
-  );
+  const stats = useMemo(() => {
+    const ofTotal = `of ${data.total.toLocaleString()} devices`;
+    return [
+      { label: "Online Devices", value: data.online.toLocaleString(), hint: ofTotal, tone: "online" },
+      { label: "Offline Devices", value: data.offline.toLocaleString(), hint: ofTotal, tone: "offline" },
+      { label: "Online Rate", value: `${data.onlineRate}%`, hint: `Offline ${data.offlineRate}%`, tone: "rate", meter: data.onlineRate },
+      { label: "Notifications", value: data.alertsInRange.toLocaleString(), hint: "in period", tone: "alerts" }
+    ];
+  }, [data.alertsInRange, data.offline, data.offlineRate, data.online, data.onlineRate, data.total]);
 
-  // Apply notification filter and top-N prefs to the derived data
-  const filteredAlarmTypes = useMemo(
-    () => data.alarmTypes.filter(item => enabledNotifs.has(item.label)).slice(0, prefs.notifTopN),
-    [data.alarmTypes, enabledNotifs, prefs.notifTopN]
-  );
-  const filteredDevExc = useMemo(
-    () => data.deviceExceptions.slice(0, prefs.devsTopN),
-    [data.deviceExceptions, prefs.devsTopN]
-  );
-  const filteredAlarmCountByDevice = useMemo(
-    () => data.alarmCountByDevice.slice(0, prefs.notifTopN),
-    [data.alarmCountByDevice, prefs.notifTopN]
-  );
-  const filteredWorkTime = useMemo(
-    () => data.workTime.slice(0, prefs.workTimeTopN),
-    [data.workTime, prefs.workTimeTopN]
-  );
+  // Two source names can share one "VIVI Vision" name, so counts are combined by what people see.
+  const alarmTypeRows = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of data.alarmTypes) {
+      const label = notificationDisplayName(item.label);
+      counts.set(label, (counts.get(label) ?? 0) + item.value);
+    }
+    return Array.from(counts, ([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value);
+  }, [data.alarmTypes]);
 
-  const alarmMax = Math.max(1, ...filteredDevExc.map((item) => item.value));
-  const workMax = Math.max(1, ...filteredWorkTime.map((item) => item.value));
-  const alarmTypeTotal = filteredAlarmTypes.reduce((sum, item) => sum + item.value, 0);
-  const alarmByDeviceTotal = filteredAlarmCountByDevice.reduce((sum, item) => sum + item.value, 0);
-  const alarmDonutPct = `${Math.max(6, Math.min(100, Math.round((alarmTypeTotal / Math.max(data.total, 1)) * 100)))}%`;
-  const alarmDeviceDonutPct = `${Math.max(6, Math.min(100, Math.round((alarmByDeviceTotal / Math.max(data.total, 1)) * 100)))}%`;
+  const notifPickerRows = useMemo<NotificationPickerRow[]>(() => {
+    const rows = new Map<string, NotificationPickerRow>();
+    const add = (name: string, eventType: string) => {
+      const id = notificationToken(name);
+      if (id && !rows.has(id)) rows.set(id, { id, name, eventType });
+    };
+    for (const row of boundNotifs) add(row.name, row.eventType);
+    for (const name of VT_NOTIFICATION_TYPES) add(name, "Video");
+    for (const name of data.seenAlertTypes) add(name, "Video");
+    return Array.from(rows.values()).sort((a, b) =>
+      notificationDisplayName(a.name).localeCompare(notificationDisplayName(b.name))
+    );
+  }, [boundNotifs, data.seenAlertTypes]);
 
-  const notifTrendValues = data.alarmTrend.map((item) => item.value);
-  const onlineTrendValues = data.onlineTrend.map((item) => item.value);
-  const notifTrendPath = computeLinePath(notifTrendValues);
-  const onlineTrendPath = computeLinePath(onlineTrendValues);
+  const saveNotifPicker = () => {
+    commitTracked(
+      notifPickerRows.map((row) => row.name),
+      notifPickerRows.filter((row) => notifDraft.has(row.id)).map((row) => row.name)
+    );
+    setShowNotifPicker(false);
+  };
 
-  const dateRangeLabel = `${dateFrom} — ${dateTo}`;
+  const topDeviceExceptions = data.deviceExceptions.slice(0, prefs.devsTopN);
+  const topWorkTime = data.workTime.slice(0, prefs.workTimeTopN);
+
+  const notifTrendTotal = data.alarmTrend.reduce((sum, item) => sum + item.value, 0);
+  const onlineTrendPeak = Math.max(0, ...data.onlineTrend.map((item) => item.value));
+
+  const rangeLabel = `${dateFrom} to ${dateTo}`;
+  const emptyMessage = (what: string) => (loading ? "Loading…" : `No ${what} from ${rangeLabel}.`);
+  // Only a tracked selection can hide notifications, and the message says how to change it.
+  const alertEmptyMessage = (what: string) =>
+    !loading && data.alertsHidden > 0
+      ? `Your tracked notifications leave out all ${data.alertsHidden.toLocaleString()} notifications in this period. Use the Notifications button to change them.`
+      : emptyMessage(what);
+
+  // Built from what this page has already loaded for the selected scope, so it adds no data calls.
+  const ribbonItems = useMemo<LiveRibbonItem[]>(() => {
+    if (lastLoadedAt === null) return [{ text: "Loading live data…" }];
+    const items: LiveRibbonItem[] = [
+      { text: `All ${data.total.toLocaleString()}`, className: "vt-ribbon-all" },
+      { text: `Online ${data.online.toLocaleString()}`, className: "vt-ribbon-online" },
+      { text: `Offline ${data.offline.toLocaleString()}`, className: "vt-ribbon-offline" },
+      { text: `Notifications ${data.alertsInRange.toLocaleString()}`, className: "vt-ribbon-alerts" },
+      {
+        text: `Updated ${new Date(lastLoadedAt).toLocaleTimeString(undefined, { hour12: false })} · every 60s`,
+        className: "vt-ribbon-all"
+      }
+    ];
+    const seenText = (device: DeviceActivity) =>
+      device.lastSeenMs === null ? "no contact yet" : formatAgo(device.lastSeenMs, lastLoadedAt);
+    for (const alert of data.recentAlerts) {
+      items.push({ text: `⚠ ${alert.device} · ${notificationDisplayName(alert.type)} · ${formatAgo(alert.atMs, lastLoadedAt)}`, device: true, tone: "warn" });
+    }
+    const newestFirst = (a: DeviceActivity, b: DeviceActivity) => (b.lastSeenMs ?? 0) - (a.lastSeenMs ?? 0);
+    const online = data.devices.filter((device) => device.online).sort(newestFirst).slice(0, 12);
+    const offline = data.devices.filter((device) => !device.online).sort(newestFirst).slice(0, 8);
+    for (const device of online) items.push({ text: `▲ ${device.label} · Online · ${seenText(device)}`, device: true, tone: "up" });
+    for (const device of offline) items.push({ text: `▼ ${device.label} · Offline · ${seenText(device)}`, device: true, tone: "down" });
+    return items;
+  }, [data, lastLoadedAt]);
 
   const timeLabel = now.toLocaleTimeString(undefined, { hour12: false });
   const fullDateLabel = now.toLocaleDateString(undefined, {
@@ -780,11 +828,23 @@ export default function VideoTelematicsDashboard() {
 
   return (
     <div className="page video-telematicss-page">
-      {showNotifSelector && (
-        <NotifSelectorModal
-          enabled={enabledNotifs}
-          onSave={saveNotifs}
-          onClose={() => setShowNotifSelector(false)}
+      {showNotifPicker && (
+        <NotificationPickerModal
+          title="Select notifications"
+          rows={notifPickerRows}
+          selected={notifDraft}
+          emptyMessage="No notifications match this filter."
+          onToggle={(id) =>
+            setNotifDraft((current) => {
+              const next = new Set(current);
+              if (next.has(id)) next.delete(id);
+              else next.add(id);
+              return next;
+            })
+          }
+          onSelectAll={(ids) => setNotifDraft(new Set(ids))}
+          onCancel={() => setShowNotifPicker(false)}
+          onConfirm={saveNotifPicker}
         />
       )}
       {showPrefsModal && (
@@ -810,7 +870,11 @@ export default function VideoTelematicsDashboard() {
           onModeChange={setDatePickerMode}
         />
         <header className="vt-header">
-          <div className="vt-header-left">
+          <div className="vt-heading">
+            <h1 className="vt-title">Vehicle Viewer</h1>
+            <div className="vt-date">{fullDateLabel}</div>
+          </div>
+          <div className="vt-toolbar">
             <div className="vt-date-range">
               <button
                 type="button"
@@ -832,25 +896,17 @@ export default function VideoTelematicsDashboard() {
             </div>
             <div className="vt-quick-links">
               <button
-                className="vt-quick-link"
+                className="vt-quick-link vt-notif-btn"
                 type="button"
-                onClick={() => navigate("/Track/videos/video-gallery")}
+                onClick={openNotifPicker}
+                title="Choose which notifications to track. Applies on every page."
               >
-                Video gallery
-              </button>
-              <button
-                className="vt-quick-link"
-                type="button"
-                onClick={() => navigate("/Track/videos/live-video-streaming")}
-              >
-                Live video streaming
-              </button>
-              <button
-                className="vt-quick-link"
-                type="button"
-                onClick={() => navigate("/Track/videos/device-remote-actions")}
-              >
-                Device Remote Actions
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                  <path d="M18 16v-5a6 6 0 1 0-12 0v5l-2 2h16l-2-2z" />
+                  <path d="M9.5 20a2.5 2.5 0 0 0 5 0" />
+                </svg>
+                Notifications
+                <span className="vt-notif-count">{trackedTokens.size || "All"}</span>
               </button>
               <button
                 className="vt-quick-link vt-customize-btn"
@@ -862,177 +918,95 @@ export default function VideoTelematicsDashboard() {
               </button>
             </div>
           </div>
-          <div className="vt-title">Vehicle Viewer</div>
-          <div className="vt-clock">
-            <div className="vt-time">{timeLabel}</div>
-            <div className="vt-date">{fullDateLabel}</div>
-          </div>
+          <div className="vt-time">{timeLabel}</div>
         </header>
 
         <section className="vt-stats">
           {stats.map((stat) => (
-            <div key={stat.label} className="vt-stat-card">
-              <div className={`vt-stat-icon ${stat.tone}`} aria-hidden="true">
-                {stat.icon}
+            <div key={stat.label} className={`vt-stat-card vt-stat-${stat.tone}`}>
+              <div className="vt-stat-label">{stat.label}</div>
+              <div className="vt-stat-value">
+                {stat.value}
+                <span className="vt-stat-hint">{stat.hint}</span>
               </div>
-              <div>
-                <div className="vt-stat-label">{stat.label}</div>
-                <div className="vt-stat-value">{stat.value}</div>
-              </div>
+              {stat.meter !== undefined && (
+                <div className="vt-meter" aria-hidden="true">
+                  <span style={{ width: `${stat.meter}%` }} />
+                </div>
+              )}
             </div>
           ))}
         </section>
 
         <section className="vt-grid">
-          {/* Left column */}
-          <div className="vt-col">
-            <div className="vt-card">
-              <div className="vt-card-title">
-                Notification Type Statistics Top {prefs.notifTopN}
-                <button
-                  className="vt-card-action-btn"
-                  onClick={() => setShowNotifSelector(true)}
-                  title="Select which notifications to show"
-                  type="button"
-                >
-                  ☰ Select
-                </button>
-              </div>
-              {filteredAlarmTypes.length === 0 ? (
-                <div className="vt-empty-state">No notification types selected.<br />Click "Select" to choose.</div>
-              ) : (
-                <div className="vt-donut-shell">
-                  <div className="vt-donut" style={{ "--pct": alarmDonutPct } as CSSProperties} />
-                </div>
-              )}
+          <div className="vt-card vt-card-wide">
+            <div className="vt-card-title">
+              Devices Notification Trend
+              <span className="vt-card-meta">{notifTrendTotal.toLocaleString()} in period</span>
             </div>
-            <div className="vt-card">
-              <div className="vt-card-title">Top {prefs.devsTopN} Devices Exception</div>
-              <div className="vt-bar-chart">
-                {filteredDevExc.map((item) => (
-                  <div key={item.label} className="vt-bar-col">
-                    <div
-                      className="vt-bar"
-                      style={{ height: `${Math.max((item.value / alarmMax) * 100, 6)}%` }}
-                      title={`${item.value}`}
-                    />
-                    <span>{item.label.slice(0, 10)}</span>
-                  </div>
-                ))}
-              </div>
+            <TrendChart
+              points={data.alarmTrend}
+              chartStyle={prefs.trendChart}
+              tone="green"
+              unit={["notification", "notifications"]}
+              emptyMessage={alertEmptyMessage("notifications")}
+              label="Notifications per day"
+            />
+          </div>
+          <div className="vt-card vt-card-wide">
+            <div className="vt-card-title">
+              Devices Online Trend
+              <span className="vt-card-meta">Active per day · peak {onlineTrendPeak} of {data.total}</span>
             </div>
+            <TrendChart
+              points={data.onlineTrend}
+              chartStyle={prefs.trendChart}
+              tone="blue"
+              unit={["device", "devices"]}
+              emptyMessage={emptyMessage("device activity")}
+              label="Devices active per day"
+            />
           </div>
 
-          {/* Centre column */}
-          <div className="vt-col vt-col-wide">
-            <div className="vt-card">
-              <div className="vt-card-title">Devices Notification Trend</div>
-              <div className="vt-line-chart vt-line-chart-alarm">
-                {prefs.trendChart === "line" ? (
-                  <svg viewBox="0 0 100 100" preserveAspectRatio="none">
-                    <polygon className="vt-line-area" points={notifTrendPath.area} />
-                    <polyline className="vt-line-main" points={notifTrendPath.line} />
-                  </svg>
-                ) : (
-                  <div className="vt-bar-chart vt-bar-chart-trend">
-                    {notifTrendValues.map((v, i) => {
-                      const max = Math.max(...notifTrendValues, 1);
-                      return (
-                        <div key={i} className="vt-bar-col">
-                          <div className="vt-bar" style={{ height: `${Math.max((v / max) * 100, 4)}%` }} />
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-                <div className="vt-line-grid" />
-                <div className="vt-line-axis">{dateRangeLabel}</div>
-                {prefs.trendChart === "line" && (
-                  <div className="vt-line-ticks">
-                    {data.alarmTrend.map((point) => (
-                      <span key={`notif-${point.label}`}>{point.label}</span>
-                    ))}
-                  </div>
-                )}
-              </div>
+          <div className="vt-card">
+            <div className="vt-card-title">
+              Notification Type Statistics Top {prefs.notifTopN}
             </div>
-            <div className="vt-card">
-              <div className="vt-card-title">Devices Online Trend</div>
-              <div className="vt-line-chart">
-                {prefs.trendChart === "line" ? (
-                  <svg viewBox="0 0 100 100" preserveAspectRatio="none">
-                    <polygon className="vt-line-area vt-line-area-alt" points={onlineTrendPath.area} />
-                    <polyline className="vt-line-main vt-line-main-alt" points={onlineTrendPath.line} />
-                  </svg>
-                ) : (
-                  <div className="vt-bar-chart vt-bar-chart-trend">
-                    {onlineTrendValues.map((v, i) => {
-                      const max = Math.max(...onlineTrendValues, 1);
-                      return (
-                        <div key={i} className="vt-bar-col">
-                          <div className="vt-bar vt-bar-alt" style={{ height: `${Math.max((v / max) * 100, 4)}%` }} />
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-                <div className="vt-line-grid" />
-                <div className="vt-line-axis">{dateRangeLabel}</div>
-                {prefs.trendChart === "line" && (
-                  <div className="vt-line-ticks">
-                    {data.onlineTrend.map((point) => (
-                      <span key={`online-${point.label}`}>{point.label}</span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
+            {alarmTypeRows.length === 0 ? (
+              <div className="vt-empty-state">{alertEmptyMessage("notifications")}</div>
+            ) : (
+              <BreakdownRing items={alarmTypeRows} topN={prefs.notifTopN} caption="notifications" />
+            )}
           </div>
-
-          {/* Right column */}
-          <div className="vt-col">
-            <div className="vt-card">
-              <div className="vt-card-title">
-                Device Notification Count Top {prefs.notifTopN}
-                <button
-                  className="vt-card-action-btn"
-                  onClick={() => setShowNotifSelector(true)}
-                  title="Select which notifications to show"
-                  type="button"
-                >
-                  ☰ Select
-                </button>
-              </div>
-              {filteredAlarmCountByDevice.length === 0 ? (
-                <div className="vt-empty-state">No notification types selected.</div>
-              ) : (
-                <div className="vt-donut-shell">
-                  <div className="vt-donut" style={{ "--pct": alarmDeviceDonutPct } as CSSProperties} />
-                </div>
-              )}
+          <div className="vt-card">
+            <div className="vt-card-title">
+              Device Notification Count Top {prefs.notifTopN}
             </div>
-            <div className="vt-card">
-              <div className="vt-card-title">Device Work Time Top {prefs.workTimeTopN}</div>
-              <div className="vt-bar-chart">
-                {filteredWorkTime.map((item) => (
-                  <div key={item.label} className="vt-bar-col">
-                    <div
-                      className="vt-bar vt-bar-alt"
-                      style={{ height: `${Math.max((item.value / workMax) * 100, 6)}%` }}
-                      title={`${item.value} h`}
-                    />
-                    <span>{item.label.slice(0, 10)}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
+            {data.deviceExceptions.length === 0 ? (
+              <div className="vt-empty-state">{alertEmptyMessage("notifications")}</div>
+            ) : (
+              <BreakdownRing items={data.deviceExceptions} topN={prefs.notifTopN} caption="notifications" />
+            )}
+          </div>
+          <div className="vt-card">
+            <div className="vt-card-title">Top {prefs.devsTopN} Devices Exception</div>
+            {topDeviceExceptions.length === 0 ? (
+              <div className="vt-empty-state">{alertEmptyMessage("exceptions")}</div>
+            ) : (
+              <RankedBars items={topDeviceExceptions} tone="blue" />
+            )}
+          </div>
+          <div className="vt-card">
+            <div className="vt-card-title">Device Work Time Top {prefs.workTimeTopN}</div>
+            {topWorkTime.length === 0 ? (
+              <div className="vt-empty-state">{emptyMessage("trips")}</div>
+            ) : (
+              <RankedBars items={topWorkTime} tone="violet" format={formatWorkHours} />
+            )}
           </div>
         </section>
 
-
-        <div className="vt-footer">
-          {loading ? "Loading live dashboard..." : "Live dashboard refreshed every 60s."} · Total: {data.total} · Online: {data.online} · Offline: {data.offline}
-        </div>
+        <LiveRibbon items={ribbonItems} label="Live fleet status" title="Hover to pause" variant="navy" />
       </div>
     </div>
   );

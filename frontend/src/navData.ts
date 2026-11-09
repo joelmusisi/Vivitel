@@ -106,7 +106,10 @@ export const TrackNav: NavItem[] = [
   {
     title: "VIDEO TELEMATICS",
     items: [
-      { label: "Dashboard", path: "/Track/videos/dashboard" }
+      { label: "Dashboard", path: "/Track/videos/dashboard" },
+      { label: "Video gallery", path: "/Track/videos/video-gallery" },
+      { label: "Live video streaming", path: "/Track/videos/live-video-streaming" },
+      { label: "Device Remote Actions", path: "/Track/videos/device-remote-actions" }
     ]
   },
   {

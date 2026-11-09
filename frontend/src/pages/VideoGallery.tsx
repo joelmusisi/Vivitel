@@ -1,3 +1,5 @@
+import { notificationDisplayName } from "../utils/notificationDisplayName";
+import { notificationToken, useTrackedNotifications } from "../utils/trackedNotifications";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import ScheduleDateTimePicker from "../components/ScheduleDateTimePicker";
@@ -260,6 +262,24 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
   const allAssetsSelected = visibleAssets.length > 0 && visibleAssets.every((row) => selectedAssets.includes(row.id));
   const allDriversSelected = visibleDrivers.length > 0 && visibleDrivers.every((row) => selectedDrivers.includes(row.id));
   const allEventsSelected = visibleEvents.length > 0 && visibleEvents.every((row) => selectedEvents.includes(row.id));
+
+  const { tokens: trackedNotificationTokens, commit: commitTrackedNotifications } = useTrackedNotifications();
+
+  useEffect(() => {
+    if (!eventRows.length) return;
+    const next = eventRows.filter((row) => trackedNotificationTokens.has(notificationToken(row.name))).map((row) => row.id);
+    setSelectedEvents((current) =>
+      current.length === next.length && current.every((id) => next.includes(id)) ? current : next
+    );
+  }, [eventRows, trackedNotificationTokens]);
+
+  const commitSelectedEvents = (ids: string[]) => {
+    setSelectedEvents(ids);
+    commitTrackedNotifications(
+      eventRows.map((row) => row.name),
+      eventRows.filter((row) => ids.includes(row.id)).map((row) => row.name)
+    );
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -640,7 +660,7 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
               onClick={() => {
                 setSelectedAssets([]);
                 setSelectedDrivers([]);
-                setSelectedEvents([]);
+                commitSelectedEvents([]);
                 setSearchQuery("");
                 setScopeLabel("All");
               }}
@@ -776,7 +796,7 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
                       </div>
                       <div className="video-evidence-meta">
                         <strong className="video-evidence-event">
-                          {[item.plate || item.deviceId, item.alarmType || "Evidence"].filter(Boolean).join(" - ")}
+                          {[item.plate || item.deviceId, notificationDisplayName(item.alarmType) || "Evidence"].filter(Boolean).join(" - ")}
                         </strong>
                         <span className="video-evidence-time">{formatEvidenceTime(item)}</span>
                         <span className="video-evidence-line video-evidence-vehicle">
@@ -908,7 +928,7 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
               </div>
             </div>            <div style={{ flex: "1 1 38%", borderLeft: "1px solid #e5e5e5", padding: 18, overflowY: "auto", position: "relative" }}>
               <button type="button" onClick={() => setPlayerItem(null)} aria-label="Close" style={{ position: "absolute", top: 8, right: 10, border: 0, fontSize: 18, cursor: "pointer", width: 30, height: 30, borderRadius: "50%", background: "#f1f5f9" }}>✕</button>
-              <h3 style={{ margin: "0 0 6px", fontSize: 18 }}>{playerItem.vehicleLabel || playerItem.plate} - {playerItem.alarmType || "Recording"}</h3>
+              <h3 style={{ margin: "0 0 6px", fontSize: 18 }}>{playerItem.vehicleLabel || playerItem.plate} - {notificationDisplayName(playerItem.alarmType) || "Recording"}</h3>
               <div style={{ fontSize: 14 }}>Notification time: {formatEvidenceTime(playerItem)}</div>
               <div style={{ fontSize: 13, color: "#667", marginTop: 12 }}>🚚 {playerItem.vehicleLabel || playerItem.plate}</div>
               <div style={{ fontSize: 13, color: "#667", marginTop: 4 }}>👤 {playerItem.driver || "Unknown"}</div>
@@ -1236,9 +1256,9 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
                             checked={allEventsSelected}
                             onChange={(event) => {
                               if (event.target.checked) {
-                                setSelectedEvents(visibleEvents.map((row) => row.id));
+                                commitSelectedEvents(visibleEvents.map((row) => row.id));
                               } else {
-                                setSelectedEvents([]);
+                                commitSelectedEvents([]);
                               }
                             }}
                           />
@@ -1261,19 +1281,19 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
                             <td className="video-assets-cell-check">
                               <input
                                 type="checkbox"
-                                aria-label={`Select ${row.name}`}
+                                aria-label={`Select ${notificationDisplayName(row.name)}`}
                                 checked={selectedEvents.includes(row.id)}
                                 onChange={(event) => {
-                                  setSelectedEvents((current) =>
+                                  commitSelectedEvents(
                                     event.target.checked
-                                      ? [...current, row.id]
-                                      : current.filter((id) => id !== row.id)
+                                      ? [...selectedEvents, row.id]
+                                      : selectedEvents.filter((id) => id !== row.id)
                                   );
                                 }}
                               />
                             </td>
                             <td title={row.id}>{row.id}</td>
-                            <td title={row.name}>* {row.name}</td>
+                            <td title={notificationDisplayName(row.name)}>* {notificationDisplayName(row.name)}</td>
                             <td title={row.type}>{row.type}</td>
                           </tr>
                         ))

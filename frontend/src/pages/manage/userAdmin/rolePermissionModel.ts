@@ -7,6 +7,7 @@ import {
   actionsForPage,
   type ActionDef
 } from "../../../utils/actionAccess";
+import { rbacCanonicalPath } from "../../../utils/pageAccess";
 import { STANDARD_ROLES } from "../../../utils/standardRoles";
 import type { RolePermRow } from "./types";
 
@@ -59,7 +60,8 @@ export const buildPermissionCategories = (): PermissionCategory[] => {
       const rows: PermissionRowDef[] = [];
       const pages: string[] = [];
       for (const item of group.items) {
-        if (seen.has(item.path)) continue;
+        // A page that shares another page's right gets no row of its own.
+        if (seen.has(item.path) || rbacCanonicalPath(item.path) !== item.path) continue;
         seen.add(item.path);
         pages.push(item.path);
         const actions = actionsForPage(item.path);
