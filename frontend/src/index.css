@@ -26387,8 +26387,10 @@ label.vivi-required-missing select,
   overflow-y: auto;
 }
 
+/* Short tabs (an empty table) still fill the page: the panel is at least the form's height. */
 .assets-editor-page .assets-add-form-panel {
-  min-height: 0;
+  min-height: 100%;
+  box-sizing: border-box;
 }
 
 .assets-page-heading {
