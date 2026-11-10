@@ -34,7 +34,7 @@ const STATUS_LABELS: Record<SupportTicketStatus, string> = {
   closed: "Closed"
 };
 const PRIORITIES: SupportTicketPriority[] = ["low", "medium", "high", "urgent"];
-const NARROW_QUERY = "(max-width: 900px)";
+const NARROW_QUERY = "(max-width: 700px)";
 
 function timeAgo(iso: string) {
   const ms = Date.parse(iso);
@@ -603,7 +603,7 @@ export default function SupportTicketsPanel({
                         setPushing(true);
                       }}
                     >
-                      Push to colleague
+                      Push
                     </button>
                   ) : null}
                   {ticket.status !== "closed" ? (

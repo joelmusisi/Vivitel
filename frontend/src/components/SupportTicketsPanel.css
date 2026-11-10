@@ -573,8 +573,63 @@
   }
 }
 
+/* Tablets (portrait and landscape): list and ticket side by side, with everything reflowing to fit. */
+@media (min-width: 701px) and (max-width: 1024px) {
+  .support-desk-layout {
+    grid-template-columns: minmax(210px, 250px) minmax(0, 1fr);
+    gap: 10px;
+  }
+  .support-desk-actions {
+    width: 100%;
+  }
+  .support-desk-actions > * {
+    flex: 1 1 140px;
+  }
+  .support-search {
+    flex: 2 1 200px;
+  }
+  .support-search input {
+    min-width: 0;
+    width: 100%;
+    box-sizing: border-box;
+  }
+  .support-ticket-row {
+    padding: 9px 10px;
+  }
+  .support-detail-head {
+    padding: 12px;
+  }
+  .support-detail-fields {
+    width: 100%;
+  }
+  .support-detail-fields label {
+    flex: 1 1 110px;
+    min-width: 0;
+  }
+  .support-detail-fields select {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+  .support-thread {
+    padding: 12px;
+  }
+  .support-msg {
+    max-width: 100%;
+  }
+  .support-composer {
+    padding: 10px 12px 12px;
+  }
+  .support-composer-send {
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-end;
+  }
+}
+
 /* Phones and small tablets: one pane at a time (list, or the open ticket with "Back to tickets"). */
-@media (max-width: 900px) {
+@media (max-width: 700px) {
   .support-desk-layout {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
