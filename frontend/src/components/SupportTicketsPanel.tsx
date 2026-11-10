@@ -234,13 +234,13 @@ export default function SupportTicketsPanel({
 
   useEffect(() => {
     void loadList();
-    const timer = window.setInterval(() => void loadList(), 30_000);
+    const timer = window.setInterval(() => { if (!document.hidden) void loadList(); }, 30_000);
     return () => window.clearInterval(timer);
   }, [loadList]);
 
   useEffect(() => {
     void loadStatus();
-    const timer = window.setInterval(() => void loadStatus(), 60_000);
+    const timer = window.setInterval(() => { if (!document.hidden) void loadStatus(); }, 60_000);
     return () => window.clearInterval(timer);
   }, [loadStatus]);
 
@@ -257,7 +257,7 @@ export default function SupportTicketsPanel({
     setClosing(false);
     setPushing(false);
     void loadDetail(selectedId);
-    const timer = window.setInterval(() => void loadDetail(selectedId), 30_000);
+    const timer = window.setInterval(() => { if (!document.hidden) void loadDetail(selectedId); }, 30_000);
     return () => window.clearInterval(timer);
   }, [selectedId, loadDetail]);
 
