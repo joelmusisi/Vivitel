@@ -9,6 +9,8 @@
   --topnav-height: 88px;
   --org-ribbon-height: 52px;
   --org-ribbon-gap: 8px;
+  /* Bottom status bar (version, Last refresh, Refresh, page numbers). Page heights subtract it. */
+  --page-status-height: 34px;
   --status-live: #16a34a;
   --status-warning: #94a3b8;
   --status-stale: #d4b896;
@@ -3228,15 +3230,15 @@ button,
   gap: 16px;
   display: flex;
   flex-direction: column;
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
   min-height: 0;
   overflow: hidden;
 }
 
 .app-shell--no-org-ribbon .libraries-page {
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
 }
 
 .libraries-topbar {
@@ -3475,15 +3477,15 @@ button,
   gap: 16px;
   display: flex;
   flex-direction: column;
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
   min-height: 0;
   overflow: hidden;
 }
 
 .app-shell--no-org-ribbon .bindings-page {
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
 }
 
 .bindings-page > .bindings-empty {
@@ -7000,15 +7002,15 @@ label.vivi-required-missing select,
   gap: 16px;
   display: flex;
   flex-direction: column;
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
   min-height: 0;
   overflow: hidden;
 }
 
 .app-shell--no-org-ribbon .customers-page {
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
 }
 
 .customers-topbar,
@@ -7245,7 +7247,7 @@ label.vivi-required-missing select,
   flex-direction: column;
   height: auto;
   max-height: none;
-  min-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
+  min-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
   overflow-x: hidden;
   overflow-y: visible;
 }
@@ -7256,7 +7258,7 @@ label.vivi-required-missing select,
 .app-shell--no-org-ribbon .journey-resources-page {
   height: auto;
   max-height: none;
-  min-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
+  min-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
 }
 
 .journey-topbar,
@@ -10886,16 +10888,16 @@ label.vivi-required-missing select,
   flex-direction: column;
   padding: 0;
   gap: 0;
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
   min-height: 0;
   overflow: hidden;
   background: #eef1f4;
 }
 
 .app-shell--no-org-ribbon .streams-page {
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
 }
 
 .streams-topbar {
@@ -12344,15 +12346,15 @@ label.vivi-required-missing select,
   gap: 16px;
   display: flex;
   flex-direction: column;
-  height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
+  height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
   min-height: 0;
   overflow: hidden;
 }
 
 .app-shell--no-org-ribbon .admin-page {
-  height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-gap));
+  height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
 }
 
 .admin-topbar,
@@ -13727,15 +13729,15 @@ label.vivi-required-missing select,
   padding-top: 12px;
   padding-bottom: 12px;
   gap: 0;
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
   min-height: 0;
   overflow: hidden;
 }
 
 .app-shell--no-org-ribbon .location-alerts-page {
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
 }
 
 .location-alerts-page .sat-layout {
@@ -15998,8 +16000,8 @@ label.vivi-required-missing select,
 .live-page {
   display: flex;
   flex-direction: column;
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
   min-height: 0;
   width: 100%;
   margin: 0;
@@ -17546,8 +17548,8 @@ label.vivi-required-missing select,
 .history-page {
   display: flex;
   flex-direction: column;
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
   min-height: 0;
   width: 100%;
   margin: 0;
@@ -18657,8 +18659,8 @@ label.vivi-required-missing select,
 .trip-page {
   display: flex;
   flex-direction: column;
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
   min-height: 0;
   width: 100%;
   margin: 0;
@@ -28054,15 +28056,15 @@ label.vivi-required-missing select,
   flex-direction: column;
   gap: 12px;
   padding-bottom: 12px;
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
   min-height: 0;
   overflow: hidden;
 }
 
 .app-shell--no-org-ribbon .assets-page {
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
 }
 
 .assets-page .assets-toolbar {
@@ -33599,8 +33601,8 @@ table td,
     .customers-page,
     .overview-page
   ) {
-  height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
+  height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
   min-height: 0;
   flex: none;
   padding-bottom: 12px;
@@ -33775,27 +33777,155 @@ table td,
   color: #334155;
 }
 
-/* Release label pinned to the bottom centre of every signed-in page. */
-.app-version {
+/* Bottom status bar on every signed-in page:
+   left  "v2.56.20 · Last refresh: less than 30 seconds ago ⟳ Refresh"; right  page numbers where a page has them. */
+.page-status-bar {
   position: fixed;
-  left: 50%;
-  transform: translateX(-50%);
-  bottom: 6px;
+  left: 0;
+  right: 0;
+  bottom: 0;
   z-index: 900;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.82);
-  border: 1px solid rgba(15, 23, 42, 0.08);
+  height: var(--page-status-height);
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 16px;
+  background: rgba(255, 255, 255, 0.96);
+  border-top: 1px solid rgba(15, 23, 42, 0.08);
+  color: #475569;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+.app-route-scope {
+  padding-bottom: var(--page-status-height);
+}
+.page-status-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+.page-status-version {
   color: #64748b;
-  font-size: 0.7rem;
   font-weight: 600;
   letter-spacing: 0.02em;
-  pointer-events: none;
-  user-select: none;
+}
+.page-status-sep {
+  color: #cbd5e1;
+}
+.page-status-last {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.page-status-last strong {
+  color: #0f172a;
+  font-weight: 700;
+}
+.page-status-refresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: none;
+  padding: 2px 4px;
+  border-radius: 6px;
+  font: inherit;
+  font-weight: 600;
+  color: #94a3b8;
+  cursor: not-allowed;
+}
+.page-status-refresh.ready {
+  color: #0f9f6e;
+  cursor: pointer;
+}
+.page-status-refresh.ready:hover {
+  background: #ecfdf5;
+}
+.page-status-refresh.ready:focus-visible {
+  outline: 2px solid #0f9f6e;
+  outline-offset: 1px;
+}
+.page-status-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.page-status-right:empty {
+  display: none;
+}
+
+/* Page numbers "‹ [1] 22 ›" shown in the status bar's right slot. */
+.footer-pager {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  border-radius: 8px;
+  overflow: hidden;
+  background: #fff;
+}
+.footer-pager button {
+  border: 0;
+  background: #f8fafc;
+  width: 26px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #334155;
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.footer-pager button:disabled {
+  color: #cbd5e1;
+  cursor: default;
+}
+.footer-pager-current {
+  min-width: 26px;
+  height: 24px;
+  padding: 0 6px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #fff;
+  border-left: 1px solid rgba(148, 163, 184, 0.45);
+  border-right: 1px solid rgba(148, 163, 184, 0.45);
+  font-weight: 700;
+  color: #0f172a;
+}
+.footer-pager-total {
+  min-width: 30px;
+  padding: 0 8px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-right: 1px solid rgba(148, 163, 184, 0.45);
+  color: #64748b;
+  background: #f8fafc;
+}
+.footer-pager-meta {
+  color: #64748b;
+  font-size: 0.75rem;
+}
+
+/* Phone layout has its own navigation; no status bar there. */
+.app-shell--phone .page-status-bar {
+  display: none;
+}
+.app-shell--phone {
+  --page-status-height: 0px;
+}
+.app-shell--phone .app-route-scope {
+  padding-bottom: 0;
 }
 
 @media print {
-  .app-version {
+  .page-status-bar {
     display: none;
   }
 }

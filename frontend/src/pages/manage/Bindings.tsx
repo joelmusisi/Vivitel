@@ -86,6 +86,7 @@ import {
   type FuelCalibrationDraftPoint
 } from "../../utils/fuelCalibration";
 import "../../index.css";
+import { onPageRefresh } from "../../utils/pageRefresh";
 
 const bindingSections = ["Notifications Bindings", "Location Bindings", "Devices Bindings"];
 
@@ -1597,8 +1598,14 @@ export default function Bindings() {
       await loadBindings();
     })();
 
+    // Footer Refresh: reload the notification, location and device bindings.
+    const offPageRefresh = onPageRefresh(() => {
+      void loadBindings();
+    });
+
     return () => {
       mounted = false;
+      offPageRefresh();
     };
   }, []);
 

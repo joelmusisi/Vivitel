@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import "./SupportTicketsPanel.css";
+import { usePageRefresh } from "../utils/pageRefresh";
 import {
   addSupportTicketNote,
   closeSupportTicket,
@@ -368,6 +369,13 @@ export default function SupportTicketsPanel({
     await loadDetail(detail.ticket.id);
     void loadList();
   };
+
+  // Footer Refresh: reload the ticket list, the open ticket and the mailbox status.
+  usePageRefresh(() => {
+    void loadList();
+    void loadStatus();
+    if (selectedIdRef.current) void loadDetail(selectedIdRef.current);
+  });
 
   const checkMailbox = async () => {
     setCheckingMailbox(true);

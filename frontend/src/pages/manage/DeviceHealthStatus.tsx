@@ -53,6 +53,8 @@ import "../../components/DeviceHealthModal.css";
 import "../../components/DeviceHealthStatusModal.css";
 import "./DeviceHealthStatus.css";
 import "../../index.css";
+import { usePageRefresh } from "../../utils/pageRefresh";
+import FooterPager from "../../components/FooterPager";
 
 const LIST_REFRESH_MS = 60_000;
 const ALL_SITES = "__all__";
@@ -235,6 +237,8 @@ export default function DeviceHealthStatus() {
       loadInFlight.current = false;
     }
   }, []);
+  // Footer Refresh: reload this page's data.
+  usePageRefresh(() => loadList({ force: true }));
 
   // Not filtered by site: only a tenant change (org ribbon) or edited assets reload the list.
   useEffect(() => {
@@ -886,15 +890,8 @@ export default function DeviceHealthStatus() {
               </option>
             ))}
           </select>
-          <button type="button" className="admin-btn ghost" disabled={safePage === 0} onClick={() => setPage(safePage - 1)}>
-            ◀ Prev
-          </button>
-          <span className="dhs-muted">
-            Page {safePage + 1} of {pageCount}
-          </span>
-          <button type="button" className="admin-btn ghost" disabled={safePage >= pageCount - 1} onClick={() => setPage(safePage + 1)}>
-            Next ▶
-          </button>
+          {/* Page numbers sit at the bottom right of the page. */}
+          <FooterPager page={safePage + 1} pageCount={pageCount} onPage={(next) => setPage(next - 1)} />
         </div>
       </section>
 

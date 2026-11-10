@@ -14,6 +14,7 @@ import { getSharedRealtimeClient, type RealtimeWsClient } from "../utils/realtim
 import { useLocation, useNavigate } from "react-router-dom";
 import SupportTicketsPanel from "../components/SupportTicketsPanel";
 import { useSupportDeskIdentity } from "../hooks/useSupportDeskStaff";
+import { usePageRefresh } from "../utils/pageRefresh";
 
 type SupportTab = "tickets" | "chat" | "agents";
 const SUPPORT_TABS: Array<{ key: SupportTab; label: string }> = [
@@ -120,6 +121,11 @@ export default function FleetOverview() {
     setInbox(conversations);
     setInboxLoading(false);
   };
+  // Footer Refresh on the Live chat / Agents tabs (Email tickets has its own).
+  usePageRefresh(() => {
+    void loadAgents();
+    void loadInbox();
+  }, isSupportAgent && activeTab !== "tickets");
 
   useEffect(() => {
     if (!isSupportAgent) return;

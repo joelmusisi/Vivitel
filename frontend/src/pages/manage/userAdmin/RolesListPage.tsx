@@ -18,6 +18,7 @@ import {
 } from "./rolePermissionModel";
 import type { RbacRole, RolePermRow } from "./types";
 import "../../../index.css";
+import FooterPager from "../../../components/FooterPager";
 
 const PAGE_SIZE = 50;
 
@@ -289,15 +290,8 @@ export default function RolesListPage() {
             )}
           </div>
 
-          <div className="rbac-pager">
-            <button type="button" aria-label="Previous page" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
-              ‹
-            </button>
-            <span className="rbac-pager-current">{page}</span>
-            <button type="button" aria-label="Next page" disabled={page >= pageCount} onClick={() => setPage((p) => p + 1)}>
-              ›
-            </button>
-          </div>
+          {/* Page numbers sit at the bottom right of the page. */}
+          <FooterPager page={page} pageCount={pageCount} onPage={setPage} />
         </section>
       </div>
     </div>

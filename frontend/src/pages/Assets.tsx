@@ -110,6 +110,8 @@ import { formatAssetDescription } from "../utils/hierarchyDisplay";
 import { getSharedRealtimeClient } from "../utils/realtimeWs";
 import { countryOptions } from "../data/countryOptions";
 import "../index.css";
+import FooterPager from "../components/FooterPager";
+import { usePageRefresh } from "../utils/pageRefresh";
 
 type Asset = {
   id: string;
@@ -3066,6 +3068,8 @@ export default function Assets() {
       if (!silent) showToast(`Failed to refresh assets: ${String(error?.message ?? error)}`, "error");
     }
   };
+  // Footer Refresh: reload the asset list quietly (no toast), keeping filters and selection.
+  usePageRefresh(() => handleRefreshAssets(true));
 
   const importDevicesFromVivi = async () => {
     const tenantId = String(readActiveTenantId() || getTenantId() || "").trim();
@@ -5046,38 +5050,21 @@ export default function Assets() {
             </div>
           </div>
         </div>
+        {/* Page numbers sit at the bottom right of the page; Refresh is in the status bar. */}
+        <FooterPager
+          page={safeCurrentPage}
+          pageCount={totalPages}
+          onPage={setCurrentPage}
+          meta={
+            sortedFilteredAssets.length
+              ? `${((safeCurrentPage - 1) * ASSETS_PER_PAGE + 1).toLocaleString()}–${Math.min(
+                  safeCurrentPage * ASSETS_PER_PAGE,
+                  sortedFilteredAssets.length
+                ).toLocaleString()} of ${sortedFilteredAssets.length.toLocaleString()}`
+              : undefined
+          }
+        />
         <div className="assets-table-footer">
-          <div className="assets-pagination-meta">Showing {ASSETS_PER_PAGE} assets per page</div>
-          <div className="assets-pagination-controls">
-            <button
-              type="button"
-              className="assets-pagination-btn"
-              onClick={() => setCurrentPage((prev) => Math.max(1, prev - 1))}
-              disabled={safeCurrentPage <= 1}
-            >
-              Prev
-            </button>
-            <span className="assets-pagination-page">
-              Page {safeCurrentPage} of {totalPages}
-            </span>
-            <button
-              type="button"
-              className="assets-pagination-btn"
-              onClick={() => setCurrentPage((prev) => Math.min(totalPages, prev + 1))}
-              disabled={safeCurrentPage >= totalPages}
-            >
-              Next
-            </button>
-            <button
-              type="button"
-              className="assets-pagination-btn"
-              onClick={() => {
-                void handleRefreshAssets();
-              }}
-            >
-              Refresh
-            </button>
-          </div>
           <div className="assets-copyright">Copyright Reserved © 2025 Vivi Telematics.</div>
         </div>
       </section>
