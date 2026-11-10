@@ -24,6 +24,15 @@ import {
   type DemoPublicStatus
 } from "./shared/demoAccess";
 import {
+  LOCKED_MESSAGE,
+  clearLoginLock,
+  isLocked,
+  readLoginLock,
+  recordFailedSignin,
+  wrongPasswordMessage,
+  type LockKv
+} from "./shared/loginLockout";
+import {
   ensureStandardRolesForTenant,
   isAdminLikeRoleName,
   isAdvancedLikeRoleName,
@@ -4099,6 +4108,31 @@ async function actorCanActivateDemo(env: Env, actorUserId: string) {
     return true;
   }
   return false;
+}
+
+/** Sign-in lockout state lives in the global KV key auth:login-lock:<email>. */
+function loginLockKv(env: Env): LockKv {
+  return {
+    get: (key) => kvGetSafe(env, key),
+    put: (key, value, ttlSeconds) => kvPutSafe(env, key, value, ttlSeconds),
+    delete: async (key) => {
+      try {
+        await env.ViviTEL.delete(key);
+      } catch {
+        // A lock that cannot be cleared still clears on the next successful reset.
+      }
+    }
+  };
+}
+
+/** 423 Locked: the account needs a password reset or Customer Service to sign in again. */
+function lockedResponse() {
+  return json({ error: LOCKED_MESSAGE, locked: true, supportEmail: "support@vivitelematics.com" }, { status: 423 });
+}
+
+function failedSigninResponse(result: { locked: boolean; remaining: number }) {
+  if (result.locked) return lockedResponse();
+  return json({ error: wrongPasswordMessage(result.remaining), remainingAttempts: result.remaining }, { status: 401 });
 }
 
 /**
@@ -10044,8 +10078,12 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             if (!storedHash && !configuredPlain) {
               return serviceUnavailable({ error: "Admin password is not configured. Use forgot password to set it." });
             }
+            // 3 wrong passwords in a row lock the account until a password reset.
+            const lockKv = loginLockKv(env);
+            if (isLocked(await readLoginLock(lockKv, email))) return lockedResponse();
             const ok = await verifyAdminPassword(env, password);
-            if (!ok) return unauthorized();
+            if (!ok) return failedSigninResponse(await recordFailedSignin(lockKv, email));
+            await clearLoginLock(lockKv, email);
             const region = resolveLoginRegion(request, parsed.value?.region);
             const token = await createAdminSession(env, region);
             return json({ ok: true, token });
@@ -10063,8 +10101,12 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           const accountStatus = String((found as any).status ?? "").trim().toLowerCase();
           if (accountStatus !== "active" && accountStatus !== "suspended") return unauthorized();
 
+          // 3 wrong passwords in a row lock the account until a password reset.
+          const lockKv = loginLockKv(env);
+          if (isLocked(await readLoginLock(lockKv, email))) return lockedResponse();
           const ok = await verifyPassword(password, String((found as any).passwordHash ?? ""));
-          if (!ok) return unauthorized();
+          if (!ok) return failedSigninResponse(await recordFailedSignin(lockKv, email));
+          await clearLoginLock(lockKv, email);
           if (accountStatus === "suspended") {
             const suspendedRecord = await loadDemoRecord(demoKv(env), String((found as any).id ?? ""));
             if (suspendedRecord && !suspendedRecord.activatedAt) {
@@ -11844,7 +11886,10 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             if (!userId) return badRequest("Reset link is invalid or expired.");
 
             await ensureRbacSchema(env);
-            const existing = await env.VIVI_D1.prepare(`SELECT id FROM rbac_users WHERE id = ?1`).bind(userId).first();
+            const existing = await env.VIVI_D1
+              .prepare(`SELECT id, email FROM rbac_users WHERE id = ?1`)
+              .bind(userId)
+              .first<{ id: string; email: string }>();
             if (!existing) return badRequest("Reset link is invalid or expired.");
 
             const formatted = await hashPassword(newPassword);
@@ -11856,6 +11901,8 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
               .bind(userId, formatted, now)
               .run();
             await deleteAuthResetToken(env, token, resetRecord.kind);
+            // A completed reset unlocks an account locked by failed sign-ins.
+            if (existing.email) await clearLoginLock(loginLockKv(env), String(existing.email));
 
             const sessionToken = await createUserSession(env, userId);
             return json({
@@ -11887,6 +11934,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             });
           }
           await deleteAuthResetToken(env, token, "admin");
+          await clearLoginLock(loginLockKv(env), email);
 
           const sessionToken = await createAdminSession(env);
           return json({ ok: true, token: sessionToken });

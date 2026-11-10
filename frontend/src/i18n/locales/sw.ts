@@ -25,6 +25,8 @@ const sw: Messages = {
   "Password": "Nenosiri",
   "Requesting…": "Inaomba…",
   "Forgot password?": "Umesahau nenosiri?",
+  "Reset password": "Weka upya nenosiri",
+  "Contact support": "Wasiliana na usaidizi",
   "Hide password": "Ficha nenosiri",
   "Show password": "Onyesha nenosiri",
   "Remember device": "Kumbuka kifaa hiki",

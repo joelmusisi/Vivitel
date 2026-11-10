@@ -260,6 +260,33 @@ describe("demo trial end to end", { timeout: 120_000 }, () => {
     at(START);
   });
 
+  it("locks an account after 3 wrong passwords; a password reset unlocks it", async () => {
+    expect((await signup("lock@client.test", "Lena")).status).toBe(200);
+    const wrong = () => call("/auth/login", { body: { email: "lock@client.test", password: "Wrong-pass-999" } });
+    const first = await wrong();
+    expect(first.status).toBe(401);
+    expect(first.body.error).toContain("2 attempts left");
+    expect((await wrong()).body.error).toContain("1 attempt left");
+    const third = await wrong();
+    expect(third.status).toBe(423);
+    expect(third.body.error).toContain("support@vivitelematics.com");
+    // Locked: even the right password is refused.
+    const right = await call("/auth/login", { body: { email: "lock@client.test", password: "Trial-pass-123" } });
+    expect(right.status).toBe(423);
+    // Lock is global: the key carries no regional prefix.
+    expect(kv.has("auth:login-lock:lock@client.test")).toBe(true);
+
+    // Reset the password through the normal flow, then sign in.
+    expect((await call("/auth/forgot-password", { body: { email: "lock@client.test" } })).status).toBe(200);
+    const row = sqlite.prepare("SELECT token FROM auth_reset_tokens WHERE lower(email) = ? ORDER BY created_at DESC").get("lock@client.test") as any;
+    expect(row?.token).toBeTruthy();
+    const reset = await call("/auth/reset-password", { body: { token: row.token, password: "New-pass-456" } });
+    expect(reset.status, JSON.stringify(reset.body)).toBe(200);
+    expect(kv.has("auth:login-lock:lock@client.test")).toBe(false);
+    const after = await call("/auth/login", { body: { email: "lock@client.test", password: "New-pass-456" } });
+    expect(after.status, JSON.stringify(after.body)).toBe(200);
+  });
+
   it("refuses demo@ addresses for a trial", async () => {
     const created = await signup("demo@client.test", "Demo");
     expect(created.status).toBe(400);

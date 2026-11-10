@@ -5,6 +5,8 @@ const GLOBAL_KEY_PREFIXES = [
   "auth:admin:",
   "auth:reset:",
   "auth:session:",
+  // Sign-in lockout belongs to the account: 3 failures lock it on every regional host at once.
+  "auth:login-lock:",
   "rbac:reset:",
   "rbac:invite:",
   "health:kv",

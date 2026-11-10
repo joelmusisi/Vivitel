@@ -648,6 +648,18 @@ h1 {
   font-weight: 600;
   font-size: 0.9rem;
 }
+/* Locked account: "Reset password · Contact support" under the message. */
+.auth-locked-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+  color: #64748b;
+}
+.auth-locked-actions .auth-link {
+  font-weight: 700;
+}
 
 .auth-notice {
   border: 1px solid rgba(95, 168, 40, 0.35);

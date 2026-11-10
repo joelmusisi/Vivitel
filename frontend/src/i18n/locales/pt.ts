@@ -25,6 +25,8 @@ const pt: Messages = {
   "Password": "Palavra-passe",
   "Requesting…": "A pedir…",
   "Forgot password?": "Esqueceu a palavra-passe?",
+  "Reset password": "Redefinir senha",
+  "Contact support": "Contatar o suporte",
   "Hide password": "Ocultar palavra-passe",
   "Show password": "Mostrar palavra-passe",
   "Remember device": "Lembrar este dispositivo",

@@ -25,6 +25,8 @@ const es: Messages = {
   "Password": "Contraseña",
   "Requesting…": "Solicitando…",
   "Forgot password?": "¿Olvidó su contraseña?",
+  "Reset password": "Restablecer contraseña",
+  "Contact support": "Contactar con soporte",
   "Hide password": "Ocultar contraseña",
   "Show password": "Mostrar contraseña",
   "Remember device": "Recordar este dispositivo",

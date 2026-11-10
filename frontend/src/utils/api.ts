@@ -1338,7 +1338,11 @@ export async function dismissDemoTour(): Promise<{ ok: boolean; error?: string }
   }
 }
 
-export async function login(email: string, password: string, region?: string): Promise<{ ok: boolean; error?: string }> {
+export async function login(
+  email: string,
+  password: string,
+  region?: string
+): Promise<{ ok: boolean; error?: string; locked?: boolean }> {
   try {
     if (typeof window !== "undefined" && isLoopbackHost(String(window.location?.hostname ?? ""))) {
       const named = String(region ?? "").trim().toLowerCase();
@@ -1365,7 +1369,8 @@ export async function login(email: string, password: string, region?: string): P
         errLabel && errDetail && errLabel !== errDetail
           ? `${errLabel}: ${errDetail}`
           : errLabel || errDetail || (typeof body === "string" ? body : "Login failed");
-      return { ok: false, error: combined };
+      // 423: locked after 3 failed sign-ins (reset the password or contact support).
+      return { ok: false, error: combined, locked: response.status === 423 || body?.locked === true };
     }
     const token = String(body?.token ?? "").trim();
     if (!token) return { ok: false, error: "Login did not return a token." };

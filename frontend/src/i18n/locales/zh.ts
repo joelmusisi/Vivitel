@@ -24,6 +24,8 @@ const zh: Messages = {
   "Password": "密码",
   "Requesting…": "正在请求…",
   "Forgot password?": "忘记密码？",
+  "Reset password": "重置密码",
+  "Contact support": "联系支持",
   "Hide password": "隐藏密码",
   "Show password": "显示密码",
   "Remember device": "记住此设备",
