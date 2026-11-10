@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import "./SupportTicketsPanel.css";
 import {
   addSupportTicketNote,
@@ -34,6 +34,7 @@ const STATUS_LABELS: Record<SupportTicketStatus, string> = {
   closed: "Closed"
 };
 const PRIORITIES: SupportTicketPriority[] = ["low", "medium", "high", "urgent"];
+const NARROW_QUERY = "(max-width: 900px)";
 
 function timeAgo(iso: string) {
   const ms = Date.parse(iso);
@@ -133,10 +134,16 @@ function MessageBubble({ message }: { message: SupportTicketMessage }) {
 
 export default function SupportTicketsPanel({
   agents,
-  currentUserId
+  currentUserId,
+  currentUserName = "",
+  leading = null
 }: {
+  /** Shown first on the toolbar row, before the status filters (the Support Centre tabs). */
+  leading?: ReactNode;
   agents: SupportAgent[];
   currentUserId: string;
+  /** Your name on the Support Centre; adds you to the agent list if you are not on the roster (platform admin). */
+  currentUserName?: string;
 }) {
   const [statusFilter, setStatusFilter] = useState("active");
   const [assigneeFilter, setAssigneeFilter] = useState("");
@@ -147,6 +154,20 @@ export default function SupportTicketsPanel({
   const [listError, setListError] = useState<string | null>(null);
   const [listLoading, setListLoading] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Phones and small tablets show the list or the open ticket, not both side by side.
+  const [isNarrow, setIsNarrow] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia(NARROW_QUERY).matches : false
+  );
+  const isNarrowRef = useRef(isNarrow);
+  isNarrowRef.current = isNarrow;
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia(NARROW_QUERY);
+    const onChange = () => setIsNarrow(mq.matches);
+    onChange();
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, []);
   const [detail, setDetail] = useState<{ ticket: SupportTicket; messages: SupportTicketMessage[] } | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [deskStatus, setDeskStatus] = useState<SupportDeskStatus | null>(null);
@@ -189,7 +210,8 @@ export default function SupportTicketsPanel({
     setListError(null);
     setTickets(result.data.tickets);
     // Open the newest ticket straight away so the conversation and Reply are on screen.
-    if (!selectedIdRef.current && result.data.tickets.length) setSelectedId(result.data.tickets[0].id);
+    // (On a phone the list stays in view until the agent picks a ticket.)
+    if (!isNarrowRef.current && !selectedIdRef.current && result.data.tickets.length) setSelectedId(result.data.tickets[0].id);
     setCounts(result.data.counts ?? {});
   }, [statusFilter, appliedSearch, assigneeFilter]);
 
@@ -361,11 +383,13 @@ export default function SupportTicketsPanel({
       const id = String(agent.id ?? "").trim();
       if (id) byId.set(id, String(agent.name ?? id));
     }
+    // The platform admin login is not on the roster but can handle tickets too.
+    if (currentUserId && !byId.has(currentUserId) && currentUserName) byId.set(currentUserId, currentUserName);
     if (detail?.ticket.assigneeId && !byId.has(detail.ticket.assigneeId)) {
       byId.set(detail.ticket.assigneeId, detail.ticket.assigneeName || detail.ticket.assigneeId);
     }
     return Array.from(byId.entries()).sort((a, b) => a[1].localeCompare(b[1]));
-  }, [agents, detail?.ticket.assigneeId, detail?.ticket.assigneeName]);
+  }, [agents, currentUserId, currentUserName, detail?.ticket.assigneeId, detail?.ticket.assigneeName]);
 
   const mailboxWarning = (() => {
     if (!deskStatus) return null;
@@ -384,6 +408,13 @@ export default function SupportTicketsPanel({
   return (
     <div className="support-desk">
       <div className="support-desk-toolbar">
+        <div className="support-toolbar-lead">
+        {leading ? (
+          <>
+            {leading}
+            <span className="support-toolbar-divider" aria-hidden="true" />
+          </>
+        ) : null}
         <div className="support-filter-chips" role="tablist" aria-label="Ticket status">
           {STATUS_FILTERS.map((filter) => {
             const count = filter.countKeys.reduce((sum, key) => sum + Number(counts[key] ?? 0), 0);
@@ -400,6 +431,7 @@ export default function SupportTicketsPanel({
               </button>
             );
           })}
+        </div>
         </div>
         <div className="support-desk-actions">
           <select value={assigneeFilter} onChange={(e) => setAssigneeFilter(e.target.value)} aria-label="Filter by agent">
@@ -432,7 +464,7 @@ export default function SupportTicketsPanel({
 
       {mailboxWarning ? <div className="support-banner warning">{mailboxWarning}</div> : null}
 
-      <div className="support-desk-layout">
+      <div className={`support-desk-layout${isNarrow ? (selectedId ? " show-detail" : " show-list") : ""}`}>
         <section className="support-ticket-list panel" aria-label="Tickets">
           {listError ? <div className="support-banner error">{listError}</div> : null}
           {!listError && !tickets.length ? (
@@ -476,6 +508,11 @@ export default function SupportTicketsPanel({
             <>
               <header className="support-detail-head">
                 <div className="support-detail-title">
+                  {isNarrow ? (
+                    <button type="button" className="support-back-btn" onClick={() => setSelectedId(null)}>
+                      ← Back to tickets
+                    </button>
+                  ) : null}
                   <span className="support-ticket-ref">#{ticket.ref}</span>
                   <h2>{ticket.subject}</h2>
                   <div className="support-ticket-meta">

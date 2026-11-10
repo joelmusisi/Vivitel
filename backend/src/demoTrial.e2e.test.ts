@@ -313,6 +313,15 @@ describe("demo trial end to end", { timeout: 120_000 }, () => {
     expect(String(bad.body.error)).toContain("Own Support or Admin");
   });
 
+  it("lets the platform admin login take a ticket as 'admin'", async () => {
+    supportCalls.length = 0;
+    const res = await call("/support/tickets", { key: API_KEY });
+    expect(res.status).toBe(200);
+    // The identity the page uses for "Handled by you" matches what tickets record.
+    const me = await call("/support/desk-access", { key: API_KEY });
+    expect(me.body.agent.id).toBe("admin");
+  });
+
   it("does not let a trial activate itself or another trial", async () => {
     const self = await call("/auth/demo-activate", { key: tokenA, body: { userId: userId("ada@client.test") } });
     expect(self.status).toBe(403);

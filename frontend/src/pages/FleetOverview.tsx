@@ -13,7 +13,7 @@ import {
 import { getSharedRealtimeClient, type RealtimeWsClient } from "../utils/realtimeWs";
 import { useLocation, useNavigate } from "react-router-dom";
 import SupportTicketsPanel from "../components/SupportTicketsPanel";
-import { useSupportDeskStaff } from "../hooks/useSupportDeskStaff";
+import { useSupportDeskIdentity } from "../hooks/useSupportDeskStaff";
 
 type SupportTab = "tickets" | "chat" | "agents";
 const SUPPORT_TABS: Array<{ key: SupportTab; label: string }> = [
@@ -42,9 +42,12 @@ export default function FleetOverview() {
   const navigate = useNavigate();
   const location = useLocation();
   // Tickets, live chat and the agent list are for the Own Support / Admin team; the server decides.
-  const staffCheck = useSupportDeskStaff();
+  const deskIdentity = useSupportDeskIdentity();
+  const staffCheck = deskIdentity ? deskIdentity.staff : null;
   const isSupportAgent = staffCheck === true;
   const principal = readPrincipalIdentity();
+  // The id the server puts on tickets for you ("admin" for the platform admin login).
+  const deskAgent = deskIdentity?.agent ?? null;
   const tabParam = new URLSearchParams(location.search).get("tab");
   const activeTab: SupportTab = SUPPORT_TABS.some((t) => t.key === tabParam) ? (tabParam as SupportTab) : "tickets";
   const setActiveTab = (tab: SupportTab) => {
@@ -195,23 +198,34 @@ export default function FleetOverview() {
     navigate(`${location.pathname}?${sp.toString()}`, { replace: true });
   };
 
+  const supportTabs = isSupportAgent ? (
+    <div className="support-tabs" role="tablist" aria-label="Support Centre">
+      {SUPPORT_TABS.map((tab) => (
+        <button
+          key={tab.key}
+          type="button"
+          role="tab"
+          aria-selected={activeTab === tab.key}
+          className={activeTab === tab.key ? "active" : ""}
+          onClick={() => setActiveTab(tab.key)}
+        >
+          {tab.label}
+          {tab.key === "chat" && inbox.length ? <span className="support-tab-count">{inbox.length}</span> : null}
+        </button>
+      ))}
+    </div>
+  ) : null;
+  // On Email tickets the tabs share one row with the status filters (inside the ticket toolbar).
+  const ticketsTab = isSupportAgent && activeTab === "tickets";
+
   return (
-    <main className={`page overview-page${isSupportAgent && activeTab === "tickets" ? " support-tickets-tab" : ""}`}>
+    <main className={`page overview-page${ticketsTab ? " support-tickets-tab" : ""}`}>
+      {!ticketsTab ? (
       <div className="overview-header">
         <div>
-          <div className="overview-eyebrow">Support Centre</div>
-          <h1>
-            {staffCheck === null
-              ? ""
-              : !isSupportAgent
-              ? "Contact support"
-              : activeTab === "tickets"
-                ? "Email tickets"
-                : activeTab === "chat"
-                  ? "Live chat"
-                  : "Support agents"}
-          </h1>
-          {isSupportAgent && activeTab !== "tickets" ? (
+          {/* Staff go straight to the tabs; only the customer view keeps a heading. */}
+          {staffCheck === false ? <h1>Contact support</h1> : null}
+          {isSupportAgent ? (
             <p className="overview-lead">
               {activeTab === "chat"
                   ? "Respond to open in-app chat conversations. Your status shows as online while this page is open."
@@ -219,23 +233,7 @@ export default function FleetOverview() {
               {wsSupportOpen ? " · Live" : ""}
             </p>
           ) : null}
-          {isSupportAgent ? (
-            <div className="support-tabs" role="tablist" aria-label="Support Centre">
-              {SUPPORT_TABS.map((tab) => (
-                <button
-                  key={tab.key}
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === tab.key}
-                  className={activeTab === tab.key ? "active" : ""}
-                  onClick={() => setActiveTab(tab.key)}
-                >
-                  {tab.label}
-                  {tab.key === "chat" && inbox.length ? <span className="support-tab-count">{inbox.length}</span> : null}
-                </button>
-              ))}
-            </div>
-          ) : null}
+          {supportTabs}
         </div>
         {isSupportAgent && activeTab !== "tickets" ? (
           <div className="overview-actions">
@@ -253,9 +251,15 @@ export default function FleetOverview() {
           </div>
         ) : null}
       </div>
+      ) : null}
 
-      {isSupportAgent && activeTab === "tickets" && (
-        <SupportTicketsPanel agents={supportRoster} currentUserId={principal.userId} />
+      {ticketsTab && (
+        <SupportTicketsPanel
+          leading={supportTabs}
+          agents={supportRoster}
+          currentUserId={deskAgent?.id || principal.userId}
+          currentUserName={deskAgent?.name || ""}
+        />
       )}
 
       {isSupportAgent && activeTab === "chat" && (

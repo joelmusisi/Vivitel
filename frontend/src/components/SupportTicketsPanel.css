@@ -2,7 +2,7 @@
 .support-tabs {
   display: flex;
   gap: 6px;
-  margin-top: 10px;
+  margin-top: 0;
   flex-wrap: wrap;
 }
 .support-tabs button {
@@ -45,6 +45,19 @@
   justify-content: space-between;
   gap: 10px;
   flex: none;
+}
+/* Tabs, a divider, then the status filters, all on one row. */
+.support-toolbar-lead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.support-toolbar-divider {
+  width: 1px;
+  height: 24px;
+  background: rgba(148, 163, 184, 0.6);
 }
 .support-filter-chips {
   display: flex;
@@ -542,16 +555,116 @@
   flex-wrap: wrap;
 }
 
+.support-back-btn {
+  display: block;
+  border: 0;
+  background: none;
+  color: #2563eb;
+  font-weight: 700;
+  font-size: 0.85rem;
+  padding: 0 0 6px;
+  cursor: pointer;
+}
+
+/* Laptops: a narrower ticket list leaves room for the conversation. */
+@media (max-width: 1200px) {
+  .support-desk-layout {
+    grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
+  }
+}
+
+/* Phones and small tablets: one pane at a time (list, or the open ticket with "Back to tickets"). */
 @media (max-width: 900px) {
   .support-desk-layout {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(160px, 35%) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .support-desk-layout.show-detail > .support-ticket-list,
+  .support-desk-layout.show-list > .support-ticket-detail {
+    display: none;
+  }
+  .support-desk-toolbar,
+  .support-desk-actions {
+    width: 100%;
+  }
+  .support-desk-actions > * {
+    flex: 1 1 140px;
+  }
+  .support-search {
+    flex: 2 1 200px;
   }
   .support-search input {
     min-width: 0;
     width: 100%;
+    box-sizing: border-box;
+  }
+  .support-toolbar-lead {
+    width: 100%;
+  }
+  .support-toolbar-divider {
+    display: none;
+  }
+  .support-filter-chips {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    width: 100%;
+    padding-bottom: 2px;
+  }
+  .support-chip {
+    flex: none;
+  }
+  .support-detail-head {
+    padding: 12px;
+  }
+  .support-detail-fields {
+    width: 100%;
+  }
+  .support-detail-fields label {
+    flex: 1 1 120px;
+  }
+  .support-detail-fields select {
+    width: 100%;
+  }
+  .support-detail-fields .btn {
+    flex: 1 1 auto;
+  }
+  .support-thread {
+    padding: 12px;
   }
   .support-msg {
     max-width: 100%;
+  }
+  .support-composer {
+    padding: 10px 12px 12px;
+  }
+  .support-composer-send {
+    width: 100%;
+    margin-left: 0;
+  }
+  .support-composer-send label {
+    flex: 1 1 auto;
+  }
+  .support-composer-send select {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .support-composer-send .btn {
+    flex: 1 1 100%;
+  }
+  .support-close-panel {
+    margin: 10px 12px 0;
+  }
+  .support-close-actions .btn {
+    flex: 1 1 auto;
+  }
+}
+
+/* Large monitors: keep lines readable rather than stretching across the screen. */
+@media (min-width: 1700px) {
+  .support-desk-layout {
+    grid-template-columns: minmax(320px, 420px) minmax(0, 1fr);
+  }
+  .support-msg {
+    max-width: 75%;
   }
 }

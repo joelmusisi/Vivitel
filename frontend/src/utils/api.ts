@@ -5462,21 +5462,40 @@ export function addSupportTicketNote(id: string, body: string) {
  * Support Centre staff (Own Support / Admin roster, or the platform admin). Decided by the server;
  * cached per session token so the top menu and the Support Centre page ask once.
  */
-const supportDeskAccessCache = new Map<string, Promise<boolean>>();
-export function getSupportDeskAccess(): Promise<boolean> {
+export type SupportDeskIdentity = { staff: boolean; agent: { id: string; name: string } | null };
+const NOT_STAFF: SupportDeskIdentity = { staff: false, agent: null };
+const supportDeskAccessCache = new Map<string, Promise<SupportDeskIdentity>>();
+
+/**
+ * Who you are on the Support Centre, as the server sees it: the same id it puts on tickets you
+ * reply to, assign or close ("admin" for the platform admin login).
+ */
+export function getSupportDeskIdentity(): Promise<SupportDeskIdentity> {
   const token = getApiKey();
-  if (!token) return Promise.resolve(false);
+  if (!token) return Promise.resolve(NOT_STAFF);
   const cached = supportDeskAccessCache.get(token);
   if (cached) return cached;
-  const pending = fetchJsonForTenant<{ staff?: boolean }>("/support/desk-access", { method: "GET" }, getTenantId())
-    .then((result) => Boolean(result.ok && result.body?.staff))
-    .catch(() => false);
+  const pending = fetchJsonForTenant<{ staff?: boolean; agent?: { id?: string; name?: string } | null }>(
+    "/support/desk-access",
+    { method: "GET" },
+    getTenantId()
+  )
+    .then((result): SupportDeskIdentity => {
+      if (!result.ok || !result.body?.staff) return NOT_STAFF;
+      const id = String(result.body.agent?.id ?? "").trim();
+      return { staff: true, agent: id ? { id, name: String(result.body.agent?.name ?? "").trim() || id } : null };
+    })
+    .catch(() => NOT_STAFF);
   supportDeskAccessCache.set(token, pending);
   // A failed check (offline, server error) is retried on the next call instead of sticking.
-  void pending.then((staff) => {
-    if (!staff) window.setTimeout(() => supportDeskAccessCache.delete(token), 60_000);
+  void pending.then((identity) => {
+    if (!identity.staff) window.setTimeout(() => supportDeskAccessCache.delete(token), 60_000);
   });
   return pending;
+}
+
+export function getSupportDeskAccess(): Promise<boolean> {
+  return getSupportDeskIdentity().then((identity) => identity.staff);
 }
 
 export function getSupportDeskStatus() {

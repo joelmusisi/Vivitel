@@ -4133,6 +4133,8 @@ async function checkedTicketAssignment(env: Env, rawBody: string): Promise<{ bod
   if (!("assigneeId" in parsed)) return { body: rawBody };
   const assigneeId = String(parsed.assigneeId ?? "").trim();
   if (!assigneeId) return { body: JSON.stringify({ ...parsed, assigneeId: null, assigneeName: null }) };
+  // The platform admin login handles tickets as "admin" (the same id its replies and closures carry).
+  if (assigneeId === "admin") return { body: JSON.stringify({ ...parsed, assigneeId: "admin", assigneeName: "Administrator" }) };
   const agent = (await readOwnSupportAgents(env)).find((row) => row.id === assigneeId);
   if (!agent) return { error: "Tickets can only be assigned to someone with Own Support or Admin rights." };
   return { body: JSON.stringify({ ...parsed, assigneeId: agent.id, assigneeName: agent.name || agent.email }) };
