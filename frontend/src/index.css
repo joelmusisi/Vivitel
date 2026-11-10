@@ -28041,28 +28041,32 @@ label.vivi-required-missing select,
 }
 
 .assets-data-table--mobile-device {
-  width: max-content;
-  min-width: 100%;
+  width: 100%;
+  min-width: 0;
 }
 
 .assets-data-table--mobile-device .assets-data-row {
   grid-auto-flow: unset;
+  /* Same minimum widths as before, but columns share any extra room so the rows (and the grey
+     header bar) span the whole container on wide screens; Actions keeps its fixed width. */
   grid-template-columns:
-    108px
-    108px
-    142px
-    118px
-    96px
-    104px
-    88px
-    124px
-    148px
-    132px
-    116px
-    124px
+    minmax(108px, 1fr)
+    minmax(108px, 1fr)
+    minmax(142px, 1.3fr)
+    minmax(118px, 1fr)
+    minmax(96px, 1fr)
+    minmax(104px, 1fr)
+    minmax(88px, 1fr)
+    minmax(124px, 1fr)
+    minmax(148px, 1.3fr)
+    minmax(132px, 1fr)
+    minmax(116px, 1fr)
+    minmax(124px, 1fr)
     136px;
-  min-width: 1554px;
-  width: max-content;
+  /* Column minimums (1544) + 12 gaps (96) + padding (24): the row box is never narrower than
+     its cells, so the header background reaches the last column. */
+  min-width: 1664px;
+  width: auto;
 }
 
 .assets-data-table--mobile-device .assets-data-cell {
