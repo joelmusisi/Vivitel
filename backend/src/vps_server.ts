@@ -59,7 +59,7 @@ import { registerHealthRoutes } from "./presentation/health/registerHealthRoutes
 import { registerJt808HealthRoutes } from "./presentation/health/registerJt808HealthRoutes";
 import { registerMaintenanceRoutes } from "./presentation/system/registerMaintenanceRoutes";
 import { createVpsMetrics, registerMetricsRoutes } from "./presentation/metrics/registerMetricsRoutes";
-import { createRateLimitMiddleware } from "./shared/http/createRateLimitMiddleware";
+import { createRateLimitMiddleware, hasServiceKey } from "./shared/http/createRateLimitMiddleware";
 import { buildAssetTelemetryArchiveKey } from "./shared/assetStoragePaths";
 import { registerAuthRoutes } from "./presentation/auth/registerAuthRoutes";
 import { registerMarketingContactRoutes } from "./presentation/marketing/registerMarketingContactRoutes";
@@ -510,7 +510,10 @@ if (VPS_RATE_LIMIT_ENABLED) {
         || req.path === "/health/ready"
         || req.path === "/metrics"
         || req.path.startsWith("/health/")
-        || req.path === "/deliver/health",
+        || req.path === "/deliver/health"
+        // The Worker's service-key calls carry every signed-in user's traffic from a few
+        // Cloudflare addresses; the Worker checks the user first, so they skip the anonymous cap.
+        || hasServiceKey(req, [API_KEY, WORKER_API_KEY]),
       onLimited: () => {
         vpsMetrics.counters.rateLimitExceeded.inc();
       },

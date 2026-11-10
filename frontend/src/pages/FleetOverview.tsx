@@ -169,7 +169,8 @@ export default function FleetOverview() {
     void loadInbox();
     if (agentsPollTimer.current) window.clearInterval(agentsPollTimer.current);
     agentsPollTimer.current = window.setInterval(() => {
-      if (wsSupportOpenRef.current) return;
+      // Background tabs skip the poll; the next visible tick (or the socket) catches up.
+      if (wsSupportOpenRef.current || document.hidden) return;
       void loadAgents();
       void loadInbox();
     }, 10_000);
