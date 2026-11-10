@@ -76,6 +76,11 @@ import { registerOperationalRealtimeRoutes } from "./presentation/storage/regist
 import { registerOperationalWorkerStorageRoutes } from "./presentation/storage/registerOperationalWorkerStorageRoutes";
 import { registerTraccarHistoryRoutes } from "./presentation/history/registerTraccarHistoryRoutes";
 import { createTraccarPositionStore } from "./shared/traccarPositionStore";
+import { createTicketStore } from "./shared/supportTickets/ticketStore";
+import { createResendSender, type SupportDeskConfig } from "./shared/supportTickets/supportDesk";
+import { readImapSettings, startSupportImapPoller } from "./shared/supportTickets/imapPoller";
+import { parseStaffDomains } from "./shared/supportTickets/threading";
+import { registerSupportTicketRoutes } from "./presentation/support/registerSupportTicketRoutes";
 import { createDeviceTripRulesResolver } from "./shared/tripRulesFromBinding";
 import { resolveBindingByRef } from "./shared/bindingResolve";
 import { recoverLegacyAlertState } from "./shared/legacyAlertStateRecovery";
@@ -963,6 +968,42 @@ if (Database) {
     };
     setInterval(archiveTraccarPositions, 60 * 60 * 1000).unref?.();
   }
+}
+
+// Support Centre email tickets: the support@ mailbox (IMAP, read-only) → tickets in their own SQLite file.
+if (Database) {
+  const supportAddress = String(process.env.SUPPORT_MAIL_ADDRESS ?? "support@vivitelematics.com").trim().toLowerCase();
+  const ticketStore = createTicketStore(
+    Database,
+    process.env.SUPPORT_TICKETS_DB_PATH ?? path.join(path.dirname(DB_PATH), "support-tickets.db")
+  );
+  const supportDeskConfig: SupportDeskConfig = {
+    supportAddress,
+    supportName: String(process.env.SUPPORT_MAIL_NAME ?? "Vivi Telematics Support").trim(),
+    staffDomains: parseStaffDomains(process.env.SUPPORT_STAFF_DOMAINS),
+    ownAddresses: [supportAddress, String(process.env.MAIL_FROM ?? "").trim().toLowerCase()].filter(Boolean),
+    sendMail: createResendSender(String(process.env.RESEND_API_KEY ?? "").trim()),
+    log: (message, extra) => console.log(message, extra ? JSON.stringify(extra) : "")
+  };
+  // Every process serves the routes; only the singleton-jobs process polls (plus a lease in the DB).
+  const idlePollerStatus = {
+    configured: Boolean(readImapSettings(process.env)),
+    running: false,
+    lastPollAt: null,
+    lastSuccessAt: null,
+    lastError: "Mailbox polling runs on the primary VPS process.",
+    lastImported: 0
+  };
+  const supportPoller = runsSingletonJobs
+    ? startSupportImapPoller(ticketStore, supportDeskConfig, readImapSettings(process.env))
+    : { status: idlePollerStatus, pollNow: async () => idlePollerStatus };
+  registerSupportTicketRoutes({
+    app,
+    store: ticketStore,
+    config: supportDeskConfig,
+    poller: supportPoller,
+    requireApiKey: requireConfiguredWorkerApiKey
+  });
 }
 
 void recoverLegacyAlertState({

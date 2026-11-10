@@ -141,6 +141,7 @@ const hi: Messages = {
 
   // Navigation
   "FLEET OVERVIEW": "बेड़े का अवलोकन",
+  "SUPPORT CENTRE": "सहायता केंद्र",
   "Command Center": "कमांड सेंटर",
   "ACTIVITY TIMELINE": "गतिविधि समयरेखा",
   "Trip Timeline": "यात्रा समयरेखा",

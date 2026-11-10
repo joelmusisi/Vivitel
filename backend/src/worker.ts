@@ -4101,6 +4101,76 @@ async function actorCanActivateDemo(env: Env, actorUserId: string) {
   return false;
 }
 
+/**
+ * Support Centre email tickets hold every customer's mail, so only the platform admin and
+ * Own Support staff see them. An Admin role on a customer's own database is not enough.
+ */
+async function resolveSupportDeskAgent(request: Request, env: Env): Promise<{ id: string; name: string; email: string } | null> {
+  const principal = await getPrincipal(request, env);
+  if (principal.kind === "admin") {
+    const email = (await getAdminEmail(env)) || "";
+    return { id: "admin", name: "Administrator", email };
+  }
+  if (principal.kind !== "user") return null;
+  const session = await getUserSessionPayload(env, principal.token);
+  if (session?.impersonatedBy) return null;
+  if (await actorIsUnactivatedDemo(env, principal.userId)) return null;
+  const roleRows = await env.VIVI_D1
+    .prepare(
+      `SELECT r.name AS name, r.standard_role_key AS roleKey, ur.tenant_id AS tenantId
+       FROM rbac_user_roles ur JOIN rbac_roles r ON r.id = ur.role_id WHERE ur.user_id = ?1`
+    )
+    .bind(principal.userId)
+    .all<{ name: string; roleKey: string | null; tenantId: string }>();
+  let allowed = false;
+  for (const row of roleRows.results ?? []) {
+    const isOwnSupport = isOwnSupportLikeRoleName(String(row?.name ?? "")) || String(row?.roleKey ?? "").toLowerCase() === "own-support";
+    if (!isOwnSupport) continue;
+    const tenantId = String(row?.tenantId ?? "").trim();
+    if (!tenantId || isSharedDemoDatabaseTenant(tenantId)) continue;
+    if (String((await kvGetSafe(env, demoPersonalTenantKey(tenantId))) ?? "").trim()) continue;
+    allowed = true;
+    break;
+  }
+  if (!allowed) return null;
+  const identity = await readRbacUserIdentity(env, principal.userId);
+  return { id: principal.userId, name: identity?.name || identity?.email || "Support agent", email: identity?.email || "" };
+}
+
+/** Forward a Support Centre request to the VPS ticket store with the service key and the checked agent. */
+async function proxySupportTicketRequest(
+  request: Request,
+  env: Env,
+  agent: { id: string; name: string; email: string },
+  vpsPath: string,
+  search: string
+): Promise<Response> {
+  const origin = resolveVpsOrigin(env);
+  const apiKey = String(env.API_KEY ?? env.API_KEY_PERMANENT ?? "").trim();
+  if (!origin || !apiKey) return serviceUnavailable({ error: "Support ticket storage (VPS) is not configured." });
+  const headers = new Headers({
+    "x-api-key": apiKey,
+    "x-vivi-support-agent": btoa(unescape(encodeURIComponent(JSON.stringify(agent))))
+  });
+  let body: string | undefined;
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    body = await request.text();
+    headers.set("content-type", "application/json");
+  }
+  try {
+    const upstream = await fetch(`${origin}${vpsPath}${search}`, { method: request.method, headers, body });
+    const out = new Headers();
+    for (const name of ["content-type", "content-disposition", "x-content-type-options"]) {
+      const value = upstream.headers.get(name);
+      if (value) out.set(name, value);
+    }
+    out.set("cache-control", "no-store");
+    return new Response(upstream.body, { status: upstream.status, headers: out });
+  } catch (error) {
+    return serviceUnavailable({ error: `Support ticket storage is unreachable: ${String((error as any)?.message ?? error)}` });
+  }
+}
+
 const DEMO_SWEEP_PREFIX = "vivi:demo-access:";
 
 /**
@@ -9177,6 +9247,26 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           requireRbac: (pagePath, action) => requireRbacPermission(request, env, tenantId, pagePath, action)
         });
         if (platformResponse) return platformResponse;
+      }
+
+      // Support Centre email tickets (support@ mailbox), stored on the VPS.
+      const supportTicketMatch = url.pathname.match(
+        /^\/support\/(?:tickets(?:\/([A-Za-z0-9-]{1,64})(?:\/(reply|note))?)?|tickets-status|tickets-poll|ticket-attachments\/([A-Za-z0-9-]{1,64}))$/
+      );
+      if (supportTicketMatch) {
+        const agent = await resolveSupportDeskAgent(request, env);
+        if (!agent) return unauthorized();
+        const [, ticketId, action, attachmentId] = supportTicketMatch;
+        const method = request.method.toUpperCase();
+        let vpsPath = "";
+        if (url.pathname === "/support/tickets-status" && method === "GET") vpsPath = "/operational/support/status";
+        else if (url.pathname === "/support/tickets-poll" && method === "POST") vpsPath = "/operational/support/poll";
+        else if (attachmentId && method === "GET") vpsPath = `/operational/support/attachments/${attachmentId}`;
+        else if (!ticketId && url.pathname === "/support/tickets" && method === "GET") vpsPath = "/operational/support/tickets";
+        else if (ticketId && !action && (method === "GET" || method === "PATCH")) vpsPath = `/operational/support/tickets/${ticketId}`;
+        else if (ticketId && action && method === "POST") vpsPath = `/operational/support/tickets/${ticketId}/${action}`;
+        if (!vpsPath) return badRequest("Unsupported support ticket request.", 405);
+        return proxySupportTicketRequest(request, env, agent, vpsPath, vpsPath === "/operational/support/tickets" ? url.search : "");
       }
 
       const supportAgentHeartbeatMatch = url.pathname.match(/^\/support\/agents\/([^/]+)\/heartbeat$/);

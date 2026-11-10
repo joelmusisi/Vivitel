@@ -13,6 +13,21 @@ import {
 } from "../utils/api";
 import { getSharedRealtimeClient, type RealtimeWsClient } from "../utils/realtimeWs";
 import { useLocation, useNavigate } from "react-router-dom";
+import SupportTicketsPanel from "../components/SupportTicketsPanel";
+
+type SupportTab = "tickets" | "chat" | "agents";
+const SUPPORT_TABS: Array<{ key: SupportTab; label: string }> = [
+  { key: "tickets", label: "Email tickets" },
+  { key: "chat", label: "Live chat" },
+  { key: "agents", label: "Agents" }
+];
+
+// Category keys are what the API stores; these are only the names people see.
+const CATEGORY_LABELS: Record<string, string> = {
+  "Support Vide Telematics": "Support Video Telematics",
+  "Support Maintenace": "Support Maintenance"
+};
+const categoryLabel = (key: string) => CATEGORY_LABELS[key] ?? key;
 
 const AGENT_CATEGORIES = [
   "Sales",
@@ -37,6 +52,13 @@ export default function FleetOverview() {
   const location = useLocation();
   const isSupportAgent = isOwnSupportPrincipal();
   const principal = readPrincipalIdentity();
+  const tabParam = new URLSearchParams(location.search).get("tab");
+  const activeTab: SupportTab = SUPPORT_TABS.some((t) => t.key === tabParam) ? (tabParam as SupportTab) : "tickets";
+  const setActiveTab = (tab: SupportTab) => {
+    const sp = new URLSearchParams(location.search);
+    sp.set("tab", tab);
+    navigate(`${location.pathname}?${sp.toString()}`, { replace: true });
+  };
 
   const supportRoster = useMemo(() => {
     const preferred = [
@@ -202,35 +224,70 @@ export default function FleetOverview() {
   };
 
   return (
-    <main className="page overview-page">
+    <main className={`page overview-page${isSupportAgent && activeTab === "tickets" ? " support-tickets-tab" : ""}`}>
       <div className="overview-header">
         <div>
-          <div className="overview-eyebrow">Command Center</div>
-          <h1>{isSupportAgent ? "Support desk" : "Live agents"}</h1>
+          <div className="overview-eyebrow">Support Centre</div>
+          <h1>
+            {!isSupportAgent
+              ? "Live agents"
+              : activeTab === "tickets"
+                ? "Email tickets"
+                : activeTab === "chat"
+                  ? "Live chat"
+                  : "Support agents"}
+          </h1>
           <p className="overview-lead">
-            {isSupportAgent
-              ? "Respond to open customer conversations and see who else from Own Support / Admin is online. Your status is shown as online while this page is open."
-              : "Choose a category and start a chat with a live agent. Status turns green when the agent is online."}
-            {wsSupportOpen ? " · Live via websocket" : ""}
+            {!isSupportAgent
+              ? "Choose a category and start a chat with a live agent. Status turns green when the agent is online."
+              : activeTab === "tickets"
+                ? "Every email to support@vivitelematics.com becomes a numbered ticket. Reply here and the customer gets your answer by email on the same ticket."
+                : activeTab === "chat"
+                  ? "Respond to open in-app chat conversations. Your status shows as online while this page is open."
+                  : "Who from Own Support / Admin is online right now."}
+            {wsSupportOpen && activeTab !== "tickets" ? " · Live" : ""}
           </p>
+          {isSupportAgent ? (
+            <div className="support-tabs" role="tablist" aria-label="Support Centre">
+              {SUPPORT_TABS.map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === tab.key}
+                  className={activeTab === tab.key ? "active" : ""}
+                  onClick={() => setActiveTab(tab.key)}
+                >
+                  {tab.label}
+                  {tab.key === "chat" && inbox.length ? <span className="support-tab-count">{inbox.length}</span> : null}
+                </button>
+              ))}
+            </div>
+          ) : null}
         </div>
-        <div className="overview-actions">
-          <button
-            type="button"
-            className="btn ghost"
-            onClick={() => {
-              void loadAgents();
-              void loadInbox();
-            }}
-            disabled={loading || inboxLoading}
-          >
-            {loading || inboxLoading ? "Refreshing..." : "Refresh"}
-          </button>
-        </div>
+        {!isSupportAgent || activeTab !== "tickets" ? (
+          <div className="overview-actions">
+            <button
+              type="button"
+              className="btn ghost"
+              onClick={() => {
+                void loadAgents();
+                void loadInbox();
+              }}
+              disabled={loading || inboxLoading}
+            >
+              {loading || inboxLoading ? "Refreshing..." : "Refresh"}
+            </button>
+          </div>
+        ) : null}
       </div>
 
-      {isSupportAgent && (
-        <section className="panel overview-card command-inbox-card">
+      {isSupportAgent && activeTab === "tickets" && (
+        <SupportTicketsPanel agents={supportRoster} currentUserId={principal.userId} />
+      )}
+
+      {isSupportAgent && activeTab === "chat" && (
+        <section className="panel overview-card">
           <div className="overview-card-header">
             <h3>Open conversations</h3>
             <span>{inbox.length} active</span>
@@ -275,7 +332,7 @@ export default function FleetOverview() {
         </section>
       )}
 
-      {isSupportAgent && (
+      {isSupportAgent && activeTab === "agents" && (
         <section className="panel overview-card">
           <div className="overview-card-header">
             <h3>Own Support &amp; Admin agents</h3>
@@ -305,7 +362,7 @@ export default function FleetOverview() {
                       {online ? "Online" : "Offline"}
                     </span>
                     <span style={{ fontWeight: 800 }}>{String(agent.name ?? "")}</span>
-                    <span>{String(agent.category ?? "")}</span>
+                    <span>{categoryLabel(String(agent.category ?? ""))}</span>
                     <span style={{ color: "#64748b", fontWeight: 700 }}>{isYou ? "You" : "—"}</span>
                   </div>
                 );
@@ -321,7 +378,7 @@ export default function FleetOverview() {
         </section>
       )}
 
-      {agentError && (
+      {agentError && (!isSupportAgent || activeTab === "agents") && (
         <div className="panel overview-empty">
           <h3>Unable to load agents</h3>
           <p>{agentError}</p>
@@ -335,7 +392,7 @@ export default function FleetOverview() {
             return (
               <div key={category} className="panel overview-card">
                 <div className="overview-card-header">
-                  <h3>{category}</h3>
+                  <h3>{categoryLabel(category)}</h3>
                   <span>{Array.isArray(list) ? list.length : 0} agents</span>
                 </div>
 

@@ -141,6 +141,7 @@ const nl: Messages = {
 
   // Navigation
   "FLEET OVERVIEW": "VLOOTOVERZICHT",
+  "SUPPORT CENTRE": "SUPPORTCENTRUM",
   "Command Center": "Commandocentrum",
   "ACTIVITY TIMELINE": "ACTIVITEITENTIJDLIJN",
   "Trip Timeline": "Ritten-tijdlijn",

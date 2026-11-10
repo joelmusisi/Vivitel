@@ -20,6 +20,7 @@ const kv = new Map<string, string>();
 const hierarchies = new Map<string, unknown>();
 const mail: Array<{ to: string; subject: string }> = [];
 let failResend = false;
+const supportCalls: Array<{ key: string; agent: any; search: string }> = [];
 kv.set(RBAC_VPS_MIGRATION_MARKER_KEY, "1");
 
 function runSql(rawSql: string, rawParams: unknown[]) {
@@ -99,6 +100,13 @@ async function fakeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
           }
           return json({ hierarchy: hierarchies.get(region) ?? null });
         }
+        case "/operational/support/tickets":
+          supportCalls.push({
+            key: request.headers.get("x-api-key") ?? "",
+            agent: JSON.parse(Buffer.from(request.headers.get("x-vivi-support-agent") ?? "", "base64").toString("utf8") || "null"),
+            search: url.search
+          });
+          return json({ tickets: [], total: 0, counts: {} });
         case "/operational/kv/delete":
           kv.delete(String(body.key));
           return json({ ok: true });
@@ -269,6 +277,18 @@ describe("demo trial end to end", { timeout: 120_000 }, () => {
     sharedTenant = me.body.demo.sharedDemo.tenantId;
     expect(me.body.allowedTenants).toContain(sharedTenant);
     expect(mail.some((m) => m.to === "ada@client.test")).toBe(true);
+  });
+
+  it("keeps Support Centre email tickets away from trial accounts", async () => {
+    const denied = await call("/support/tickets?status=open", { key: tokenA });
+    expect(denied.status).toBe(401);
+    expect(supportCalls).toHaveLength(0);
+    const asAdmin = await call("/support/tickets?status=open", { key: API_KEY });
+    expect(asAdmin.status, JSON.stringify(asAdmin.body)).toBe(200);
+    expect(supportCalls).toHaveLength(1);
+    expect(supportCalls[0].key).toBe(API_KEY);
+    expect(supportCalls[0].agent).toMatchObject({ id: "admin" });
+    expect(supportCalls[0].search).toBe("?status=open");
   });
 
   it("does not let a trial activate itself or another trial", async () => {

@@ -141,6 +141,7 @@ const ar: Messages = {
 
   // Navigation
   "FLEET OVERVIEW": "نظرة عامة على الأسطول",
+  "SUPPORT CENTRE": "مركز الدعم",
   "Command Center": "مركز القيادة",
   "ACTIVITY TIMELINE": "الجدول الزمني للنشاط",
   "Trip Timeline": "الجدول الزمني للرحلات",

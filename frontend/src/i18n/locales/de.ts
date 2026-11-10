@@ -141,6 +141,7 @@ const de: Messages = {
 
   // Navigation
   "FLEET OVERVIEW": "FLOTTENÜBERSICHT",
+  "SUPPORT CENTRE": "SUPPORT-CENTER",
   "Command Center": "Leitstand",
   "ACTIVITY TIMELINE": "AKTIVITÄTSVERLAUF",
   "Trip Timeline": "Fahrtenverlauf",
