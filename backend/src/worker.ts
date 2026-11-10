@@ -4114,6 +4114,7 @@ async function sweepDemoAccounts(env: Env) {
   const nowIso = new Date(nowMs).toISOString();
   let suspended = 0;
   let revoked = 0;
+  let mailed = 0;
   for (const prefix of prefixes) {
     for (const key of await kvListSafe(env, prefix)) {
       const userId = key.slice(key.lastIndexOf(":") + 1).trim();
@@ -4136,12 +4137,21 @@ async function sweepDemoAccounts(env: Env) {
           await kvPutSafe(env, `${DEMO_SWEEP_PREFIX}${userId}`, JSON.stringify(markDemoSharedHierarchyRevoked(record, nowIso)));
           revoked += 1;
         }
+        // Onboarding mail that failed at signup (or older signups that never signed in): retry while the trial runs.
+        if (!record.activatedAt && !demoBlocksAccess(record, nowMs) && record.startedAt) {
+          const latest = (await loadDemoRecord(demoKv(env), userId)) ?? record;
+          const send = await claimDemoOnboardingMail(env, latest, nowMs);
+          if (send) {
+            const result = await send();
+            if (result.clientSent || result.supportSent) mailed += 1;
+          }
+        }
       } catch (error) {
         console.warn("[demo-sweep] user", userId, error);
       }
     }
   }
-  if (suspended || revoked) console.log("[demo-sweep]", JSON.stringify({ suspended, revoked, checked: seen.size }));
+  if (suspended || revoked || mailed) console.log("[demo-sweep]", JSON.stringify({ suspended, revoked, mailed, checked: seen.size }));
 }
 
 async function resolveSharedDemoPath(env: Env, region: string): Promise<SharedDemoPath> {
@@ -4310,74 +4320,92 @@ async function validateUserSession(env: Env, token: string) {
   return true;
 }
 
-function queueDemoOnboardingMail(ctx: ExecutionContext, env: Env, record: DemoAccessRecord, claim: { sendClient: boolean; sendSupport: boolean }) {
+/**
+ * Welcome mail to the new account and a heads-up to the support inboxes.
+ * Sent at signup; login and the cron sweep retry anything that did not go out.
+ */
+async function sendDemoOnboardingMail(env: Env, record: DemoAccessRecord, claim: { sendClient: boolean; sendSupport: boolean }) {
   const supportEmails = parseSupportNotifyEmails(String(env.DEMO_SUPPORT_NOTIFY_EMAILS ?? ""));
-  ctx.waitUntil((async () => {
-    const fromEmail = String(env.MAIL_FROM ?? "").trim();
-    const fromName = String(env.MAIL_FROM_NAME ?? env.APP_NAME ?? "Vivi Telematics").trim();
-    const resendKey = String(env.RESEND_API_KEY ?? "").trim();
-    const base = String(env.APP_BASE_URL ?? "https://us.vivitelematics.ca").trim().replace(/\/$/, "");
-    const messages = buildDemoOnboardingMessages({
-      name: record.name,
-      email: record.email,
-      startedAt: record.startedAt ?? "",
-      expiresAt: record.expiresAt ?? "",
-      signInUrl: `${base}/login`
-    });
-    let clientSent = false;
-    let supportSent = false;
-    if (fromEmail && resendKey) {
-      if (claim.sendClient && record.email) {
+  const fromEmail = String(env.MAIL_FROM ?? "").trim();
+  const fromName = String(env.MAIL_FROM_NAME ?? env.APP_NAME ?? "Vivi Telematics").trim();
+  const resendKey = String(env.RESEND_API_KEY ?? "").trim();
+  const base = String(env.APP_BASE_URL ?? "https://us.vivitelematics.ca").trim().replace(/\/$/, "");
+  const messages = buildDemoOnboardingMessages({
+    name: record.name,
+    email: record.email,
+    startedAt: record.startedAt ?? "",
+    expiresAt: record.expiresAt ?? "",
+    signInUrl: `${base}/login`
+  });
+  let clientSent = false;
+  let supportSent = false;
+  if (!fromEmail || !resendKey) {
+    console.error("[demo-mail] MAIL_FROM or RESEND_API_KEY is not configured; onboarding mail not sent for", record.userId);
+  } else {
+    if (claim.sendClient && record.email) {
+      try {
+        await sendResendEmail({
+          apiKey: resendKey,
+          to: record.email,
+          from: fromEmail,
+          fromName,
+          subject: messages.client.subject,
+          text: messages.client.text
+        });
+        clientSent = true;
+      } catch (error) {
+        console.error("[demo-mail] welcome mail failed for", record.userId, String((error as any)?.message ?? error));
+      }
+    }
+    if (claim.sendSupport) {
+      if (!supportEmails.length) console.error("[demo-mail] DEMO_SUPPORT_NOTIFY_EMAILS has no valid address");
+      // One bad inbox must not stop the others. Counted as sent once any inbox has it, so a retry
+      // does not send duplicates to the inboxes that already got it.
+      for (const to of supportEmails) {
         try {
           await sendResendEmail({
             apiKey: resendKey,
-            to: record.email,
+            to,
             from: fromEmail,
             fromName,
-            subject: messages.client.subject,
-            text: messages.client.text
+            subject: messages.support.subject,
+            text: messages.support.text,
+            replyTo: record.email || undefined
           });
-          clientSent = true;
-        } catch {
-          clientSent = false;
-        }
-      }
-      if (claim.sendSupport && supportEmails.length) {
-        try {
-          for (const to of supportEmails) {
-            await sendResendEmail({
-              apiKey: resendKey,
-              to,
-              from: fromEmail,
-              fromName,
-              subject: messages.support.subject,
-              text: messages.support.text,
-              replyTo: record.email || undefined
-            });
-          }
           supportSent = true;
-        } catch {
-          supportSent = false;
+        } catch (error) {
+          console.error("[demo-mail] support notice failed for", record.userId, String((error as any)?.message ?? error));
         }
       }
     }
-    try {
-      const latest = (await loadDemoRecord(demoKv(env), record.userId)) ?? record;
-      const marked = markDemoNotificationResult(
-        latest,
-        {
-          attemptedClient: claim.sendClient,
-          attemptedSupport: claim.sendSupport,
-          clientSent,
-          supportSent
-        },
-        new Date().toISOString()
-      );
-      await saveDemoRecord(demoKv(env), marked);
-    } catch {
-      // The claim expires and the next login can retry.
-    }
-  })());
+  }
+  try {
+    const latest = (await loadDemoRecord(demoKv(env), record.userId)) ?? record;
+    const marked = markDemoNotificationResult(
+      latest,
+      {
+        attemptedClient: claim.sendClient,
+        attemptedSupport: claim.sendSupport,
+        clientSent,
+        supportSent
+      },
+      new Date().toISOString()
+    );
+    await saveDemoRecord(demoKv(env), marked);
+  } catch (error) {
+    // The claim expires; the next login or cron sweep retries.
+    console.warn("[demo-mail] could not record send result for", record.userId, error);
+  }
+  return { clientSent, supportSent };
+}
+
+/** Claim any unsent onboarding mail for this record and send it. Returns null when nothing was due. */
+async function claimDemoOnboardingMail(env: Env, record: DemoAccessRecord, nowMs: number) {
+  const supportConfigured = parseSupportNotifyEmails(String(env.DEMO_SUPPORT_NOTIFY_EMAILS ?? "")).length > 0;
+  const claim = claimDemoNotifications(record, nowMs, { supportConfigured });
+  if (!claim.sendClient && !claim.sendSupport) return null;
+  await saveDemoRecord(demoKv(env), claim.record);
+  return () => sendDemoOnboardingMail(env, claim.record, claim);
 }
 
 type Principal =
@@ -9779,6 +9807,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         const id = uuid();
         const now = new Date().toISOString();
         const passwordHash = await hashPassword(password);
+        let signupRecord: DemoAccessRecord | null = null;
         try {
           await env.VIVI_D1
             .prepare(
@@ -9825,23 +9854,21 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             { mode: "merge" }
           );
           // The 14 days start now, whether or not the account ever signs in.
-          await saveDemoRecord(
-            demoKv(env),
-            startDemoTrial(
-              createPendingDemoRecord({
-                userId: id,
-                email,
-                name,
-                nowIso: now,
-                organisationName,
-                dealerName,
-                databaseName,
-                siteName,
-                personalTenantId: tenantId
-              }),
-              Date.parse(now)
-            )
+          signupRecord = startDemoTrial(
+            createPendingDemoRecord({
+              userId: id,
+              email,
+              name,
+              nowIso: now,
+              organisationName,
+              dealerName,
+              databaseName,
+              siteName,
+              personalTenantId: tenantId
+            }),
+            Date.parse(now)
           );
+          await saveDemoRecord(demoKv(env), signupRecord);
           await syncDemoHierarchyAccess(env, id, resolveLoginRegion(request, parsed.value?.region));
         } catch (error) {
           try {
@@ -9856,6 +9883,16 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             return json({ error: "An account with this email already exists. Sign in instead." }, { status: 409 });
           }
           return serviceUnavailable({ error: "Demo signup could not be completed. Try again." });
+        }
+        // Welcome mail to the new account and the support notice go out now, not at first sign-in.
+        if (signupRecord) {
+          try {
+            const send = await claimDemoOnboardingMail(env, signupRecord, Date.now());
+            if (send) ctx.waitUntil(send().catch((error) => console.error("[demo-mail] signup send failed", id, error)));
+          } catch (error) {
+            // The account exists. Login or the cron sweep retries the mail.
+            console.error("[demo-mail] could not queue signup mail for", id, error);
+          }
         }
         return json({ ok: true, message: "Demo account created. Your 14 days have started. Sign in to begin." });
       }
@@ -9976,15 +10013,12 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             }
           }
           if (demoAdvance.record?.startedAt) {
-            const supportConfigured = parseSupportNotifyEmails(String(env.DEMO_SUPPORT_NOTIFY_EMAILS ?? "")).length > 0;
-            const claim = claimDemoNotifications(demoAdvance.record, nowMs, { supportConfigured });
-            if (claim.sendClient || claim.sendSupport) {
-              try {
-                await saveDemoRecord(demoKv(env), claim.record);
-                queueDemoOnboardingMail(ctx, env, claim.record, claim);
-              } catch {
-                // Login still succeeds. The next sign-in can send the onboarding mail.
-              }
+            try {
+              const send = await claimDemoOnboardingMail(env, demoAdvance.record, nowMs);
+              if (send) ctx.waitUntil(send().catch((error) => console.error("[demo-mail] login send failed", userId, error)));
+            } catch (error) {
+              // Login still succeeds. The next sign-in or cron sweep can send the onboarding mail.
+              console.error("[demo-mail] could not queue login mail for", userId, error);
             }
           }
           try {

@@ -19,6 +19,7 @@ const sqlite = new Database(":memory:");
 const kv = new Map<string, string>();
 const hierarchies = new Map<string, unknown>();
 const mail: Array<{ to: string; subject: string }> = [];
+let failResend = false;
 kv.set(RBAC_VPS_MIGRATION_MARKER_KEY, "1");
 
 function runSql(rawSql: string, rawParams: unknown[]) {
@@ -116,6 +117,7 @@ async function fakeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
     return json({ error: "not found" }, 404);
   }
   if (url.hostname === "api.resend.com") {
+    if (failResend) return json({ message: "resend down" }, 500);
     const body: any = await request.json().catch(() => ({}));
     mail.push({ to: String(body.to), subject: String(body.subject) });
     return json({ id: "mail" });
@@ -220,8 +222,34 @@ describe("demo trial end to end", { timeout: 120_000 }, () => {
     const record = JSON.parse(kv.get(`vivi:demo-access:${userId("ada@client.test")}`)!);
     expect(record.startedAt).toBe(new Date(START).toISOString());
     expect(Date.parse(record.expiresAt) - START).toBe(14 * DAY);
-    // Cy signs up the same day and never signs in.
+    // Welcome mail and the support notice go out at signup, before any sign-in.
+    expect(mail.filter((m) => m.to === "ada@client.test")).toHaveLength(1);
+    expect(mail.filter((m) => m.to === "care@vivi.test" && m.subject.includes("ada@client.test"))).toHaveLength(1);
+    expect(JSON.parse(kv.get(`vivi:demo-access:${userId("ada@client.test")}`)!).clientEmailSentAt).toBeTruthy();
+    // Cy signs up the same day and never signs in, but still gets the mail.
     expect((await signup("cy@client.test", "Cy")).status).toBe(200);
+    expect(mail.some((m) => m.to === "cy@client.test")).toBe(true);
+    expect(mail.some((m) => m.to === "care@vivi.test" && m.subject.includes("cy@client.test"))).toBe(true);
+  });
+
+  it("retries onboarding mail that failed at signup on the next cron sweep", async () => {
+    failResend = true;
+    expect((await signup("eve@client.test", "Eve")).status).toBe(200);
+    expect(mail.some((m) => m.to === "eve@client.test")).toBe(false);
+    failResend = false;
+    // Past the claim window, the sweep (first two minutes of every ten) sends it.
+    at(START + 10 * 60 * 1000);
+    await worker.scheduled({} as any, { ...env }, ctx);
+    await settle();
+    expect(mail.filter((m) => m.to === "eve@client.test")).toHaveLength(1);
+    expect(mail.filter((m) => m.to === "care@vivi.test" && m.subject.includes("eve@client.test"))).toHaveLength(1);
+    // Nothing is sent twice.
+    await worker.scheduled({} as any, { ...env }, ctx);
+    await settle();
+    await login("ada@client.test");
+    expect(mail.filter((m) => m.to === "eve@client.test")).toHaveLength(1);
+    expect(mail.filter((m) => m.to === "ada@client.test")).toHaveLength(1);
+    at(START);
   });
 
   it("refuses demo@ addresses for a trial", async () => {
