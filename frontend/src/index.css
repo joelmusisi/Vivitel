@@ -26324,6 +26324,98 @@ label.vivi-required-missing select,
   width: min(1600px, 98vw);
 }
 
+/* Asset editor and its record forms are full pages (own address, breadcrumb, Back), not popups.
+   The asset list stays mounted underneath, hidden, so filters and paging survive the round trip. */
+.assets-page--editor > .assets-layout,
+.assets-page--record > .assets-editor-page:not(.assets-record-page) {
+  display: none;
+}
+
+.assets-add-modal.assets-editor-page {
+  position: static;
+  inset: auto;
+  z-index: auto;
+  background: transparent;
+  padding: 0;
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  place-items: initial;
+}
+
+.assets-editor-page > .assets-add-card,
+.assets-editor-page > .assets-add-card.data-modal-card {
+  width: 100%;
+  max-height: none;
+  height: 100%;
+  border-radius: 12px;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
+.assets-editor-page .assets-add-header {
+  flex-shrink: 0;
+  gap: 16px;
+}
+
+.assets-editor-page .assets-add-body {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.assets-editor-page .assets-add-body.data-modal-body {
+  max-height: none;
+}
+
+.assets-editor-page .assets-add-form {
+  max-height: none;
+}
+
+.assets-editor-page .assets-add-form-panel {
+  min-height: 100%;
+}
+
+.assets-page-heading {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.assets-page-crumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #64748b;
+}
+
+.assets-page-crumb-link {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  color: var(--status-live, #15803d);
+  cursor: pointer;
+}
+
+.assets-page-crumb-link:hover,
+.assets-page-crumb-link:focus-visible {
+  text-decoration: underline;
+}
+
+@media (max-width: 768px) {
+  .assets-editor-page .assets-add-header {
+    flex-wrap: wrap;
+  }
+
+  .assets-editor-page .assets-add-body {
+    grid-template-columns: 1fr;
+  }
+}
+
 .assets-add-card.sms-modal-card {
   width: min(720px, 96vw);
 }
@@ -34041,4 +34133,86 @@ table td,
 [dir="rtl"] .topnav-quick-menu {
   right: auto;
   left: 0;
+}
+
+/* Bindings: Advanced mobile device settings is a full page (own address, breadcrumb, Back), not a popup.
+   The bindings list stays mounted underneath, hidden, so its section and selection survive. */
+.bindings-page--advanced > :not(.bindings-modal) {
+  display: none;
+}
+
+.bindings-modal.bindings-advanced-page {
+  position: static;
+  inset: auto;
+  z-index: auto;
+  background: transparent;
+  padding: 0;
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  place-items: initial;
+}
+
+.bindings-advanced-page > .bindings-modal-card.bindings-modal-advanced {
+  width: 100%;
+  max-width: none;
+  max-height: none;
+  height: 100%;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
+.bindings-advanced-page .bindings-modal-advanced .bindings-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+}
+
+.bindings-advanced-page-header {
+  gap: 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+.bindings-advanced-page-heading {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bindings-advanced-page-title {
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.bindings-advanced-crumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #64748b;
+}
+
+.bindings-advanced-crumb-link {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  color: var(--status-live, #15803d);
+  cursor: pointer;
+}
+
+.bindings-advanced-crumb-link:hover,
+.bindings-advanced-crumb-link:focus-visible {
+  text-decoration: underline;
+}
+
+@media (max-width: 768px) {
+  .bindings-advanced-page-header {
+    flex-wrap: wrap;
+  }
 }
