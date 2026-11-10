@@ -62,8 +62,30 @@ describe("support inbox → tickets", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0].to).toEqual(["ann@customer.test"]);
     expect(sent[0].subject).toBe("[#VT-1001] Tracker offline");
-    expect(sent[0].text).toContain("A support representative will respond to you shortly");
+    expect(sent[0].text).toBe(
+      "Dear Ann,\n\n" +
+        "Thank you for reaching out to the Vivi Telematics customer service team.\n" +
+        "A support case number VT-1001 has been created and we are currently looking into it.\n\n" +
+        "Issue Description - Our truck stopped reporting.\n\n" +
+        "A member of our team will connect with you shortly. In the meantime, if you have any additional information that you think would assist, please feel free to share it by responding to this email.\n\n" +
+        "Regards,\n\n" +
+        "Vivi Telematics Customer Service\n"
+    );
     expect(sent[0].headers["Auto-Submitted"]).toBe("auto-replied");
+  });
+
+  it("greets by the part before @ when the sender has no name, and drops quoted history from the issue", async () => {
+    await ingestInboundEmail(
+      store,
+      config,
+      mail({
+        from: { email: "kizzajames@outlook.test", name: "" },
+        text: "Please reboot device WJL 123.\n\nOn Mon, 1 Jan 2026, Someone wrote:\n> older thread"
+      })
+    );
+    expect(sent[0].text.startsWith("Dear kizzajames,\n")).toBe(true);
+    expect(sent[0].text).toContain("Issue Description - Please reboot device WJL 123.\n\n");
+    expect(sent[0].text).not.toContain("older thread");
   });
 
   it("gives a new request its own ticket even when the subject is the same", async () => {

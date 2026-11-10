@@ -9,6 +9,7 @@ import {
   normalizeEmail,
   normalizeMessageId,
   parseMessageIds,
+  stripQuotedReply,
   ticketSubjectTag
 } from "./threading";
 import type { Ticket, TicketStatus, TicketStore } from "./ticketStore";
@@ -80,22 +81,32 @@ export function outgoingSubject(ticket: Pick<Ticket, "number" | "subject">) {
   return `${ticketSubjectTag(ticket.number)} ${cleanSubject(ticket.subject)}`;
 }
 
-function firstName(name: string, email: string) {
-  const n = String(name ?? "").trim();
-  if (n && !n.includes("@")) return n.split(/\s+/)[0];
-  return "there";
+/** Name for "Dear …": the sender's first name, else the part of their address before the @. */
+export function greetingName(name: string, email: string) {
+  const n = String(name ?? "").replace(/["']/g, "").trim();
+  if (n && !n.includes("@")) {
+    // "Lee, Ann" → "Ann"; "Ann Lee" → "Ann"
+    const first = n.includes(",") ? n.split(",")[1]?.trim().split(/\s+/)[0] : n.split(/\s+/)[0];
+    if (first) return first;
+  }
+  const local = String(email ?? "").split("@")[0]?.trim();
+  return local || "Customer";
 }
 
-export function buildAcknowledgement(ticket: Ticket) {
+const MAX_ISSUE_CHARS = 4000;
+
+export function buildAcknowledgement(ticket: Ticket, issueText = "") {
   const ref = formatTicketNumber(ticket.number);
-  const greeting = firstName(ticket.requesterName, ticket.requesterEmail);
+  let issue = stripQuotedReply(String(issueText ?? "")).trim();
+  if (issue.length > MAX_ISSUE_CHARS) issue = `${issue.slice(0, MAX_ISSUE_CHARS).trimEnd()}…`;
   const text =
-    `Hello ${greeting},\n\n` +
-    `Thank you for contacting Vivi Telematics Support. We have received your request and created ticket ${ref}:\n` +
-    `"${cleanSubject(ticket.subject)}"\n\n` +
-    `A support representative will respond to you shortly.\n\n` +
-    `To add more information, simply reply to this email. Please keep ${ticketSubjectTag(ticket.number)} in the subject so your message stays on the same ticket.\n\n` +
-    `Vivi Telematics Support\n`;
+    `Dear ${greetingName(ticket.requesterName, ticket.requesterEmail)},\n\n` +
+    `Thank you for reaching out to the Vivi Telematics customer service team.\n` +
+    `A support case number ${ref} has been created and we are currently looking into it.\n\n` +
+    `Issue Description - ${issue || cleanSubject(ticket.subject)}\n\n` +
+    `A member of our team will connect with you shortly. In the meantime, if you have any additional information that you think would assist, please feel free to share it by responding to this email.\n\n` +
+    `Regards,\n\n` +
+    `Vivi Telematics Customer Service\n`;
   return { subject: outgoingSubject(ticket), text };
 }
 
@@ -220,7 +231,7 @@ export async function ingestInboundEmail(
     !config.ownAddresses.map(normalizeEmail).includes(requesterEmail);
   if (!shouldAck) return { action: "created", ticket: store.getTicket(created.id)!, acknowledged: false };
 
-  const ack = buildAcknowledgement(created);
+  const ack = buildAcknowledgement(created, body);
   const ackMessageId = newMessageId(created.number, config.supportAddress);
   const headers: Record<string, string> = {
     "Message-ID": ackMessageId,
