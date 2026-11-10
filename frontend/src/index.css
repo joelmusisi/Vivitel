@@ -34216,3 +34216,24 @@ table td,
     flex-wrap: wrap;
   }
 }
+
+/* Advanced settings page: give the control column room (the Hours/Minutes/Seconds row needs ~390px),
+   stack label above control on narrow screens, and scroll rather than clip anything still wider. */
+.bindings-advanced-page .bindings-modal-advanced .bindings-modal-body {
+  overflow-x: auto;
+}
+
+.bindings-advanced-page .bindings-advanced-row {
+  grid-template-columns: minmax(180px, 1fr) minmax(0, 1.4fr);
+}
+
+.bindings-advanced-page .bindings-advanced-time {
+  grid-template-columns: minmax(56px, 1fr) auto minmax(56px, 1fr) auto minmax(56px, 1fr) auto;
+}
+
+@media (max-width: 720px) {
+  .bindings-advanced-page .bindings-advanced-row {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+}
