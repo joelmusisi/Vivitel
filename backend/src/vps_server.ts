@@ -983,6 +983,7 @@ if (Database) {
     staffDomains: parseStaffDomains(process.env.SUPPORT_STAFF_DOMAINS),
     ownAddresses: [supportAddress, String(process.env.MAIL_FROM ?? "").trim().toLowerCase()].filter(Boolean),
     sendMail: createResendSender(String(process.env.RESEND_API_KEY ?? "").trim()),
+    ...(process.env.SUPPORT_MAIL_LOGO_URL !== undefined ? { logoUrl: String(process.env.SUPPORT_MAIL_LOGO_URL).trim() } : {}),
     log: (message, extra) => console.log(message, extra ? JSON.stringify(extra) : "")
   };
   // Every process serves the routes; only the singleton-jobs process polls (plus a lease in the DB).

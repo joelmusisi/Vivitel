@@ -1,6 +1,6 @@
 import Database from "better-sqlite3";
 import { beforeEach, describe, expect, it } from "vitest";
-import { addInternalNote, ingestInboundEmail, sendAgentReply, type InboundEmail, type OutboundMail, type SupportDeskConfig } from "./supportDesk";
+import { addInternalNote, closeTicket, ingestInboundEmail, sendAgentReply, type InboundEmail, type OutboundMail, type SupportDeskConfig } from "./supportDesk";
 import { cleanSubject, extractTicketNumber, stripQuotedReply } from "./threading";
 import { createTicketStore, type TicketStore } from "./ticketStore";
 
@@ -72,6 +72,10 @@ describe("support inbox → tickets", () => {
         "Vivi Telematics Customer Service\n"
     );
     expect(sent[0].headers["Auto-Submitted"]).toBe("auto-replied");
+    // Logo at the bottom left of the HTML version, after the sign-off.
+    expect(sent[0].html).toContain('src="https://us.vivitelematics.ca/logo-vivi-telematics-nav-light.png"');
+    expect(sent[0].html).toContain('align="left"');
+    expect(sent[0].html.indexOf("<img")).toBeGreaterThan(sent[0].html.indexOf("Vivi Telematics Customer Service"));
   });
 
   it("greets by the part before @ when the sender has no name, and drops quoted history from the issue", async () => {
@@ -201,6 +205,50 @@ describe("agent replies from the Support Centre", () => {
     const last = store.readMessages(created.ticket.id).at(-1)!;
     expect(last.deliveryStatus).toBe("failed");
     expect(store.getTicket(created.ticket.id)!.status).toBe("open");
+  });
+
+  it("closing a case saves the comments, closes it and emails the closure notice on the thread", async () => {
+    const original = mail();
+    const created = (await ingestInboundEmail(store, config, original)) as any;
+    sent = [];
+    const result = await closeTicket(store, config, {
+      ticketId: created.ticket.id,
+      comment: "Device rebooted remotely; reporting again.",
+      agent: { id: "u7", name: "Brian Sekibaala", email: "brian@vivitelematics.com" }
+    });
+    expect(result.ok).toBe(true);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].to).toEqual(["ann@customer.test"]);
+    expect(sent[0].subject).toBe("[#VT-1001] Tracker offline");
+    expect(sent[0].headers["In-Reply-To"]).toBe(original.messageId);
+    expect(sent[0].text).toBe(
+      "Dear Ann Lee,\n\n" +
+        "We are pleased to inform you that your request with reference number VT-1001 has been successfully actioned and resolved.\n\n" +
+        "Comments from the assigned agent Brian Sekibaala have been updated and this ticket is now closed.\n\n" +
+        "If you require additional assistance, please submit a new query by sending a separate email.\n\n" +
+        "Kind Regards\n" +
+        "Vivi Telematics Team Response Centre\n"
+    );
+    const ticket = store.getTicket(created.ticket.id)!;
+    expect(ticket.status).toBe("closed");
+    expect(ticket.assigneeName).toBe("Brian Sekibaala");
+    const messages = store.readMessages(ticket.id);
+    expect(messages.some((m) => m.kind === "note" && m.bodyText.includes("Device rebooted remotely"))).toBe(true);
+    // The closing comments stay internal: not in the customer's email.
+    expect(sent[0].text).not.toContain("Device rebooted");
+    // Closing twice is refused and sends nothing.
+    const again = await closeTicket(store, config, { ticketId: ticket.id, agent: { id: "u7", name: "Brian", email: "" } });
+    expect(again.ok).toBe(false);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("still closes when the closure email fails, and says so", async () => {
+    const created = (await ingestInboundEmail(store, config, mail({ from: { email: "zed@customer.test", name: "" } }))) as any;
+    failSend = true;
+    const result = await closeTicket(store, config, { ticketId: created.ticket.id, agent: { id: "u1", name: "Joel", email: "" } });
+    expect(result.ok).toBe(false);
+    expect(store.getTicket(created.ticket.id)!.status).toBe("closed");
+    expect(store.readMessages(created.ticket.id).at(-1)!.deliveryStatus).toBe("failed");
   });
 
   it("internal notes are never emailed", async () => {

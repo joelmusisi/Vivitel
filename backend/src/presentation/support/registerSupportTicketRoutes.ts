@@ -1,6 +1,7 @@
 import type { Express } from "express";
 import {
   addInternalNote,
+  closeTicket,
   sendAgentReply,
   type AgentIdentity,
   type SupportDeskConfig
@@ -130,6 +131,18 @@ export function registerSupportTicketRoutes(deps: Deps): void {
     const status = body.status && TICKET_STATUSES.includes(body.status) ? (body.status as TicketStatus) : undefined;
     const cc = Array.isArray(body.cc) ? body.cc.map((v: unknown) => String(v)) : undefined;
     const result = await sendAgentReply(store, config, { ticketId: String(req.params.id), body: String(body.body ?? ""), cc, status, agent });
+    if (!result.ok) return res.status(result.status).json({ error: result.error, ticket: (result as any).ticket ?? null });
+    res.json({ ticket: result.ticket, messages: store.readMessages(result.ticket.id) });
+  });
+
+  app.post("/operational/support/tickets/:id/close", async (req, res) => {
+    const agent = guard(req, res);
+    if (!agent) return;
+    const result = await closeTicket(store, config, {
+      ticketId: String(req.params.id),
+      comment: String(req.body?.comment ?? ""),
+      agent
+    });
     if (!result.ok) return res.status(result.status).json({ error: result.error, ticket: (result as any).ticket ?? null });
     res.json({ ticket: result.ticket, messages: store.readMessages(result.ticket.id) });
   });

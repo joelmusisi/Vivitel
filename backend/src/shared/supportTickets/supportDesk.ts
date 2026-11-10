@@ -50,6 +50,8 @@ export type SupportDeskConfig = {
   ownAddresses: string[];
   sendMail: (mail: OutboundMail) => Promise<void>;
   log?: (message: string, extra?: unknown) => void;
+  /** Logo shown at the bottom left of every outgoing email ("" turns it off). */
+  logoUrl?: string;
 };
 
 export type IngestResult =
@@ -65,11 +67,22 @@ const escapeHtml = (value: string) =>
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
 
-function textToHtml(text: string) {
-  return `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.55;color:#111827">${escapeHtml(text)
+/** Hosted PNG (email clients block SVG and need a public URL). Override with SUPPORT_MAIL_LOGO_URL. */
+export const DEFAULT_SUPPORT_LOGO_URL = "https://us.vivitelematics.ca/logo-vivi-telematics-nav-light.png";
+
+/** HTML version of an outgoing email, with the Vivi Telematics logo at the bottom left. */
+export function textToHtml(text: string, logoUrl: string = DEFAULT_SUPPORT_LOGO_URL) {
+  const body = escapeHtml(text)
     .split(/\n{2,}/)
     .map((p) => `<p style="margin:0 0 12px">${p.replace(/\n/g, "<br>")}</p>`)
-    .join("")}</div>`;
+    .join("");
+  const logo = logoUrl
+    ? `<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="left" style="margin:20px 0 0;border-collapse:collapse">` +
+      `<tr><td align="left" style="padding:12px 0 0;border-top:1px solid #e5e7eb">` +
+      `<img src="${escapeHtml(logoUrl)}" width="140" alt="Vivi Telematics" style="display:block;width:140px;max-width:140px;height:auto;border:0;outline:none;text-decoration:none">` +
+      `</td></tr></table>`
+    : "";
+  return `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.55;color:#111827;text-align:left">${body}${logo}</div>`;
 }
 
 function newMessageId(ticketNumber: number, supportAddress: string) {
@@ -248,7 +261,7 @@ export async function ingestInboundEmail(
       replyTo: config.supportAddress,
       subject: ack.subject,
       text: ack.text,
-      html: textToHtml(ack.text),
+      html: textToHtml(ack.text, config.logoUrl ?? DEFAULT_SUPPORT_LOGO_URL),
       headers
     });
   } catch (error) {
@@ -302,7 +315,7 @@ export async function sendAgentReply(
       replyTo: config.supportAddress,
       subject: outgoingSubject(ticket),
       text,
-      html: textToHtml(text),
+      html: textToHtml(text, config.logoUrl ?? DEFAULT_SUPPORT_LOGO_URL),
       headers
     });
   } catch (error) {
@@ -334,6 +347,99 @@ export async function sendAgentReply(
   }
   if (deliveryError) return { ok: false as const, status: 502, error: `Reply saved but the email was not sent: ${deliveryError}`, ticket: store.getTicket(ticket.id) };
   return { ok: true as const, ticket: store.getTicket(ticket.id)! };
+}
+
+/** "Dear …" on the closure email: the sender's full name, else the part of their address before the @. */
+export function senderName(name: string, email: string) {
+  const n = String(name ?? "").replace(/["']/g, "").replace(/\s+/g, " ").trim();
+  if (n && !n.includes("@")) return n;
+  return String(email ?? "").split("@")[0]?.trim() || "Customer";
+}
+
+export function buildClosureEmail(ticket: Ticket, agentName: string) {
+  const ref = formatTicketNumber(ticket.number);
+  const agent = String(agentName ?? "").trim() || "Vivi Telematics Support";
+  const text =
+    `Dear ${senderName(ticket.requesterName, ticket.requesterEmail)},\n\n` +
+    `We are pleased to inform you that your request with reference number ${ref} has been successfully actioned and resolved.\n\n` +
+    `Comments from the assigned agent ${agent} have been updated and this ticket is now closed.\n\n` +
+    `If you require additional assistance, please submit a new query by sending a separate email.\n\n` +
+    `Kind Regards\n` +
+    `Vivi Telematics Team Response Centre\n`;
+  return { subject: outgoingSubject(ticket), text };
+}
+
+/**
+ * Close a case: saves the agent's closing comments on the ticket, sets it to Closed and emails the
+ * customer the closure notice on the same thread. The agent name is the account that closed it.
+ */
+export async function closeTicket(
+  store: TicketStore,
+  config: SupportDeskConfig,
+  input: { ticketId: string; comment?: string; agent: AgentIdentity }
+) {
+  const ticket = store.getTicket(input.ticketId);
+  if (!ticket) return { ok: false as const, status: 404, error: "Ticket not found." };
+  if (ticket.status === "closed") return { ok: false as const, status: 409, error: "This ticket is already closed." };
+  const agentName = String(input.agent.name ?? "").trim() || "Vivi Telematics Support";
+  const nowIso = new Date().toISOString();
+  const comment = String(input.comment ?? "").trim();
+  if (comment) {
+    store.insertMessage({
+      ticketId: ticket.id,
+      kind: "note",
+      fromEmail: input.agent.email,
+      fromName: agentName,
+      bodyText: `Closing comments: ${comment}`,
+      authorUserId: input.agent.id || null,
+      createdAt: nowIso,
+      deliveryStatus: "internal"
+    });
+  }
+  const mail = buildClosureEmail(ticket, agentName);
+  const ownMessageId = newMessageId(ticket.number, config.supportAddress);
+  const headers = threadHeaders(store, ticket.id, ownMessageId);
+  let deliveryError: string | null = null;
+  try {
+    await config.sendMail({
+      from: `${config.supportName} <${config.supportAddress}>`,
+      to: [ticket.requesterEmail],
+      cc: ticket.cc,
+      replyTo: config.supportAddress,
+      subject: mail.subject,
+      text: mail.text,
+      html: textToHtml(mail.text, config.logoUrl ?? DEFAULT_SUPPORT_LOGO_URL),
+      headers
+    });
+  } catch (error) {
+    deliveryError = String((error as any)?.message ?? error);
+  }
+  // Closed either way; a failed notice is shown on the ticket so the agent can follow up.
+  store.insertMessage({
+    ticketId: ticket.id,
+    kind: "system",
+    fromEmail: input.agent.email,
+    fromName: agentName,
+    to: [ticket.requesterEmail],
+    subject: mail.subject,
+    bodyText: deliveryError
+      ? `${agentName} closed this ticket. The closure email could not be sent: ${deliveryError}`
+      : `${agentName} closed this ticket. Closure email sent to ${ticket.requesterEmail}.`,
+    messageId: deliveryError ? null : ownMessageId,
+    authorUserId: input.agent.id || null,
+    createdAt: new Date().toISOString(),
+    deliveryStatus: deliveryError ? "failed" : "sent",
+    deliveryError,
+    ticketPatch: { status: "closed" }
+  });
+  if (!ticket.assigneeId && input.agent.id) {
+    store.updateTicket(ticket.id, { assigneeId: input.agent.id, assigneeName: agentName }, new Date().toISOString());
+  }
+  const closed = store.getTicket(ticket.id)!;
+  if (deliveryError) {
+    return { ok: false as const, status: 502, error: `Ticket closed, but the closure email was not sent: ${deliveryError}`, ticket: closed };
+  }
+  return { ok: true as const, ticket: closed };
 }
 
 export function addInternalNote(store: TicketStore, input: { ticketId: string; body: string; agent: AgentIdentity }) {

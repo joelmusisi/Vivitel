@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./SupportTicketsPanel.css";
 import {
   addSupportTicketNote,
+  closeSupportTicket,
   downloadSupportTicketAttachment,
   getSupportDeskStatus,
   getSupportTicket,
@@ -158,6 +159,15 @@ export default function SupportTicketsPanel({
   const [checkingMailbox, setCheckingMailbox] = useState(false);
   const threadRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const [closing, setClosing] = useState(false);
+  const [closeComment, setCloseComment] = useState("");
+  const [closeBusy, setCloseBusy] = useState(false);
+  const [closeError, setCloseError] = useState<string | null>(null);
+  const [pushing, setPushing] = useState(false);
+  const [pushTo, setPushTo] = useState("");
+  const [pushNote, setPushNote] = useState("");
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushError, setPushError] = useState<string | null>(null);
   const startReply = () => {
     setComposerMode("reply");
     window.requestAnimationFrame(() => {
@@ -221,6 +231,8 @@ export default function SupportTicketsPanel({
     setDraft("");
     setSendError(null);
     setComposerMode("reply");
+    setClosing(false);
+    setPushing(false);
     void loadDetail(selectedId);
     const timer = window.setInterval(() => void loadDetail(selectedId), 30_000);
     return () => window.clearInterval(timer);
@@ -280,6 +292,58 @@ export default function SupportTicketsPanel({
     setDraft("");
     setDetail(result.data);
     applyTicket(result.data.ticket);
+    void loadList();
+  };
+
+  const openCloseDialog = () => {
+    setCloseError(null);
+    setCloseComment("");
+    setClosing(true);
+  };
+
+  const confirmClose = async () => {
+    if (!detail || closeBusy) return;
+    setCloseBusy(true);
+    setCloseError(null);
+    const result = await closeSupportTicket(detail.ticket.id, closeComment);
+    setCloseBusy(false);
+    if (!result.ok) {
+      // The server closes the ticket even if the email fails; reload to show what happened.
+      setCloseError(result.error);
+      await loadDetail(detail.ticket.id);
+      void loadList();
+      return;
+    }
+    setClosing(false);
+    setDetail(result.data);
+    applyTicket(result.data.ticket);
+    void loadList();
+  };
+
+  /** Hand a ticket you are handling to a colleague (Own Support / Admin), with an optional handover note. */
+  const confirmPush = async () => {
+    if (!detail || !pushTo || pushBusy) return;
+    const name = agentOptions.find(([id]) => id === pushTo)?.[1] ?? "";
+    setPushBusy(true);
+    setPushError(null);
+    const note = pushNote.trim();
+    if (note) {
+      const noted = await addSupportTicketNote(detail.ticket.id, `Handover to ${name}: ${note}`);
+      if (!noted.ok) {
+        setPushBusy(false);
+        setPushError(noted.error);
+        return;
+      }
+    }
+    const result = await updateSupportTicket(detail.ticket.id, { assigneeId: pushTo, assigneeName: name });
+    setPushBusy(false);
+    if (!result.ok) {
+      setPushError(result.error);
+      return;
+    }
+    setPushing(false);
+    applyTicket(result.data.ticket);
+    await loadDetail(detail.ticket.id);
     void loadList();
   };
 
@@ -390,10 +454,15 @@ export default function SupportTicketsPanel({
                 <time>{timeAgo(row.lastMessageAt)}</time>
               </div>
               <div className="support-ticket-subject">{row.subject}</div>
-              <div className="support-ticket-meta">
-                {row.requesterName || row.requesterEmail} · {row.assigneeName ? row.assigneeName : "Unassigned"}
-              </div>
+              <div className="support-ticket-meta">{row.requesterName || row.requesterEmail}</div>
               {row.preview ? <div className="support-ticket-preview">{row.preview}</div> : null}
+              {row.assigneeId ? (
+                <span className={`support-handler${row.assigneeId === currentUserId ? " mine" : ""}`}>
+                  Handled by {row.assigneeId === currentUserId ? "you" : row.assigneeName || "an agent"}
+                </span>
+              ) : row.status !== "closed" && row.status !== "resolved" ? (
+                <span className="support-handler waiting">Waiting for an agent</span>
+              ) : null}
             </button>
           ))}
         </section>
@@ -413,11 +482,26 @@ export default function SupportTicketsPanel({
                     {ticket.requesterName ? `${ticket.requesterName} · ` : ""}
                     <a href={`mailto:${ticket.requesterEmail}`}>{ticket.requesterEmail}</a> · opened {formatWhen(ticket.createdAt)}
                   </div>
+                  {ticket.assigneeId ? (
+                    <span className={`support-handler${ticket.assigneeId === currentUserId ? " mine" : ""}`}>
+                      Handled by {ticket.assigneeId === currentUserId ? "you" : ticket.assigneeName || "an agent"}
+                    </span>
+                  ) : ticket.status !== "closed" && ticket.status !== "resolved" ? (
+                    <span className="support-handler waiting">Waiting for an agent</span>
+                  ) : null}
                 </div>
                 <div className="support-detail-fields">
                   <label>
                     Status
-                    <select value={ticket.status} onChange={(e) => void patchTicket({ status: e.target.value as SupportTicketStatus })}>
+                    <select
+                      value={ticket.status}
+                      onChange={(e) => {
+                        const next = e.target.value as SupportTicketStatus;
+                        // Closing always goes through Close ticket, so the customer gets the closure email.
+                        if (next === "closed") openCloseDialog();
+                        else void patchTicket({ status: next });
+                      }}
+                    >
                       {(Object.keys(STATUS_LABELS) as SupportTicketStatus[]).map((s) => (
                         <option key={s} value={s}>
                           {STATUS_LABELS[s]}
@@ -470,8 +554,100 @@ export default function SupportTicketsPanel({
                   <button type="button" className="btn primary" onClick={startReply}>
                     Reply
                   </button>
+                  {ticket.status !== "closed" && ticket.assigneeId && ticket.assigneeId === currentUserId ? (
+                    <button
+                      type="button"
+                      className="btn ghost"
+                      onClick={() => {
+                        setClosing(false);
+                        setPushError(null);
+                        setPushNote("");
+                        setPushTo("");
+                        setPushing(true);
+                      }}
+                    >
+                      Push to colleague
+                    </button>
+                  ) : null}
+                  {ticket.status !== "closed" ? (
+                    <button
+                      type="button"
+                      className="btn support-close-btn"
+                      onClick={() => {
+                        setPushing(false);
+                        openCloseDialog();
+                      }}
+                    >
+                      Close ticket
+                    </button>
+                  ) : null}
                 </div>
               </header>
+              {pushing && ticket.status !== "closed" ? (
+                <div className="support-close-panel support-push-panel" role="dialog" aria-label={`Push ticket ${ticket.ref} to a colleague`}>
+                  <strong>Push #{ticket.ref} to a colleague</strong>
+                  <p>They become the agent handling this ticket. The customer is not emailed.</p>
+                  <label>
+                    Colleague (Own Support / Admin)
+                    <select value={pushTo} onChange={(e) => setPushTo(e.target.value)}>
+                      <option value="">Choose a colleague…</option>
+                      {agentOptions
+                        .filter(([id]) => id !== currentUserId)
+                        .map(([id, name]) => (
+                          <option key={id} value={id}>
+                            {name}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                  <label>
+                    Handover note (optional, saved on the ticket for the team)
+                    <textarea
+                      value={pushNote}
+                      onChange={(e) => setPushNote(e.target.value)}
+                      rows={2}
+                      placeholder="What has been done so far and why you are handing it over…"
+                    />
+                  </label>
+                  {pushError ? <div className="support-banner error">{pushError}</div> : null}
+                  <div className="support-close-actions">
+                    <button type="button" className="btn ghost" onClick={() => setPushing(false)} disabled={pushBusy}>
+                      Cancel
+                    </button>
+                    <button type="button" className="btn primary" onClick={() => void confirmPush()} disabled={pushBusy || !pushTo}>
+                      {pushBusy ? "Pushing…" : "Push ticket"}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+              {closing && ticket.status !== "closed" ? (
+                <div className="support-close-panel" role="dialog" aria-label={`Close ticket ${ticket.ref}`}>
+                  <strong>Close ticket #{ticket.ref}</strong>
+                  <p>
+                    {ticket.requesterEmail} will be emailed that the request has been actioned and resolved and that the ticket is
+                    closed, signed with your name.
+                  </p>
+                  <label>
+                    Closing comments (saved on the ticket for the team)
+                    <textarea
+                      value={closeComment}
+                      onChange={(e) => setCloseComment(e.target.value)}
+                      rows={3}
+                      placeholder="What was done to resolve it…"
+                      autoFocus
+                    />
+                  </label>
+                  {closeError ? <div className="support-banner error">{closeError}</div> : null}
+                  <div className="support-close-actions">
+                    <button type="button" className="btn ghost" onClick={() => setClosing(false)} disabled={closeBusy}>
+                      Cancel
+                    </button>
+                    <button type="button" className="btn support-close-btn" onClick={() => void confirmClose()} disabled={closeBusy}>
+                      {closeBusy ? "Closing…" : "Close ticket and email customer"}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
               {detailError ? <div className="support-banner error">{detailError}</div> : null}
 
               <div className="support-thread" ref={threadRef}>
@@ -508,7 +684,6 @@ export default function SupportTicketsPanel({
                           <option value="pending">Pending (waiting on customer)</option>
                           <option value="open">Open</option>
                           <option value="resolved">Resolved</option>
-                          <option value="closed">Closed</option>
                         </select>
                       </label>
                     ) : null}

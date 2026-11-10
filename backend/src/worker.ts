@@ -9277,7 +9277,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
 
       // Support Centre email tickets (support@ mailbox), stored on the VPS.
       const supportTicketMatch = url.pathname.match(
-        /^\/support\/(?:tickets(?:\/([A-Za-z0-9-]{1,64})(?:\/(reply|note))?)?|tickets-status|tickets-poll|ticket-attachments\/([A-Za-z0-9-]{1,64}))$/
+        /^\/support\/(?:tickets(?:\/([A-Za-z0-9-]{1,64})(?:\/(reply|note|close))?)?|tickets-status|tickets-poll|ticket-attachments\/([A-Za-z0-9-]{1,64}))$/
       );
       if (supportTicketMatch) {
         const agent = await resolveSupportDeskAgent(request, env);

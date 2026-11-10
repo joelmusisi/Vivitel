@@ -247,6 +247,92 @@
   font-size: 1.1rem;
   overflow-wrap: anywhere;
 }
+/* Who is handling a ticket, on every row and in the ticket header. */
+.support-handler {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: #e0f2fe;
+  color: #075985;
+}
+.support-handler::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.support-handler.mine {
+  background: #dcfce7;
+  color: #166534;
+}
+.support-handler.waiting {
+  background: #fff7ed;
+  color: #9a3412;
+}
+.support-close-btn {
+  background: #166534;
+  border: 1px solid #166534;
+  color: #fff;
+}
+.support-close-btn:hover:not(:disabled) {
+  background: #14532d;
+}
+.support-close-panel {
+  flex: none;
+  margin: 10px 16px 0;
+  padding: 12px 14px;
+  border: 1px solid #bbf7d0;
+  background: #f0fdf4;
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.88rem;
+}
+.support-close-panel p {
+  margin: 0;
+  color: #334155;
+}
+.support-close-panel label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: #64748b;
+}
+.support-close-panel textarea {
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 0.88rem;
+  resize: vertical;
+}
+.support-push-panel {
+  border-color: #bfdbfe;
+  background: #eff6ff;
+}
+.support-close-panel select {
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 0.88rem;
+  background: #fff;
+  max-width: 320px;
+}
+.support-close-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 .support-contact-card {
   max-width: 720px;
   line-height: 1.6;

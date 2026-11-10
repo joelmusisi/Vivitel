@@ -5443,6 +5443,14 @@ export function replyToSupportTicket(id: string, input: { body: string; cc?: str
   );
 }
 
+/** Close the case: saves closing comments on the ticket and emails the customer the closure notice. */
+export function closeSupportTicket(id: string, comment: string) {
+  return supportTicketRequest<{ ticket: SupportTicket; messages: SupportTicketMessage[] }>(
+    `/support/tickets/${encodeURIComponent(id)}/close`,
+    { method: "POST", body: JSON.stringify({ comment }) }
+  );
+}
+
 export function addSupportTicketNote(id: string, body: string) {
   return supportTicketRequest<{ ticket: SupportTicket; messages: SupportTicketMessage[] }>(
     `/support/tickets/${encodeURIComponent(id)}/note`,
