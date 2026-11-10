@@ -237,16 +237,16 @@ export default function FleetOverview() {
                   ? "Live chat"
                   : "Support agents"}
           </h1>
-          <p className="overview-lead">
-            {!isSupportAgent
-              ? "Choose a category and start a chat with a live agent. Status turns green when the agent is online."
-              : activeTab === "tickets"
-                ? "Every email to support@vivitelematics.com becomes a numbered ticket. Reply here and the customer gets your answer by email on the same ticket."
+          {!isSupportAgent || activeTab !== "tickets" ? (
+            <p className="overview-lead">
+              {!isSupportAgent
+                ? "Choose a category and start a chat with a live agent. Status turns green when the agent is online."
                 : activeTab === "chat"
                   ? "Respond to open in-app chat conversations. Your status shows as online while this page is open."
                   : "Who from Own Support / Admin is online right now."}
-            {wsSupportOpen && activeTab !== "tickets" ? " · Live" : ""}
-          </p>
+              {wsSupportOpen ? " · Live" : ""}
+            </p>
+          ) : null}
           {isSupportAgent ? (
             <div className="support-tabs" role="tablist" aria-label="Support Centre">
               {SUPPORT_TABS.map((tab) => (
