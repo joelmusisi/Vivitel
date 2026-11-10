@@ -33848,13 +33848,27 @@ table td,
   outline-offset: 1px;
 }
 .page-status-right {
-  margin-left: auto;
   display: flex;
   align-items: center;
   gap: 8px;
 }
-.page-status-right:empty {
-  display: none;
+/* Copyright fills the middle of the bar, so page numbers stay at the right edge. */
+.page-status-copyright {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: center;
+  color: #64748b;
+  font-size: 0.75rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 900px) {
+  .page-status-copyright {
+    display: none;
+  }
+  .page-status-right {
+    margin-left: auto;
+  }
 }
 
 /* Page numbers "‹ [1] 22 ›" shown in the status bar's right slot. */

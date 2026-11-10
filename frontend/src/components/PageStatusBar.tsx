@@ -73,6 +73,7 @@ export default function PageStatusBar() {
         </>
       ) : null}
       </div>
+      <span className="page-status-copyright">Copyright Reserved © 2025 Vivi Telematics.</span>
       {/* Pages with page numbers render them here (FooterPager). */}
       <div className="page-status-right" ref={setPageStatusRightSlot} />
     </div>

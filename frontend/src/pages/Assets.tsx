@@ -5064,9 +5064,6 @@ export default function Assets() {
               : undefined
           }
         />
-        <div className="assets-table-footer">
-          <div className="assets-copyright">Copyright Reserved © 2025 Vivi Telematics.</div>
-        </div>
       </section>
       </div>
 
