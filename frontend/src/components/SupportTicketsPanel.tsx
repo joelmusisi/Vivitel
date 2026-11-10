@@ -586,7 +586,6 @@ export default function SupportTicketsPanel({
               {pushing && ticket.status !== "closed" ? (
                 <div className="support-close-panel support-push-panel" role="dialog" aria-label={`Push ticket ${ticket.ref} to a colleague`}>
                   <strong>Push #{ticket.ref} to a colleague</strong>
-                  <p>They become the agent handling this ticket. The customer is not emailed.</p>
                   <label>
                     Colleague (Own Support / Admin)
                     <select value={pushTo} onChange={(e) => setPushTo(e.target.value)}>
