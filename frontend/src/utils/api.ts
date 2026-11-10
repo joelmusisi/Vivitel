@@ -5450,6 +5450,27 @@ export function addSupportTicketNote(id: string, body: string) {
   );
 }
 
+/**
+ * Support Centre staff (Own Support / Admin roster, or the platform admin). Decided by the server;
+ * cached per session token so the top menu and the Support Centre page ask once.
+ */
+const supportDeskAccessCache = new Map<string, Promise<boolean>>();
+export function getSupportDeskAccess(): Promise<boolean> {
+  const token = getApiKey();
+  if (!token) return Promise.resolve(false);
+  const cached = supportDeskAccessCache.get(token);
+  if (cached) return cached;
+  const pending = fetchJsonForTenant<{ staff?: boolean }>("/support/desk-access", { method: "GET" }, getTenantId())
+    .then((result) => Boolean(result.ok && result.body?.staff))
+    .catch(() => false);
+  supportDeskAccessCache.set(token, pending);
+  // A failed check (offline, server error) is retried on the next call instead of sticking.
+  void pending.then((staff) => {
+    if (!staff) window.setTimeout(() => supportDeskAccessCache.delete(token), 60_000);
+  });
+  return pending;
+}
+
 export function getSupportDeskStatus() {
   return supportTicketRequest<SupportDeskStatus>("/support/tickets-status");
 }

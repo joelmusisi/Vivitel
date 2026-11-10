@@ -293,6 +293,26 @@ describe("demo trial end to end", { timeout: 120_000 }, () => {
     expect(supportCalls[0].search).toBe("?status=open");
   });
 
+  it("keeps live chat and the staff check to the support / admin team", async () => {
+    const trial = await call("/support/desk-access", { key: tokenA });
+    expect(trial.status).toBe(200);
+    expect(trial.body).toMatchObject({ staff: false });
+    const chat = await call("/support/chat", { key: tokenA, body: { message: "hello" } });
+    expect(chat.status).toBe(403);
+    const inbox = await call("/support/chat/inbox", { key: tokenA });
+    expect(inbox.status).toBe(403);
+    const anonymous = await call("/support/desk-access");
+    expect(anonymous.status).toBe(401);
+    const admin = await call("/support/desk-access", { key: API_KEY });
+    expect(admin.body).toMatchObject({ staff: true, agent: { id: "admin" } });
+  });
+
+  it("only assigns tickets to people with Own Support or Admin rights", async () => {
+    const bad = await call("/support/tickets/t-1", { method: "PATCH", key: API_KEY, body: { assigneeId: userId("ada@client.test") } });
+    expect(bad.status).toBe(400);
+    expect(String(bad.body.error)).toContain("Own Support or Admin");
+  });
+
   it("does not let a trial activate itself or another trial", async () => {
     const self = await call("/auth/demo-activate", { key: tokenA, body: { userId: userId("ada@client.test") } });
     expect(self.status).toBe(403);

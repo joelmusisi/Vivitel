@@ -247,6 +247,13 @@
   font-size: 1.1rem;
   overflow-wrap: anywhere;
 }
+.support-contact-card {
+  max-width: 720px;
+  line-height: 1.6;
+}
+.support-contact-card a {
+  font-weight: 700;
+}
 .support-detail-fields {
   display: flex;
   gap: 10px;
@@ -264,7 +271,7 @@
 }
 .support-thread {
   flex: 1 1 auto;
-  min-height: 220px;
+  min-height: 160px;
   overflow-y: auto;
   padding: 14px 16px;
   display: flex;
@@ -388,7 +395,22 @@
 }
 .support-composer-tabs {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 4px;
+}
+/* Send sits on the same row as Reply / Internal note, so it is visible on any screen height. */
+.support-composer-send {
+  margin-left: auto;
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.support-composer-send label {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
 }
 .support-composer-tabs button {
   border: 0;
@@ -418,7 +440,7 @@
 .support-composer textarea {
   width: 100%;
   resize: vertical;
-  min-height: 72px;
+  min-height: 64px;
   border: 1px solid rgba(148, 163, 184, 0.45);
   border-radius: 10px;
   padding: 10px 12px;

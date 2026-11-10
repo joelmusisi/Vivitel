@@ -14,6 +14,7 @@ import { rememberPostLoginPath } from "../utils/phoneMode";
 import { getSharedRealtimeClient } from "../utils/realtimeWs";
 import { isStreamsBackgroundEnabled, startStreamsBackground } from "../utils/streamBackground";
 import { showToast } from "../utils/toast";
+import { useSupportDeskStaff } from "../hooks/useSupportDeskStaff";
 import { clearSessionClientState, readActiveTenantId } from "../utils/tenantContext";
 import {
   clearActiveAssetPrefs,
@@ -61,6 +62,8 @@ export function TopNav() {
   const [onlineAgents, setOnlineAgents] = useState<SupportAgent[]>([]);
   const [agentsLoading, setAgentsLoading] = useState(false);
   const isSupportAgent = isOwnSupportPrincipal();
+  // Live chat is for the support / admin team only (the server enforces it too).
+  const supportStaff = useSupportDeskStaff();
   const principalIdentity = readPrincipalIdentity();
 
   useEffect(() => {
@@ -209,6 +212,16 @@ export function TopNav() {
     const sp = new URLSearchParams(location.search);
     const shouldOpen = sp.get("chat") === "1";
     if (!shouldOpen) return;
+    if (supportStaff === null) return; // wait until we know who this is
+    if (!supportStaff) {
+      sp.delete("chat");
+      sp.delete("agentId");
+      sp.delete("agentName");
+      sp.delete("agentCategory");
+      const rest = sp.toString();
+      navigate(rest ? `${location.pathname}?${rest}` : location.pathname, { replace: true });
+      return;
+    }
 
     const agentId = String(sp.get("agentId") ?? "").trim();
     const agentName = String(sp.get("agentName") ?? "").trim();
@@ -230,7 +243,7 @@ export function TopNav() {
     sp.delete("agentCategory");
     const next = sp.toString();
     navigate(next ? `${location.pathname}?${next}` : location.pathname, { replace: true });
-  }, [location.pathname, location.search, navigate]);
+  }, [location.pathname, location.search, navigate, supportStaff]);
 
   const handleSendMessage = async () => {
     if (!chatInput.trim()) return;
@@ -420,14 +433,16 @@ export function TopNav() {
           <div className="topnav-user">{t("Welcome {name}", { name: accountLabel || t("User") })}</div>
           {quickMenuOpen && (
           <div className="topnav-icons-row topnav-quick-menu">
-            <button
-              type="button"
-              className="topnav-chat"
-              onClick={() => setShowChat(true)}
-              title={t("Chat with live agent")}
-            >
-              <ChatIcon />
-            </button>
+            {supportStaff ? (
+              <button
+                type="button"
+                className="topnav-chat"
+                onClick={() => setShowChat(true)}
+                title={t("Live chat")}
+              >
+                <ChatIcon />
+              </button>
+            ) : null}
             <AdaAssistant />
             <div className="icon-button" title={t("Favorite")}>
               <StarIcon />
@@ -473,7 +488,7 @@ export function TopNav() {
           )}
         </div>
       </div>
-      {showChat && (
+      {showChat && supportStaff && (
         <div className="chat-modal" role="dialog" aria-modal="true" aria-label={t("Live chat")}>
           <div className="chat-card">
             <div className="chat-header">

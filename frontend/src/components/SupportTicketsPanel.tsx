@@ -157,6 +157,14 @@ export default function SupportTicketsPanel({
   const [sendError, setSendError] = useState<string | null>(null);
   const [checkingMailbox, setCheckingMailbox] = useState(false);
   const threadRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const startReply = () => {
+    setComposerMode("reply");
+    window.requestAnimationFrame(() => {
+      composerRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      composerRef.current?.focus();
+    });
+  };
   const selectedIdRef = useRef<string | null>(null);
   selectedIdRef.current = selectedId;
 
@@ -170,6 +178,8 @@ export default function SupportTicketsPanel({
     }
     setListError(null);
     setTickets(result.data.tickets);
+    // Open the newest ticket straight away so the conversation and Reply are on screen.
+    if (!selectedIdRef.current && result.data.tickets.length) setSelectedId(result.data.tickets[0].id);
     setCounts(result.data.counts ?? {});
   }, [statusFilter, appliedSearch, assigneeFilter]);
 
@@ -390,10 +400,7 @@ export default function SupportTicketsPanel({
 
         <section className="support-ticket-detail panel" aria-label="Ticket">
           {!selectedId ? (
-            <div className="support-empty">
-              Select a ticket to read the conversation and reply. Every email to {deskStatus?.mailbox || "support@vivitelematics.com"} gets its own ticket number;
-              replies on the same thread stay on that ticket.
-            </div>
+            <div className="support-empty">{tickets.length ? "" : "No ticket selected."}</div>
           ) : !ticket ? (
             <div className="support-empty">{detailError || "Loading ticket…"}</div>
           ) : (
@@ -429,7 +436,7 @@ export default function SupportTicketsPanel({
                     </select>
                   </label>
                   <label>
-                    Agent
+                    Assigned to
                     <select
                       value={ticket.assigneeId ?? ""}
                       onChange={(e) => {
@@ -446,6 +453,23 @@ export default function SupportTicketsPanel({
                       ))}
                     </select>
                   </label>
+                  {currentUserId && ticket.assigneeId !== currentUserId && agentOptions.some(([id]) => id === currentUserId) ? (
+                    <button
+                      type="button"
+                      className="btn ghost"
+                      onClick={() =>
+                        void patchTicket({
+                          assigneeId: currentUserId,
+                          assigneeName: agentOptions.find(([id]) => id === currentUserId)?.[1] ?? null
+                        })
+                      }
+                    >
+                      Assign to me
+                    </button>
+                  ) : null}
+                  <button type="button" className="btn primary" onClick={startReply}>
+                    Reply
+                  </button>
                 </div>
               </header>
               {detailError ? <div className="support-banner error">{detailError}</div> : null}
@@ -476,6 +500,22 @@ export default function SupportTicketsPanel({
                   >
                     Internal note
                   </button>
+                  <div className="support-composer-send">
+                    {composerMode === "reply" ? (
+                      <label>
+                        Then set status
+                        <select value={statusAfterSend} onChange={(e) => setStatusAfterSend(e.target.value as SupportTicketStatus)}>
+                          <option value="pending">Pending (waiting on customer)</option>
+                          <option value="open">Open</option>
+                          <option value="resolved">Resolved</option>
+                          <option value="closed">Closed</option>
+                        </select>
+                      </label>
+                    ) : null}
+                    <button type="button" className="btn primary" disabled={sending || !draft.trim()} onClick={() => void send()}>
+                      {sending ? "Sending…" : composerMode === "reply" ? "Send reply" : "Add note"}
+                    </button>
+                  </div>
                 </div>
                 {composerMode === "reply" ? (
                   <div className="support-composer-fields">
@@ -493,6 +533,7 @@ export default function SupportTicketsPanel({
                   </div>
                 )}
                 <textarea
+                  ref={composerRef}
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   onKeyDown={(e) => {
@@ -506,27 +547,9 @@ export default function SupportTicketsPanel({
                       ? `Write your reply. It is emailed from ${deskStatus?.sending.from || "support@vivitelematics.com"} with #${ticket.ref} in the subject.`
                       : "Add a note for the team…"
                   }
-                  rows={5}
+                  rows={3}
                 />
                 {sendError ? <div className="support-banner error">{sendError}</div> : null}
-                <div className="support-composer-actions">
-                  {composerMode === "reply" ? (
-                    <label>
-                      Then set status
-                      <select value={statusAfterSend} onChange={(e) => setStatusAfterSend(e.target.value as SupportTicketStatus)}>
-                        <option value="pending">Pending (waiting on customer)</option>
-                        <option value="open">Open</option>
-                        <option value="resolved">Resolved</option>
-                        <option value="closed">Closed</option>
-                      </select>
-                    </label>
-                  ) : (
-                    <span />
-                  )}
-                  <button type="button" className="btn primary" disabled={sending || !draft.trim()} onClick={() => void send()}>
-                    {sending ? "Sending…" : composerMode === "reply" ? "Send reply" : "Add note"}
-                  </button>
-                </div>
               </div>
             </>
           )}
