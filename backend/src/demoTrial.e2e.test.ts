@@ -175,7 +175,7 @@ async function call(path: string, options: { method?: string; body?: unknown; ke
   } catch {
     body = text;
   }
-  return { status: response.status, body };
+  return { status: response.status, body, headers: response.headers };
 }
 
 const at = (ms: number) => {
@@ -285,6 +285,8 @@ describe("demo trial end to end", { timeout: 120_000 }, () => {
     expect(supportCalls).toHaveLength(0);
     const asAdmin = await call("/support/tickets?status=open", { key: API_KEY });
     expect(asAdmin.status, JSON.stringify(asAdmin.body)).toBe(200);
+    // The app reads this cross-origin (us. → api.), so the proxied response must carry CORS.
+    expect(asAdmin.headers.get("access-control-allow-origin")).toBe("*");
     expect(supportCalls).toHaveLength(1);
     expect(supportCalls[0].key).toBe(API_KEY);
     expect(supportCalls[0].agent).toMatchObject({ id: "admin" });

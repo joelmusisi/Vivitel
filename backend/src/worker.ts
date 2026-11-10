@@ -4159,7 +4159,13 @@ async function proxySupportTicketRequest(
   }
   try {
     const upstream = await fetch(`${origin}${vpsPath}${search}`, { method: request.method, headers, body });
-    const out = new Headers();
+    // The app calls api.vivitelematics.ca from us.vivitelematics.ca, so this streamed response needs CORS itself
+    // (ensureCorsHeaders leaves responses alone when `webSocket` is null, which is every normal Response).
+    const out = new Headers({
+      "access-control-allow-origin": "*",
+      "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+      "access-control-allow-headers": CORS_ALLOW_HEADERS
+    });
     for (const name of ["content-type", "content-disposition", "x-content-type-options"]) {
       const value = upstream.headers.get(name);
       if (value) out.set(name, value);
