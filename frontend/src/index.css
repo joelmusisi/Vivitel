@@ -26338,16 +26338,20 @@ label.vivi-required-missing select,
   background: transparent;
   padding: 0;
   display: flex;
+  flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
   place-items: initial;
 }
 
+/* Height chain: page (fixed height) > editor page > card > body > form, each min-height 0,
+   so the form column scrolls inside the page instead of the card growing past it. */
 .assets-editor-page > .assets-add-card,
 .assets-editor-page > .assets-add-card.data-modal-card {
   width: 100%;
   max-height: none;
-  height: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
   border-radius: 12px;
   border: 1px solid rgba(15, 23, 42, 0.08);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
@@ -26361,6 +26365,16 @@ label.vivi-required-missing select,
 .assets-editor-page .assets-add-body {
   flex: 1 1 auto;
   min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.assets-editor-page .assets-add-body.data-modal-body {
+  overflow-y: auto;
+}
+
+.assets-editor-page .assets-add-sidebar {
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .assets-editor-page .assets-add-body.data-modal-body {
@@ -26369,10 +26383,12 @@ label.vivi-required-missing select,
 
 .assets-editor-page .assets-add-form {
   max-height: none;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .assets-editor-page .assets-add-form-panel {
-  min-height: 100%;
+  min-height: 0;
 }
 
 .assets-page-heading {
@@ -34148,6 +34164,7 @@ table td,
   background: transparent;
   padding: 0;
   display: flex;
+  flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
   place-items: initial;
@@ -34157,7 +34174,8 @@ table td,
   width: 100%;
   max-width: none;
   max-height: none;
-  height: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
   border: 1px solid rgba(15, 23, 42, 0.08);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
 }
@@ -34166,6 +34184,7 @@ table td,
   flex: 1 1 auto;
   min-height: 0;
   max-height: none;
+  overflow-y: auto;
 }
 
 .bindings-advanced-page-header {
