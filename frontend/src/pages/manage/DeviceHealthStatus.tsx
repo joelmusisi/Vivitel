@@ -58,7 +58,7 @@ import FooterPager from "../../components/FooterPager";
 
 const LIST_REFRESH_MS = 60_000;
 const ALL_SITES = "__all__";
-const PAGE_SIZES = [25, 50, 100];
+const PAGE_SIZE = 50;
 const STATS_CONCURRENCY = 3;
 
 const RANGE_PRESETS: Array<{ label: string; ms: number }> = [
@@ -169,7 +169,7 @@ export default function DeviceHealthStatus() {
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkDraft, setBulkDraft] = useState("");
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "health", dir: 1 });
-  const [pageSize, setPageSize] = useState(PAGE_SIZES[1]);
+  const pageSize = PAGE_SIZE;
   const [page, setPage] = useState(0);
   const [stats, setStats] = useState<Record<string, StatsEntry>>({});
   const [autoRefresh, setAutoRefresh] = useState(true);
@@ -883,15 +883,17 @@ export default function DeviceHealthStatus() {
             {sorted.length.toLocaleString()} device{sorted.length === 1 ? "" : "s"}
             {sorted.length !== rows.length ? ` of ${rows.length.toLocaleString()}` : ""}
           </span>
-          <select className="admin-select" value={pageSize} onChange={(event) => setPageSize(Number(event.target.value))}>
-            {PAGE_SIZES.map((size) => (
-              <option key={size} value={size}>
-                {size} / page
-              </option>
-            ))}
-          </select>
-          {/* Page numbers sit at the bottom right of the page. */}
-          <FooterPager page={safePage + 1} pageCount={pageCount} onPage={(next) => setPage(next - 1)} />
+          {/* Page numbers sit at the bottom right of the page (50 rows a page). */}
+          <FooterPager
+            page={safePage + 1}
+            pageCount={pageCount}
+            onPage={(next) => setPage(next - 1)}
+            meta={
+              sorted.length
+                ? `${(safePage * pageSize + 1).toLocaleString()}–${Math.min((safePage + 1) * pageSize, sorted.length).toLocaleString()} of ${sorted.length.toLocaleString()}`
+                : undefined
+            }
+          />
         </div>
       </section>
 

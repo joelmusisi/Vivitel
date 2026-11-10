@@ -291,7 +291,16 @@ export default function RolesListPage() {
           </div>
 
           {/* Page numbers sit at the bottom right of the page. */}
-          <FooterPager page={page} pageCount={pageCount} onPage={setPage} />
+          <FooterPager
+            page={page}
+            pageCount={pageCount}
+            onPage={setPage}
+            meta={
+              visible.length
+                ? `${((page - 1) * PAGE_SIZE + 1).toLocaleString()}–${Math.min(page * PAGE_SIZE, visible.length).toLocaleString()} of ${visible.length.toLocaleString()}`
+                : undefined
+            }
+          />
         </section>
       </div>
     </div>
