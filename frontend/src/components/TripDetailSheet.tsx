@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 /**
  * Bottom sheet for the trip timeline: a black handle at the bottom centre. Drag it up (or
@@ -56,11 +57,12 @@ export default function TripDetailSheet(props: {
     URL.revokeObjectURL(url);
   };
 
-  return (
+  // Rendered on <body>: page containers that scroll, clip or transform must not hide the handle.
+  return createPortal(
     <div className={`trip-detail-sheet${open ? " is-open" : ""}${dragging ? " is-dragging" : ""}`} style={{ height: heightPx }}>
       <button
         type="button"
-        className="trip-detail-sheet-handle"
+        className={`trip-detail-sheet-handle${!open && hasSelection ? " has-label" : ""}`}
         aria-label={open ? "Close detailed trip" : "Open detailed trip"}
         aria-expanded={open}
         title={hasSelection ? "Drag up for the detailed trip" : "Drag across the timeline to select a period, then drag this up"}
@@ -71,6 +73,7 @@ export default function TripDetailSheet(props: {
         }}
       >
         <span aria-hidden="true">≡</span>
+        {!open && hasSelection && <span className="trip-detail-sheet-handle-label">More information</span>}
       </button>
       {open && (
         <div className="trip-detail-sheet-panel" role="region" aria-label="Detailed trip">
@@ -86,5 +89,5 @@ export default function TripDetailSheet(props: {
         </div>
       )}
     </div>
-  );
+  , document.body);
 }
