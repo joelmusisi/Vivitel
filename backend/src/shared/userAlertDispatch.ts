@@ -34,6 +34,7 @@ import { readRbacUsersByIds } from "./rbacUserDirectory";
 import { DEFAULT_REGION, isRegionId, type RegionId } from "./regionServers";
 import { siteScopesMatch } from "./scopeIsolation";
 import { buildScopedKvKey } from "./scopeIsolation";
+import { readRealtimeStateFromVps, resolveVpsOrigin, type VpsProxyEnv } from "./vpsOperationalProxy";
 import { isServerEvaluatedLibraryRow, type ServerLibraryRow } from "./serverAlertRules";
 import { bindingCoversSiteEvent, libraryNotificationIsAvailable, siteMonitorsNotification } from "./siteNotificationScope";
 
@@ -76,7 +77,7 @@ export type ViviUserAlertRecord = {
   action?: ViviUserAlertAction;
 };
 
-export type UserAlertDispatchEnv = {
+export type UserAlertDispatchEnv = VpsProxyEnv & {
   ViviTEL: KVNamespace;
   VIVI_D1: D1Database;
   RESEND_API_KEY?: string;
@@ -662,13 +663,35 @@ async function loadNotificationBindings(env: UserAlertDispatchEnv, tenantId: str
   return bindings;
 }
 
+/**
+ * Raw site notification library, read where the app saves it: the VPS realtime store
+ * ("scoped-kv:<key>", written by writeScopedKvToVps). Older builds kept it in worker KV, so that
+ * is the fallback. Reading only worker KV made every library look empty, which silently dropped
+ * alerts as "notification is not set".
+ */
+export async function readSiteNotificationLibraryRaw(
+  env: UserAlertDispatchEnv,
+  tenantId: string,
+  site: string
+): Promise<string | null> {
+  const key = buildScopedKvKey("libraries:notification", tenantId, site);
+  if (resolveVpsOrigin(env)) {
+    try {
+      const stored = await readRealtimeStateFromVps(env, tenantId, `scoped-kv:${key}`);
+      if (stored) return stored;
+    } catch (error) {
+      console.warn("Site notification library: VPS read failed, using worker KV:", tenantId, site, error);
+    }
+  }
+  return env.ViviTEL.get(key);
+}
+
 export async function loadSiteNotificationLibrary(
   env: UserAlertDispatchEnv,
   tenantId: string,
   site: string
 ): Promise<Array<{ description?: string; availability?: string }>> {
-  const key = buildScopedKvKey("libraries:notification", tenantId, site);
-  const raw = await env.ViviTEL.get(key);
+  const raw = await readSiteNotificationLibraryRaw(env, tenantId, site);
   if (!raw) return [];
   try {
     const parsed = JSON.parse(raw) as { items?: Array<{ description?: string; availability?: string }> };
