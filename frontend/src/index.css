@@ -15637,7 +15637,8 @@ label.vivi-required-missing select,
   padding: clamp(12px, 2vw, 24px);
   box-sizing: border-box;
   overflow: hidden;
-  z-index: 2000;
+  /* Above the fixed top navigation (4000), which otherwise covers the editor's top bar. */
+  z-index: 5000;
 }
 
 .location-editor-card {
@@ -15655,10 +15656,33 @@ label.vivi-required-missing select,
   margin: auto;
 }
 
+.location-editor-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  font-size: 1.05rem;
+  color: #0f172a;
+}
+
+.location-editor-title-kind {
+  color: #64748b;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.location-editor-title strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .location-editor-topbar {
   flex: 0 0 auto;
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
   padding: 12px 16px;
   border-bottom: 1px solid #e2e8f0;
   background: #ffffff;
@@ -33910,6 +33934,31 @@ table td,
 .locations-admin-table {
   overflow-x: auto;
   min-width: 0;
+}
+
+/* Size the grid to the columns actually shown, so the row menu (Edit) stays on screen. */
+.locations-admin-table .locations-admin-row {
+  grid-template-columns: 32px repeat(var(--locations-cols, 10), minmax(120px, 1fr)) 40px;
+}
+
+/* The scrolling table clips its drop-down menus; leave room for them while one is open. */
+.locations-admin-table.is-menu-open {
+  min-height: 330px;
+  padding-bottom: 130px;
+}
+
+.locations-admin-namebtn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+
+.locations-admin-namebtn:hover {
+  text-decoration: underline;
 }
 
 .bindings-header-actions {
