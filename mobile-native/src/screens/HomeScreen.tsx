@@ -9,6 +9,7 @@ import {
   View
 } from "react-native";
 import { fetchAssets, summarizeFleetStatus, type HomeStatusCounts } from "../api/fleet";
+import { useAuth } from "../context/AuthContext";
 
 const EMPTY_COUNTS: HomeStatusCounts = { moving: 0, stopped: 0, idle: 0, offline: 0 };
 
@@ -28,6 +29,7 @@ const todayLabel = () =>
   });
 
 export default function HomeScreen() {
+  const { siteName, tenantId } = useAuth();
   const [counts, setCounts] = useState<HomeStatusCounts>(EMPTY_COUNTS);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -39,7 +41,10 @@ export default function HomeScreen() {
     else setLoading(true);
     setError("");
     try {
-      const assets = await fetchAssets();
+      const allAssets = await fetchAssets();
+      const assets = siteName
+        ? allAssets.filter((asset) => String(asset.site ?? "").trim().toLowerCase() === siteName.toLowerCase())
+        : allAssets;
       const summary = summarizeFleetStatus(assets);
       setCounts(summary.counts);
       setTotal(summary.total);
@@ -50,13 +55,13 @@ export default function HomeScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [siteName]);
 
   useEffect(() => {
     void load();
     const timer = setInterval(() => void load(true), 60000);
     return () => clearInterval(timer);
-  }, [load]);
+  }, [load, tenantId]);
 
   return (
     <ScrollView
@@ -65,7 +70,7 @@ export default function HomeScreen() {
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} tintColor="#38bdf8" />}
     >
       <Text style={styles.date}>{todayLabel()}</Text>
-      <Text style={styles.title}>Fleet overview</Text>
+      <Text style={styles.title}>{siteName || "Fleet overview"}</Text>
 
       {loading && total === 0 ? (
         <View style={styles.center}>

@@ -1,7 +1,7 @@
 import { apiFetch } from "./client";
 import { setApiKey, setLastLoginEmail, setTenantId } from "../storage/session";
 
-type AuthMeResponse = {
+export type AuthMeResponse = {
   tenantId?: string;
   allowedTenants?: string[];
   principal?: {
@@ -33,16 +33,20 @@ export async function login(email: string, password: string): Promise<{ ok: true
   }
 }
 
-export async function refreshAuthMe(): Promise<AuthMeResponse | null> {
+export async function refreshAuthMe(tenantIdOverride?: string): Promise<AuthMeResponse | null> {
   try {
-    let body = await apiFetch<AuthMeResponse>("/auth/me", { method: "GET" });
+    let body = await apiFetch<AuthMeResponse>(
+      "/auth/me",
+      { method: "GET" },
+      tenantIdOverride ? { tenantId: tenantIdOverride } : undefined
+    );
     const allowed = Array.isArray(body?.allowedTenants) ? body.allowedTenants : [];
     const firstAllowed = String(allowed[0] ?? "").trim();
     const currentTenant = String(body?.tenantId ?? "").trim();
-    if (!currentTenant && firstAllowed) {
+    if (!tenantIdOverride && !currentTenant && firstAllowed) {
       body = await apiFetch<AuthMeResponse>("/auth/me", { method: "GET" }, { tenantId: firstAllowed });
     }
-    const tenantId = String(body?.tenantId ?? firstAllowed ?? "").trim();
+    const tenantId = String(body?.tenantId ?? tenantIdOverride ?? firstAllowed ?? "").trim();
     if (tenantId) await setTenantId(tenantId);
     return body;
   } catch {

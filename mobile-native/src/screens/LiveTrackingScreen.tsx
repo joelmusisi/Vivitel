@@ -21,11 +21,17 @@ import {
   regionForMarkers,
   type LiveMapMarker
 } from "../api/liveTracking";
-import { assetDotStatusColor } from "../utils/assetStatus";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { assetDotStatusColor, assetDotStatusLabel, type AssetDotStatus } from "../utils/assetStatus";
+import { FLOATING_TAB_BAR_HEIGHT } from "../navigation/FloatingTabBar";
+import { useAuth } from "../context/AuthContext";
 
 const REFRESH_MS = 30_000;
+/** Counters in the top status bar, in display order. */
+const STATUS_ORDER: AssetDotStatus[] = ["online", "warning", "stale", "offline"];
 
 export default function LiveTrackingScreen() {
+  const { siteName, tenantId } = useAuth();
   const mapRef = useRef<MapView>(null);
   const [markers, setMarkers] = useState<LiveMapMarker[]>([]);
   const [loading, setLoading] = useState(true);
@@ -35,13 +41,29 @@ export default function LiveTrackingScreen() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showList, setShowList] = useState(false);
   const [mapLayer, setMapLayer] = useState<MapLayerId>(DEFAULT_MAP_LAYER);
+  // Tapping a counter in the top bar shows only the assets in that state.
+  const [statusFilter, setStatusFilter] = useState<AssetDotStatus | null>(null);
+  const insets = useSafeAreaInsets();
+  const topInset = Math.max(insets.top, Platform.OS === "ios" ? 44 : 12);
+  // The bottom navigation floats over the map: keep the map controls clear of it.
+  const bottomClear = Math.max(insets.bottom, 10) + FLOATING_TAB_BAR_HEIGHT;
+
+  const statusCounts = useMemo(() => {
+    const counts: Record<AssetDotStatus, number> = { online: 0, warning: 0, stale: 0, offline: 0 };
+    for (const marker of markers) counts[marker.status] += 1;
+    return counts;
+  }, [markers]);
+  const visibleMarkers = useMemo(
+    () => (statusFilter ? markers.filter((marker) => marker.status === statusFilter) : markers),
+    [markers, statusFilter]
+  );
 
   const load = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
     setError("");
     try {
-      const result = await fetchLiveMapMarkers();
+      const result = await fetchLiveMapMarkers(siteName);
       setMarkers(result.markers);
       setDegraded(result.degraded);
       if (result.markers.length > 0) {
@@ -55,13 +77,13 @@ export default function LiveTrackingScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [siteName]);
 
   useEffect(() => {
     void load();
     const timer = setInterval(() => void load(true), REFRESH_MS);
     return () => clearInterval(timer);
-  }, [load]);
+  }, [load, tenantId]);
 
   const selected = useMemo(
     () => markers.find((marker) => marker.id === selectedId) ?? null,
@@ -94,7 +116,7 @@ export default function LiveTrackingScreen() {
         showsCompass
         loadingEnabled
       >
-        {markers.map((marker) => (
+        {visibleMarkers.map((marker) => (
           <Marker
             key={marker.id}
             coordinate={{ latitude: marker.lat, longitude: marker.lng }}
@@ -106,26 +128,51 @@ export default function LiveTrackingScreen() {
         ))}
       </TraccarTileMap>
 
-      <View style={styles.topBar}>
-        <View>
-          <Text style={styles.topTitle}>Live tracking</Text>
-          <Text style={styles.topSub}>
-            {markers.length} on map{degraded ? " · telemetry degraded" : ""}
-          </Text>
+      <View style={[styles.topRow, { top: topInset }]}>
+        <View style={styles.statusBar}>
+          {STATUS_ORDER.map((status) => {
+            const active = statusFilter === status;
+            return (
+              <Pressable
+                key={status}
+                style={[styles.statusItem, active && styles.statusItemActive]}
+                onPress={() => setStatusFilter(active ? null : status)}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                accessibilityLabel={`${assetDotStatusLabel(status)}: ${statusCounts[status]}`}
+              >
+                <View style={[styles.statusCount, { backgroundColor: assetDotStatusColor(status) }]}>
+                  <Text style={styles.statusCountText}>{statusCounts[status]}</Text>
+                </View>
+                <Text numberOfLines={1} style={styles.statusLabel}>{assetDotStatusLabel(status)}</Text>
+              </Pressable>
+            );
+          })}
         </View>
-        <Pressable style={styles.iconButton} onPress={() => void load(true)} disabled={refreshing}>
+        <Pressable
+          style={styles.refreshButton}
+          onPress={() => void load(true)}
+          disabled={refreshing}
+          accessibilityRole="button"
+          accessibilityLabel="Refresh live positions"
+        >
           {refreshing ? (
-            <ActivityIndicator color="#38bdf8" size="small" />
+            <ActivityIndicator color="#1d6fd8" size="small" />
           ) : (
-            <Text style={styles.iconButtonText}>Refresh</Text>
+            <Text style={styles.refreshText}>↻</Text>
           )}
         </Pressable>
       </View>
+      {degraded ? (
+        <View style={[styles.degraded, { top: topInset + 118 }]}>
+          <Text style={styles.degradedText}>Telemetry degraded</Text>
+        </View>
+      ) : null}
 
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
-        style={styles.layerBar}
+        style={[styles.layerBar, { top: topInset + 72 }]}
         contentContainerStyle={styles.layerBarContent}
       >
         {MAP_LAYERS.map((layer) => {
@@ -150,13 +197,13 @@ export default function LiveTrackingScreen() {
       ) : null}
 
       {error ? (
-        <View style={styles.banner}>
+        <View style={[styles.banner, { top: topInset + 118 }]}>
           <Text style={styles.bannerText}>{error}</Text>
         </View>
       ) : null}
 
       {selected ? (
-        <View style={styles.detailCard}>
+        <View style={[styles.detailCard, { bottom: bottomClear + 56 }]}>
           <Text style={styles.detailTitle}>{selected.label}</Text>
           <Text style={styles.detailSub}>{selected.subtitle}</Text>
           {selected.address ? <Text style={styles.detailMeta}>{selected.address}</Text> : null}
@@ -164,14 +211,14 @@ export default function LiveTrackingScreen() {
         </View>
       ) : null}
 
-      <Pressable style={styles.listToggle} onPress={() => setShowList((value) => !value)}>
-        <Text style={styles.listToggleText}>{showList ? "Hide list" : `List (${markers.length})`}</Text>
+      <Pressable style={[styles.listToggle, { bottom: bottomClear + 6 }]} onPress={() => setShowList((value) => !value)}>
+        <Text style={styles.listToggleText}>{showList ? "Hide list" : `List (${visibleMarkers.length})`}</Text>
       </Pressable>
 
       {showList ? (
-        <View style={styles.listPanel}>
+        <View style={[styles.listPanel, { bottom: bottomClear }]}>
           <FlatList
-            data={markers}
+            data={visibleMarkers}
             keyExtractor={(item) => item.id}
             keyboardShouldPersistTaps="handled"
             renderItem={({ item }) => (
@@ -196,53 +243,92 @@ export default function LiveTrackingScreen() {
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: "#0b1220" },
   map: { ...StyleSheet.absoluteFill },
-  topBar: {
+  topRow: {
     position: "absolute",
-    top: Platform.OS === "ios" ? 56 : 16,
-    left: 16,
-    right: 16,
+    left: 12,
+    right: 12,
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
-    backgroundColor: "rgba(17, 24, 39, 0.92)",
+    gap: 8
+  },
+  statusBar: {
+    flex: 1,
+    flexDirection: "row",
+    backgroundColor: "rgba(232, 246, 252, 0.92)",
+    borderRadius: 20,
+    paddingHorizontal: 6,
+    paddingVertical: 6,
+    borderWidth: 1,
+    borderColor: "rgba(255, 255, 255, 0.9)",
+    shadowColor: "#0f172a",
+    shadowOpacity: 0.15,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 6
+  },
+  statusItem: {
+    flex: 1,
+    alignItems: "center",
+    paddingVertical: 4,
     borderRadius: 14,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
     borderWidth: 1,
-    borderColor: "#1f2937"
+    borderColor: "transparent"
   },
-  topTitle: { color: "#f8fafc", fontWeight: "700", fontSize: 16 },
-  topSub: { color: "#94a3b8", fontSize: 12, marginTop: 2 },
-  iconButton: {
+  statusItemActive: { backgroundColor: "rgba(125, 211, 252, 0.35)", borderColor: "rgba(56, 189, 248, 0.55)" },
+  statusCount: {
+    minWidth: 26,
+    height: 26,
+    borderRadius: 13,
+    paddingHorizontal: 5,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 2,
+    borderColor: "rgba(255, 255, 255, 0.85)"
+  },
+  statusCountText: { color: "#0b1220", fontWeight: "800", fontSize: 12 },
+  statusLabel: { color: "#111827", fontSize: 11, fontWeight: "600", marginTop: 3 },
+  refreshButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(232, 246, 252, 0.95)",
+    borderWidth: 1,
+    borderColor: "rgba(255, 255, 255, 0.9)",
+    elevation: 6
+  },
+  refreshText: { color: "#1d6fd8", fontSize: 22, fontWeight: "800", lineHeight: 26 },
+  degraded: {
+    position: "absolute",
+    alignSelf: "center",
+    backgroundColor: "rgba(245, 158, 11, 0.95)",
+    borderRadius: 999,
     paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: "#334155"
+    paddingVertical: 5
   },
-  iconButtonText: { color: "#38bdf8", fontWeight: "600" },
+  degradedText: { color: "#111827", fontSize: 12, fontWeight: "700" },
   layerBar: {
     position: "absolute",
-    top: Platform.OS === "ios" ? 118 : 78,
     left: 16,
     right: 16,
     maxHeight: 44
   },
   layerBarContent: { gap: 8, paddingRight: 8 },
   layerChip: {
-    backgroundColor: "rgba(17, 24, 39, 0.92)",
+    backgroundColor: "rgba(232, 246, 252, 0.92)",
     borderRadius: 999,
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderWidth: 1,
-    borderColor: "#334155"
+    borderColor: "rgba(255, 255, 255, 0.9)"
   },
   layerChipActive: {
-    backgroundColor: "#0f172a",
-    borderColor: "#38bdf8"
+    backgroundColor: "#1d6fd8",
+    borderColor: "#1d6fd8"
   },
-  layerChipText: { color: "#94a3b8", fontWeight: "600", fontSize: 12 },
-  layerChipTextActive: { color: "#38bdf8" },
+  layerChipText: { color: "#111827", fontWeight: "600", fontSize: 12 },
+  layerChipTextActive: { color: "#ffffff" },
   loadingOverlay: {
     ...StyleSheet.absoluteFill,
     alignItems: "center",
@@ -252,7 +338,6 @@ const styles = StyleSheet.create({
   loadingText: { color: "#cbd5e1", marginTop: 12 },
   banner: {
     position: "absolute",
-    top: Platform.OS === "ios" ? 170 : 130,
     left: 16,
     right: 16,
     backgroundColor: "rgba(127, 29, 29, 0.92)",
@@ -264,7 +349,6 @@ const styles = StyleSheet.create({
     position: "absolute",
     left: 16,
     right: 16,
-    bottom: 88,
     backgroundColor: "rgba(17, 24, 39, 0.95)",
     borderRadius: 14,
     padding: 14,
@@ -277,7 +361,6 @@ const styles = StyleSheet.create({
   listToggle: {
     position: "absolute",
     right: 16,
-    bottom: 24,
     backgroundColor: "#111827",
     borderRadius: 999,
     paddingHorizontal: 16,
@@ -290,7 +373,6 @@ const styles = StyleSheet.create({
     position: "absolute",
     left: 0,
     right: 0,
-    bottom: 0,
     maxHeight: "42%",
     backgroundColor: "#111827",
     borderTopLeftRadius: 18,

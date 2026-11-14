@@ -3,11 +3,15 @@ import { apiFetch } from "./client";
 export type FleetAsset = {
   id?: string;
   assetId?: string;
+  deviceId?: string | number;
+  traccarDeviceId?: string | number;
   registration?: string;
   assetDescription?: string;
   site?: string;
   imei?: string;
   status?: string;
+  lat?: number;
+  lng?: number;
 };
 
 export type HomeStatusCounts = {

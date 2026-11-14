@@ -8,20 +8,23 @@ import LoginScreen from "../screens/LoginScreen";
 import HomeScreen from "../screens/HomeScreen";
 import LiveTrackingScreen from "../screens/LiveTrackingScreen";
 import AssetsScreen from "../screens/AssetsScreen";
+import AlertsScreen from "../screens/AlertsScreen";
 import ProfileScreen from "../screens/ProfileScreen";
+import PersonalSettingsScreen from "../screens/PersonalSettingsScreen";
+import FloatingTabBar from "./FloatingTabBar";
+import type { MainStackParamList, MainTabParamList, RootStackParamList } from "./types";
 
-const Stack = createNativeStackNavigator();
-const Tabs = createBottomTabNavigator();
+const Stack = createNativeStackNavigator<RootStackParamList>();
+const MainStack = createNativeStackNavigator<MainStackParamList>();
+const Tabs = createBottomTabNavigator<MainTabParamList>();
 
 function MainTabs() {
   return (
     <Tabs.Navigator
+      tabBar={(props) => <FloatingTabBar {...props} />}
       screenOptions={{
         headerStyle: { backgroundColor: "#0b1220" },
-        headerTintColor: "#f8fafc",
-        tabBarStyle: { backgroundColor: "#111827", borderTopColor: "#1f2937" },
-        tabBarActiveTintColor: "#38bdf8",
-        tabBarInactiveTintColor: "#64748b"
+        headerTintColor: "#f8fafc"
       }}
     >
       <Tabs.Screen name="Home" component={HomeScreen} options={{ title: "Overview" }} />
@@ -31,8 +34,29 @@ function MainTabs() {
         options={{ title: "Live map", headerShown: false }}
       />
       <Tabs.Screen name="Assets" component={AssetsScreen} />
+      <Tabs.Screen name="Alerts" component={AlertsScreen} />
       <Tabs.Screen name="Profile" component={ProfileScreen} />
     </Tabs.Navigator>
+  );
+}
+
+function MainStackNavigator() {
+  return (
+    <MainStack.Navigator
+      screenOptions={{
+        headerStyle: { backgroundColor: "#0b1220" },
+        headerTintColor: "#f8fafc",
+        headerTitleStyle: { fontWeight: "700" },
+        contentStyle: { backgroundColor: "#0b1220" }
+      }}
+    >
+      <MainStack.Screen name="MainTabs" component={MainTabs} options={{ headerShown: false }} />
+      <MainStack.Screen
+        name="PersonalSettings"
+        component={PersonalSettingsScreen}
+        options={{ title: "Personal settings" }}
+      />
+    </MainStack.Navigator>
   );
 }
 
@@ -51,7 +75,7 @@ export default function RootNavigator() {
     <NavigationContainer theme={DarkTheme}>
       <Stack.Navigator screenOptions={{ headerShown: false }}>
         {signedIn ? (
-          <Stack.Screen name="Main" component={MainTabs} />
+          <Stack.Screen name="Main" component={MainStackNavigator} />
         ) : (
           <Stack.Screen name="Login" component={LoginScreen} />
         )}

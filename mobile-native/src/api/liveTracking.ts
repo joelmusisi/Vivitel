@@ -95,8 +95,14 @@ export async function fetchTraccarLive(): Promise<{ rows: TraccarLiveRow[]; degr
   };
 }
 
-export async function fetchLiveMapMarkers(): Promise<{ markers: LiveMapMarker[]; degraded: boolean }> {
-  const [assets, liveResult] = await Promise.all([fetchAssets(), fetchTraccarLive()]);
+export async function fetchLiveMapMarkers(
+  siteName = ""
+): Promise<{ markers: LiveMapMarker[]; degraded: boolean }> {
+  const [allAssets, liveResult] = await Promise.all([fetchAssets(), fetchTraccarLive()]);
+  const normalizedSite = norm(siteName);
+  const assets = normalizedSite
+    ? allAssets.filter((asset) => norm(asset.site) === normalizedSite)
+    : allAssets;
   const liveIndex = buildLiveIndex(liveResult.rows);
   const markers: LiveMapMarker[] = [];
 
