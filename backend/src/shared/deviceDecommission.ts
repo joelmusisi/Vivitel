@@ -71,8 +71,8 @@ export async function deleteTraccarDeviceByImei(
     const byUnique = await traccarFetch(`/api/devices?uniqueId=${encodeURIComponent(needle)}`);
     if (byUnique.ok && Array.isArray(byUnique.body)) {
       const list = byUnique.body as Record<string, unknown>[];
-      const match =
-        list.find((row) => String((row as any)?.uniqueId ?? "").trim() === needle) ?? list[0] ?? null;
+      // Exact match only: never delete some other device the filter happened to return.
+      const match = list.find((row) => String((row as any)?.uniqueId ?? "").trim() === needle) ?? null;
       if (match) return { device: match, listError: null as string | null };
     }
     const allResp = await traccarFetch("/api/devices?all=true");

@@ -3243,7 +3243,8 @@ export async function upsertAssetDetailed(payload: unknown): Promise<{
       return { stored: false, source: "server", status: 401, error: "API key is required. Please log in again." };
     }
     const postAsset = async (key: string) => {
-      const response = await fetch(buildUrl(`/d1/assets`), {
+      // deviceSync=1: the server also updates the VIVI device (name, IMEI, site group).
+      const response = await fetch(buildUrl(`/d1/assets?deviceSync=1`), {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -3320,7 +3321,7 @@ export async function upsertAssetDetailedForTenant(
     const initialApiKey = getApiKey();
     const hadStoredToken = Boolean(getStoredApiKey());
     const postAsset = async (apiKey: string) =>
-      fetch(buildUrl(`/d1/assets`, tenantIdOverride), {
+      fetch(buildUrl(`/d1/assets?deviceSync=1`, tenantIdOverride), {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -3597,6 +3598,8 @@ export async function deleteAssetFromApi(
   if (criteria.id) params.set("id", criteria.id);
   if (criteria.imei) params.set("imei", criteria.imei);
   if (criteria.registration) params.set("registration", criteria.registration);
+  // The server also removes the asset's VIVI device, so it cannot come back as a second row.
+  params.set("deviceSync", "1");
   const apiKey = getApiKey();
   if (!apiKey) return { ok: false, deleted: false, error: "You need to sign in again before deleting." };
   try {

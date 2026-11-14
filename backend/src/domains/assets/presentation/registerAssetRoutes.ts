@@ -14,7 +14,21 @@ interface RegisterAssetRoutesDeps {
   deleteMatchingAssets: (
     tenants: string[],
     opts: { id?: string; imei?: string; registration?: string }
-  ) => { deleted: boolean; id: string };
+  ) => { deleted: boolean; id: string; imeis?: string[] };
+  /**
+   * Keeps the VIVI (Traccar) device in step with asset saves and deletes. Absent on hosts
+   * without Traccar; both calls queue a retry themselves and never throw.
+   */
+  deviceSync?: {
+    syncAsset: (
+      tenant: string,
+      payload: { asset: Record<string, unknown>; previousImei?: string; previousSite?: string }
+    ) => Promise<{ synced: boolean; skipped?: boolean; queued?: boolean; traccarDeviceId?: number; error?: string }>;
+    removeDevices: (
+      tenant: string,
+      imeis: string[]
+    ) => Promise<{ removed: string[]; queued: string[]; error?: string }>;
+  };
   findGlobalAssetIdentityConflict: (
     field: "imei" | "cameraSerial",
     value: string,
@@ -46,6 +60,7 @@ export function registerAssetRoutes(deps: RegisterAssetRoutesDeps): void {
     findExistingAssetIdByImei,
     upsertAsset,
     deleteMatchingAssets,
+    deviceSync,
     findGlobalAssetIdentityConflict,
     listConfigGroups,
     resolveByNameOrId,
@@ -54,6 +69,10 @@ export function registerAssetRoutes(deps: RegisterAssetRoutesDeps): void {
     cache,
     cacheTtlSeconds,
   } = deps;
+
+  // Only saves and deletes a user makes in the app (`?deviceSync=1`) reach the VIVI device.
+  // Background writes (position fixes, imports, demo clean-up) post here too and must not.
+  const wantsDeviceSync = (req: Request) => String(req.query.deviceSync ?? "").trim() === "1";
 
   app.get("/d1/assets", async (req, res) => {
     if (!requireApiKey(req, res)) return res.status(401).json({ error: "Unauthorized" });
@@ -327,6 +346,9 @@ export function registerAssetRoutes(deps: RegisterAssetRoutesDeps): void {
     }
 
     let existingNumericAssetId = 0;
+    // What the asset had before this save: an edited IMEI or site must reach the VIVI device too.
+    let previousImei = "";
+    let previousSite = "";
     try {
       const existingById = raw && raw !== tenant
         ? db.prepare("SELECT data FROM assets WHERE (tenant_id = ? OR tenant_id = ?) AND id = ? ORDER BY updated_at DESC LIMIT 1").get(tenant, raw, id)
@@ -334,6 +356,8 @@ export function registerAssetRoutes(deps: RegisterAssetRoutesDeps): void {
       const parsedExisting = existingById?.data ? parseStoredJson(existingById.data) : null;
       const n = Number((parsedExisting as any)?.assetId ?? 0);
       if (n > 0) existingNumericAssetId = Math.floor(n);
+      previousImei = String((parsedExisting as any)?.imei ?? "").trim();
+      previousSite = String((parsedExisting as any)?.site ?? "").trim();
     } catch {
       // ignore
     }
@@ -343,12 +367,44 @@ export function registerAssetRoutes(deps: RegisterAssetRoutesDeps): void {
     const assetId = existingNumericAssetId > 0 ? existingNumericAssetId : 0;
     upsertAsset(tenant, id, { ...body, id, assetId });
     normalizeAssetIdsForTenant(tenant);
-    const saved = db.prepare("SELECT data FROM assets WHERE tenant_id = ? AND id = ? ORDER BY updated_at DESC LIMIT 1").get(tenant, id);
-    const savedParsed = saved?.data ? parseStoredJson(saved.data) : null;
+    const readSaved = () => {
+      const saved = db.prepare("SELECT data FROM assets WHERE tenant_id = ? AND id = ? ORDER BY updated_at DESC LIMIT 1").get(tenant, id);
+      const parsed = saved?.data ? parseStoredJson(saved.data) : null;
+      return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+    };
+    let savedParsed = readSaved();
     const finalAssetId = Number((savedParsed as any)?.assetId ?? assetId);
 
+    // Mirror the save on the VIVI (Traccar) device: name, IMEI, hierarchy and site group.
+    const sync = deviceSync && wantsDeviceSync(req)
+      ? await deviceSync.syncAsset(tenant, {
+          asset: savedParsed ?? { ...body, id },
+          ...(previousImei ? { previousImei } : {}),
+          ...(previousSite ? { previousSite } : {})
+        })
+      : null;
+    const syncedDeviceId = Math.trunc(Number(sync?.traccarDeviceId ?? 0));
+    if (sync?.synced && syncedDeviceId > 0 && Math.trunc(Number((savedParsed as any)?.traccarDeviceId ?? 0)) !== syncedDeviceId) {
+      upsertAsset(tenant, id, { traccarDeviceId: syncedDeviceId });
+      savedParsed = readSaved() ?? savedParsed;
+    }
+
     await cache.del(`vivi:${tenant}:${raw ?? ""}:assets`, `vivi:${raw ?? ""}:${tenant}:assets`);
-    res.json({ stored: true, id, tenantId: tenant, assetId: finalAssetId });
+    res.json({
+      stored: true,
+      id,
+      tenantId: tenant,
+      assetId: finalAssetId,
+      ...(savedParsed ? { asset: savedParsed } : {}),
+      ...(sync
+        ? {
+            traccarSynced: Boolean(sync.synced),
+            traccarSyncQueued: Boolean(sync.queued),
+            ...(sync.skipped ? { traccarSyncSkipped: true } : {}),
+            ...(sync.error && !sync.queued ? { traccarError: sync.error } : {})
+          }
+        : {})
+    });
   });
 
   app.delete("/d1/assets", async (req, res) => {
@@ -362,6 +418,21 @@ export function registerAssetRoutes(deps: RegisterAssetRoutesDeps): void {
     }
     const result = deleteMatchingAssets([tenant, raw].filter(Boolean) as string[], { id, imei, registration });
     await cache.del(`vivi:${tenant}:${raw ?? ""}:assets`, `vivi:${raw ?? ""}:${tenant}:assets`);
+
+    // Remove the VIVI (Traccar) devices too, or they come back as rows and keep their IMEI in use.
+    // A row listed only from the site's device group has no stored asset: its IMEI is the request's.
+    const deviceImeis = [...new Set([...(result.imeis ?? []), ...(result.deleted ? [] : [imei])].filter(Boolean))];
+    const devices = deviceSync && wantsDeviceSync(req) && deviceImeis.length
+      ? await deviceSync.removeDevices(tenant, deviceImeis)
+      : { removed: [] as string[], queued: [] as string[] };
+    const deviceResult = {
+      traccarRemoved: devices.removed,
+      ...(devices.queued.length ? { traccarDeleteQueued: devices.queued } : {}),
+      ...(devices.error ? { traccarError: devices.error } : {})
+    };
+    if (!result.deleted && devices.removed.length) {
+      return res.json({ deleted: true, id: id || imei, tenantId: tenant, deviceOnly: true, ...deviceResult });
+    }
     if (!result.deleted) {
       return res.status(404).json({
         deleted: false,
@@ -370,6 +441,6 @@ export function registerAssetRoutes(deps: RegisterAssetRoutesDeps): void {
         message: "Asset not found for delete criteria."
       });
     }
-    res.json({ deleted: true, id: result.id, tenantId: tenant });
+    res.json({ deleted: true, id: result.id, tenantId: tenant, ...deviceResult });
   });
 }

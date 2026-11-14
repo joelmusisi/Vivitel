@@ -15,6 +15,8 @@ interface CreateTraccarOutboxDeps {
   isTraccarConfigured: () => boolean;
   logger?: { warn?: (...args: any[]) => void; info?: (...args: any[]) => void };
   maxAttempts?: number;
+  /** Extra job types: each handler throws to retry (set `error.permanent` to give up). */
+  jobHandlers?: Record<string, (payload: any, row: { id: string; tenantId: string }) => Promise<void>>;
 }
 
 interface KickAvlPayload {
@@ -82,7 +84,17 @@ export function createTraccarOutbox(deps: CreateTraccarOutboxDeps) {
     isTraccarConfigured,
     logger,
     maxAttempts = 5,
+    jobHandlers = {},
   } = deps;
+
+  function enqueueJob(args: { tenantId: string; jobType: string; payload: unknown }) {
+    const now = new Date().toISOString();
+    const id = generateId();
+    db.prepare(
+      "INSERT INTO traccar_outbox (id, tenant_id, job_type, status, payload, attempts, available_at, created_at, updated_at, last_error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    ).run(id, String(args.tenantId ?? "").trim(), args.jobType, "queued", JSON.stringify(args.payload ?? {}), 0, now, now, now, "");
+    return { queued: true as const, jobId: id, queuedAt: now };
+  }
 
   function enqueueKickAvlCommandJob(args: { tenantId: string; imei: string; commandText: string }) {
     const tenantId = String(args.tenantId ?? "").trim();
@@ -231,7 +243,8 @@ export function createTraccarOutbox(deps: CreateTraccarOutboxDeps) {
       summary.processed += 1;
 
       try {
-        if (row.job_type !== JOB_TYPE_KICK_AVL) {
+        const handler = jobHandlers[row.job_type];
+        if (row.job_type !== JOB_TYPE_KICK_AVL && !handler) {
           const unsupported: any = new Error(`Unsupported Traccar outbox job type: ${row.job_type}`);
           unsupported.permanent = true;
           throw unsupported;
@@ -244,7 +257,12 @@ export function createTraccarOutbox(deps: CreateTraccarOutboxDeps) {
           throw invalidPayload;
         }
 
-        await processKickAvlJob(row, payload);
+        if (handler) {
+          if (!isTraccarConfigured()) throw new Error("Traccar is not configured");
+          await handler(payload, { id: row.id, tenantId: String(row.tenant_id ?? "") });
+        } else {
+          await processKickAvlJob(row, payload);
+        }
         const processedAt = new Date().toISOString();
         db.prepare("UPDATE traccar_outbox SET status = 'processed', processed_at = ?, updated_at = ? WHERE id = ?")
           .run(processedAt, processedAt, row.id);
@@ -266,6 +284,8 @@ export function createTraccarOutbox(deps: CreateTraccarOutboxDeps) {
   }
 
   return {
+    isConfigured: isTraccarConfigured,
+    enqueueJob,
     enqueueKickAvlCommandJob,
     processPendingJobs,
     readJob,

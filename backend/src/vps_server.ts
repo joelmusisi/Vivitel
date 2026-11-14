@@ -53,6 +53,14 @@ import { createPostgresTelemetryMirror } from "./infrastructure/persistence/crea
 import { createWorkerForwardQueue } from "./infrastructure/worker/createWorkerForwardQueue";
 import { createTraccarFetch } from "./infrastructure/traccar/createTraccarFetch";
 import { createTraccarOutbox } from "./infrastructure/traccar/createTraccarOutbox";
+import {
+  ASSET_DEVICE_DELETE_JOB,
+  ASSET_DEVICE_SYNC_JOB,
+  removeAssetDevicesFromTraccar,
+  syncAssetDeviceToTraccar,
+  tenantUsesTraccar,
+  type AssetDeviceSyncPayload,
+} from "./shared/assetTraccarSync";
 import { createTraccarPositionResolver, pickTraccarPositionAt } from "./infrastructure/traccar/resolveLatestTraccarPosition";
 import { registerTraccarConfigRoutes } from "./infrastructure/traccar/presentation/registerTraccarConfigRoutes";
 import { registerHealthRoutes } from "./presentation/health/registerHealthRoutes";
@@ -385,6 +393,32 @@ const traccarOutbox = createTraccarOutbox({
   traccarFetch,
   isTraccarConfigured: () => Boolean(TRACCAR_BASE_URL && (TRACCAR_TOKEN || (TRACCAR_USERNAME && TRACCAR_PASSWORD))),
   logger: console,
+  // Retries of the asset -> VIVI device sync done on asset save / delete.
+  jobHandlers: {
+    [ASSET_DEVICE_SYNC_JOB]: async (payload: AssetDeviceSyncPayload, row) => {
+      const assetId = String(payload?.asset?.id ?? "").trim();
+      // Sync what the asset is now, not what it was when the job was queued.
+      const current = assetId ? assetServices.readAssetById(row.tenantId, assetId) : null;
+      if (!current) return;
+      const result = await syncAssetDeviceToTraccar(
+        traccarFetch,
+        { ...payload, asset: current as Record<string, unknown> },
+        { isImeiUsedByAnotherAsset: (imei) => assetServices.isImeiUsedByAnotherAsset(imei, { id: assetId }) }
+      );
+      if (!result.synced && !result.skipped) throw new Error(result.error || "VIVI device sync failed");
+      const deviceId = Math.trunc(Number(result.traccarDeviceId ?? 0));
+      if (deviceId > 0 && Math.trunc(Number((current as any).traccarDeviceId ?? 0)) !== deviceId) {
+        assetServices.upsertAsset(row.tenantId, assetId, { traccarDeviceId: deviceId });
+      }
+    },
+    [ASSET_DEVICE_DELETE_JOB]: async (payload: { imei?: string }) => {
+      const result = await removeAssetDevicesFromTraccar(traccarFetch, [String(payload?.imei ?? "")], {
+        // Re-registered since the delete: the device is wanted again.
+        isImeiUsedByAnotherAsset: (imei) => assetServices.isImeiUsedByAnotherAsset(imei),
+      });
+      if (result.failed[0]) throw new Error(result.failed[0].error);
+    },
+  },
 });
 
 const drainTraccarOutbox = () => {
@@ -1195,6 +1229,33 @@ registerAssetRoutes({
   findExistingAssetIdByImei: assetServices.findExistingAssetIdByImei,
   upsertAsset: assetServices.upsertAsset,
   deleteMatchingAssets: assetServices.deleteMatchingAssets,
+  deviceSync: {
+    syncAsset: async (tenant, payload) => {
+      if (!traccarOutbox.isConfigured() || !tenantUsesTraccar(tenant)) return { synced: false, skipped: true };
+      const result = await syncAssetDeviceToTraccar(traccarFetch, payload, {
+        isImeiUsedByAnotherAsset: (imei) =>
+          assetServices.isImeiUsedByAnotherAsset(imei, { id: String(payload.asset?.id ?? "") }),
+      });
+      if (result.synced || result.skipped) return result;
+      // Traccar unreachable or refused: the save stands and the outbox retries.
+      traccarOutbox.enqueueJob({ tenantId: tenant, jobType: ASSET_DEVICE_SYNC_JOB, payload });
+      return { ...result, queued: true };
+    },
+    removeDevices: async (tenant, imeis) => {
+      if (!traccarOutbox.isConfigured() || !tenantUsesTraccar(tenant)) return { removed: [], queued: [] };
+      const result = await removeAssetDevicesFromTraccar(traccarFetch, imeis, {
+        isImeiUsedByAnotherAsset: (imei) => assetServices.isImeiUsedByAnotherAsset(imei),
+      });
+      for (const failure of result.failed) {
+        traccarOutbox.enqueueJob({ tenantId: tenant, jobType: ASSET_DEVICE_DELETE_JOB, payload: { imei: failure.imei } });
+      }
+      return {
+        removed: result.removed,
+        queued: result.failed.map((failure) => failure.imei),
+        ...(result.failed[0] ? { error: result.failed[0].error } : {}),
+      };
+    },
+  },
   findGlobalAssetIdentityConflict: assetServices.findGlobalAssetIdentityConflict,
   listConfigGroups,
   resolveByNameOrId,

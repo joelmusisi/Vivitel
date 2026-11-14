@@ -3297,6 +3297,8 @@ export default function Assets() {
       if (id) params.set("id", id);
       if (imei) params.set("imei", imei);
       if (registration) params.set("registration", registration);
+      // The server also removes the asset's VIVI device, so it cannot come back as a second row.
+      params.set("deviceSync", "1");
       const res = await fetch(buildApiUrl(`/d1/assets?${params.toString()}`), {
         method: "DELETE",
         headers: {
@@ -4462,7 +4464,11 @@ export default function Assets() {
       showToast(`VIVI sync: ${String(result.body.traccarError)}`, "info");
     } else if (result.body?.traccarSynced !== true && result.body?.traccarSyncQueued) {
       showToast("Asset saved. VIVI device sync queued.", "info");
-    } else if (result.body?.traccarSynced !== true && String(payload.imei ?? "").trim()) {
+    } else if (
+      result.body?.traccarSynced !== true &&
+      !result.body?.traccarSyncSkipped &&
+      String(payload.imei ?? "").trim()
+    ) {
       showToast("Asset saved, but VIVI device sync did not start.", "info");
     }
 
