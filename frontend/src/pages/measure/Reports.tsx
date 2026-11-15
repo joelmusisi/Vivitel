@@ -1929,7 +1929,7 @@ export default function Reports() {
     const isUrlCell = /^https?:\/\//i.test(String(cell));
     return (
       <a
-        className="report-location-link"
+        className={`report-location-link${isUrlCell ? " report-location-link--url" : ""}`}
         href={link}
         target="_blank"
         rel="noopener noreferrer"

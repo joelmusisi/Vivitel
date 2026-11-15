@@ -2605,7 +2605,9 @@ button,
   font-size: 0.8rem;
   vertical-align: top;
   white-space: normal;
-  overflow-wrap: anywhere;
+  /* Wrap between words; a single long word still breaks rather than spilling over.
+     (Not "anywhere": that lets columns shrink until dates split mid-number.) */
+  overflow-wrap: break-word;
   word-break: normal;
   min-width: 72px;
 }
@@ -2630,7 +2632,11 @@ button,
   text-decoration: none;
   cursor: pointer;
   white-space: normal;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+}
+
+.report-location-link--url {
+  white-space: nowrap;
 }
 
 .report-location-link:hover,
@@ -2657,7 +2663,8 @@ button,
   background: #f1f9f4;
 }
 
-.reports-columns-backdrop {
+/* Two classes: must win over .reports-modal-backdrop (declared later) to sit above the preview. */
+.reports-modal-backdrop.reports-columns-backdrop {
   z-index: 2100;
   align-items: center;
 }
