@@ -2650,6 +2650,8 @@ export default function Reports() {
     driverId: string;
     deviceId: string;
     fleetNumber?: string;
+    /** ISP / SIM serial as entered on the asset (stored in its fleetNumber field); never a fallback. */
+    ispSerial?: string;
   };
 
   const resolveScopedReportAssets = async (): Promise<ScopedReportAsset[]> => {
@@ -2689,7 +2691,8 @@ export default function Reports() {
           driverName: extractScopedDriverName(asset) || "Unknown",
           driverId: extractDriverIdentifier(asset),
           deviceId: `cms808:${vehicle.devIdno}`,
-          fleetNumber: String(asset?.fleetNumber ?? vehicle.devIdno).trim()
+          fleetNumber: String(asset?.fleetNumber ?? vehicle.devIdno).trim(),
+          ispSerial: String(asset?.fleetNumber ?? "").trim()
         };
       }
       const directId = Number(asset?.traccarDeviceId);
@@ -2701,7 +2704,8 @@ export default function Reports() {
           driverName: extractScopedDriverName(asset) || "Unknown",
           driverId: extractDriverIdentifier(asset),
           deviceId: String(directId),
-          fleetNumber: String(asset?.fleetNumber ?? asset?.imei ?? "").trim()
+          fleetNumber: String(asset?.fleetNumber ?? asset?.imei ?? "").trim(),
+          ispSerial: String(asset?.fleetNumber ?? "").trim()
         };
       }
       const uniqueId = String(asset?.imei ?? "").trim();
@@ -2715,7 +2719,8 @@ export default function Reports() {
         driverName: extractScopedDriverName(asset) || "Unknown",
         driverId: extractDriverIdentifier(asset),
         deviceId: String(deviceId),
-        fleetNumber: String(asset?.fleetNumber ?? uniqueId).trim()
+        fleetNumber: String(asset?.fleetNumber ?? uniqueId).trim(),
+        ispSerial: String(asset?.fleetNumber ?? "").trim()
       };
     });
 
@@ -5470,7 +5475,7 @@ export default function Reports() {
             assetDescription: section.assetDescription,
             registration: section.registrationNumber,
             siteName: section.siteName,
-            fleetNumber: assetData.fleetNumber || "",
+            ispSerial: assetData.ispSerial || "",
             employeeNo: assetData.driverId || ""
           },
           {

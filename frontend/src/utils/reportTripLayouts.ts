@@ -35,7 +35,8 @@ export type TripLayoutAsset = {
   assetDescription: string;
   registration: string;
   siteName: string;
-  fleetNumber?: string;
+  /** ISP / SIM serial number of the asset. */
+  ispSerial?: string;
   employeeNo?: string;
 };
 
@@ -259,7 +260,8 @@ export const TRIP_EXTRA_COLUMNS: TripExtraColumn[] = [
     columns: ["End Lat/Long"],
     values: (fact) => [text(pointOf(fact.endLat, fact.endLng).replace(",", ", "))]
   },
-  { id: "fleetNumber", label: "Fleet Number", columns: ["Fleet Number"], values: (_fact, asset) => [text(asset.fleetNumber ?? "")] },
+  // Keeps the id "fleetNumber" so column choices saved before the rename still apply.
+  { id: "fleetNumber", label: "ISP Serial Number", columns: ["ISP Serial Number"], values: (_fact, asset) => [text(asset.ispSerial ?? "")] },
   {
     id: "fuelConsumption",
     label: "Fuel Consumption Measured",

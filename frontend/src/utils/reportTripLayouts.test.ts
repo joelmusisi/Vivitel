@@ -42,7 +42,7 @@ const facts = [
   fact(8, 12, { startOdometerKm: 1020, endOdometerKm: 1040 }),
   fact(9, 9, { startOdometerKm: 1040, endOdometerKm: 1060 })
 ];
-const asset = { assetDescription: "Patrol 3", registration: "UA 956EW", siteName: "WJL", fleetNumber: "F-7" };
+const asset = { assetDescription: "Patrol 3", registration: "UA 956EW", siteName: "WJL", ispSerial: "F-7" };
 const fmt = {
   dateOnly: (ms: number) => new Date(ms).toLocaleDateString("en-GB"),
   timeOnly: (ms: number) => new Date(ms).toLocaleTimeString("en-GB"),
@@ -131,7 +131,7 @@ describe("composeTripTable", () => {
     const section = build(layout);
     const base = tripLayoutColumns(layout);
     const table = composeTripTable(base, section, tripExtraColumnsForLayout(layout), ["odometerStart", "odometerEnd", "fleetNumber"]);
-    expect(table.columns.slice(base.length)).toEqual(["Fleet Number", "End Odometer (km)", "Start Odometer (km)"]);
+    expect(table.columns.slice(base.length)).toEqual(["ISP Serial Number", "End Odometer (km)", "Start Odometer (km)"]);
     expect(table.rows[0].slice(base.length)).toEqual(["F-7", "1020.0", "1000.0"]);
     expect(table.summary.every((row) => row.length === table.columns.length)).toBe(true);
   });
