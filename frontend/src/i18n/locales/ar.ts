@@ -13,6 +13,10 @@ const ar: Messages = {
     "استخدم البريد الإلكتروني وكلمة المرور نفسيهما المستخدمين على الكمبيوتر للوصول إلى أسطولك.",
   "Access your unified logistics platform.": "ادخل إلى منصتك اللوجستية الموحّدة.",
   "Back to website": "العودة إلى الموقع",
+  "Unify Your Operations,": "وحّد عملياتك،",
+  "Unlock Your Potential.": "وأطلق إمكاناتك.",
+  "Intelligent fleet management, vehicle tracking, video telematics, asset monitoring and connectivity solutions — all in one platform.":
+    "إدارة ذكية للأسطول، وتتبع المركبات، وتقنيات الفيديو عن بُعد، ومراقبة الأصول، وحلول الاتصال — كل ذلك في منصة واحدة.",
   "Portal mode": "وضع البوابة",
   "Ground Fleet": "الأسطول البري",
   "Aerial Ops": "العمليات الجوية",
@@ -26,6 +30,8 @@ const ar: Messages = {
   "Password": "كلمة المرور",
   "Requesting…": "جارٍ الطلب…",
   "Forgot password?": "هل نسيت كلمة المرور؟",
+  "Reset password": "إعادة تعيين كلمة المرور",
+  "Contact support": "اتصل بالدعم",
   "Hide password": "إخفاء كلمة المرور",
   "Show password": "إظهار كلمة المرور",
   "Remember device": "تذكّر هذا الجهاز",
@@ -142,6 +148,7 @@ const ar: Messages = {
 
   // Navigation
   "FLEET OVERVIEW": "نظرة عامة على الأسطول",
+  "SUPPORT CENTRE": "مركز الدعم",
   "Command Center": "مركز القيادة",
   "ACTIVITY TIMELINE": "الجدول الزمني للنشاط",
   "Trip Timeline": "الجدول الزمني للرحلات",

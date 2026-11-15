@@ -12,6 +12,10 @@ const zh: Messages = {
   "Use the same email and password as on desktop to access your fleet.": "使用与电脑端相同的邮箱和密码访问您的车队。",
   "Access your unified logistics platform.": "访问您的一体化物流平台。",
   "Back to website": "返回网站",
+  "Unify Your Operations,": "统一您的运营，",
+  "Unlock Your Potential.": "释放您的潜能。",
+  "Intelligent fleet management, vehicle tracking, video telematics, asset monitoring and connectivity solutions — all in one platform.":
+    "智能车队管理、车辆追踪、视频远程信息处理、资产监控与连接解决方案——尽在一个平台。",
   "Portal mode": "门户模式",
   "Ground Fleet": "地面车队",
   "Aerial Ops": "空中作业",
@@ -25,6 +29,8 @@ const zh: Messages = {
   "Password": "密码",
   "Requesting…": "正在请求…",
   "Forgot password?": "忘记密码？",
+  "Reset password": "重置密码",
+  "Contact support": "联系支持",
   "Hide password": "隐藏密码",
   "Show password": "显示密码",
   "Remember device": "记住此设备",
@@ -138,6 +144,7 @@ const zh: Messages = {
 
   // Navigation
   "FLEET OVERVIEW": "车队概览",
+  "SUPPORT CENTRE": "支持中心",
   "Command Center": "指挥中心",
   "ACTIVITY TIMELINE": "活动时间线",
   "Trip Timeline": "行程时间线",

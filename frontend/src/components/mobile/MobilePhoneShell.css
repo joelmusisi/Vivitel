@@ -25,8 +25,11 @@
 }
 
 .mobile-phone-header__logo {
-  width: min(148px, 42vw);
+  /* Keep the logo's own proportions (a fixed width squashed it flat). */
+  width: auto;
+  max-width: 42vw;
   height: 34px;
+  object-fit: contain;
 }
 
 .mobile-phone-header__scope {

@@ -13,6 +13,10 @@ const hi: Messages = {
     "अपने बेड़े तक पहुँचने के लिए वही ईमेल और पासवर्ड इस्तेमाल करें जो डेस्कटॉप पर करते हैं।",
   "Access your unified logistics platform.": "अपने एकीकृत लॉजिस्टिक्स प्लेटफ़ॉर्म तक पहुँचें।",
   "Back to website": "वेबसाइट पर वापस जाएँ",
+  "Unify Your Operations,": "अपने संचालन को एकीकृत करें,",
+  "Unlock Your Potential.": "अपनी क्षमता को उजागर करें।",
+  "Intelligent fleet management, vehicle tracking, video telematics, asset monitoring and connectivity solutions — all in one platform.":
+    "बुद्धिमान फ़्लीट प्रबंधन, वाहन ट्रैकिंग, वीडियो टेलीमैटिक्स, एसेट मॉनिटरिंग और कनेक्टिविटी समाधान — सब कुछ एक ही प्लेटफ़ॉर्म पर।",
   "Portal mode": "पोर्टल मोड",
   "Ground Fleet": "ज़मीनी बेड़ा",
   "Aerial Ops": "हवाई संचालन",
@@ -26,6 +30,8 @@ const hi: Messages = {
   "Password": "पासवर्ड",
   "Requesting…": "अनुरोध किया जा रहा है…",
   "Forgot password?": "पासवर्ड भूल गए?",
+  "Reset password": "पासवर्ड रीसेट करें",
+  "Contact support": "सहायता से संपर्क करें",
   "Hide password": "पासवर्ड छिपाएँ",
   "Show password": "पासवर्ड दिखाएँ",
   "Remember device": "इस डिवाइस को याद रखें",
@@ -142,6 +148,7 @@ const hi: Messages = {
 
   // Navigation
   "FLEET OVERVIEW": "बेड़े का अवलोकन",
+  "SUPPORT CENTRE": "सहायता केंद्र",
   "Command Center": "कमांड सेंटर",
   "ACTIVITY TIMELINE": "गतिविधि समयरेखा",
   "Trip Timeline": "यात्रा समयरेखा",

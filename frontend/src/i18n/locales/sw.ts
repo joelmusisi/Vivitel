@@ -13,6 +13,10 @@ const sw: Messages = {
     "Tumia barua pepe na nenosiri lile lile la kompyuta kufikia magari yako.",
   "Access your unified logistics platform.": "Fikia jukwaa lako la usafirishaji lililounganishwa.",
   "Back to website": "Rudi kwenye tovuti",
+  "Unify Your Operations,": "Unganisha shughuli zako,",
+  "Unlock Your Potential.": "Fungua uwezo wako.",
+  "Intelligent fleet management, vehicle tracking, video telematics, asset monitoring and connectivity solutions — all in one platform.":
+    "Usimamizi mahiri wa magari, ufuatiliaji wa magari, telematiki ya video, ufuatiliaji wa mali na suluhisho za muunganisho — vyote katika jukwaa moja.",
   "Portal mode": "Hali ya lango",
   "Ground Fleet": "Magari ya ardhini",
   "Aerial Ops": "Shughuli za angani",
@@ -26,6 +30,8 @@ const sw: Messages = {
   "Password": "Nenosiri",
   "Requesting…": "Inaomba…",
   "Forgot password?": "Umesahau nenosiri?",
+  "Reset password": "Weka upya nenosiri",
+  "Contact support": "Wasiliana na usaidizi",
   "Hide password": "Ficha nenosiri",
   "Show password": "Onyesha nenosiri",
   "Remember device": "Kumbuka kifaa hiki",
@@ -142,6 +148,7 @@ const sw: Messages = {
 
   // Navigation
   "FLEET OVERVIEW": "MUHTASARI WA MAGARI",
+  "SUPPORT CENTRE": "KITUO CHA USAIDIZI",
   "Command Center": "Kituo cha amri",
   "ACTIVITY TIMELINE": "RATIBA YA SHUGHULI",
   "Trip Timeline": "Ratiba ya safari",

@@ -29,7 +29,8 @@ const EXTRA_ACTIONS: Record<string, ActionDef[]> = {
     { key: "read server ip", label: "Read server IP", base: "edit", explicit: true }
   ],
   "/Track/tracking/live": [
-    { key: "fuel tacho", label: "Fuel Tacho", base: "view", explicit: true },
+    // Follows Live Tracking view rights; roles with ticked buttons can still switch it off.
+    { key: "fuel tacho", label: "Fuel Tacho", base: "view" },
     { key: "device health", label: "Device Health", base: "view", explicit: true }
   ]
 };

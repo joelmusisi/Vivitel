@@ -7,8 +7,12 @@ export type UserAlertDelivery = {
 const DEFAULT_ACTIVE: UserAlertDelivery = { email: true, inApp: true, sms: false };
 const DEFAULT_ALERT_RECORD: UserAlertDelivery = { email: true, inApp: true, sms: true };
 
-/** Traccar must not deliver user alerts — Vivitel worker sends via Resend / in-app. */
-export const TRACCAR_USER_ALERT_NOTIFICATORS = "";
+/**
+ * Vivitel sends user alerts itself (Resend / in-app), so Traccar only needs a channel that emails nobody.
+ * Never "": Traccar reads it as one channel with no name and throws when the event fires, which
+ * closes the device's connection straight after its login is acknowledged.
+ */
+export const TRACCAR_USER_ALERT_NOTIFICATORS = "web";
 
 function normalizeUserAlertDelivery(
   value: Partial<UserAlertDelivery> | undefined,

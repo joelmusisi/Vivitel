@@ -65,6 +65,17 @@ import {
   type FuelReportKind
 } from "../../utils/reportFuelProfiles";
 import { looksLikeCoordinates } from "../../utils/reportLocations";
+import {
+  buildTripLayoutSection,
+  composeTripTable,
+  locationCellLink,
+  tripExtraColumnsForLayout,
+  tripLayoutColumns,
+  tripLayoutForReport,
+  tripLayoutGrain,
+  type TripFact,
+  type TripLayoutId
+} from "../../utils/reportTripLayouts";
 import { createReportPlaces } from "../../utils/reportPlaceLookup";
 import {
   describeSavedReportConfig,
@@ -150,7 +161,8 @@ type ReportExportRow = {
   fuelUsedL?: string;
 };
 
-type MovementReportVariant = "detailed" | "location";
+/** "detailed": one table per asset. "location" / "flat": one table with the asset on every row. */
+type MovementReportVariant = "detailed" | "location" | "flat";
 
 type MovementAssetSection = {
   assetDescription: string;
@@ -158,6 +170,10 @@ type MovementAssetSection = {
   assetId: string;
   siteName: string;
   rows: string[][];
+  /** Per row: column index -> "lat,lng" behind the location named in that cell (Google Maps link). */
+  points?: Array<Record<number, string>>;
+  /** Per row: optional column id -> cell values, shown when the user adds that column. */
+  extras?: Array<Record<string, string[]>>;
   /** Daily Movement CSV only: one row per trip in MOVEMENT_CSV_COLUMNS order. */
   csvRows?: string[][];
   totals?: string[];
@@ -185,6 +201,8 @@ const FUEL_TRIP_SECTION_COLUMNS = [
 
 type MovementReportPreview = {
   variant: MovementReportVariant;
+  /** Fixed trip layout of this report (see reportTripLayouts); absent on location reports. */
+  layout?: TripLayoutId;
   columns: string[];
   sections: MovementAssetSection[];
   reportName: string;
@@ -1696,6 +1714,17 @@ export default function Reports() {
   const [showPreviewModal, setShowPreviewModal] = useState(false);
   const [previewRows, setPreviewRows] = useState<ReportExportRow[]>([]);
   const [reportOutputMode, setReportOutputMode] = useState<ReportOutputMode>("detailed");
+  // Optional report columns the user added on top of each report's default ones (kept per user).
+  const [extraColumnIds, setExtraColumnIds] = useState<string[]>(() => {
+    const saved = readUserScopedJson<string[]>("reports.extraColumns");
+    return Array.isArray(saved) ? saved.map(String) : [];
+  });
+  const [showColumnPicker, setShowColumnPicker] = useState(false);
+  const [columnPickerFilter, setColumnPickerFilter] = useState("");
+  const updateExtraColumnIds = (next: string[]) => {
+    setExtraColumnIds(next);
+    writeUserScopedJson("reports.extraColumns", next);
+  };
   const [detailPreview, setDetailPreview] = useState<DetailReportPreview | null>(null);
   const [previewMeta, setPreviewMeta] = useState<{
     reportName: string;
@@ -1871,10 +1900,49 @@ export default function Reports() {
 
   const movementPreview = detailPreview?.kind === "movement" ? detailPreview : null;
   const tripDetailPreview = detailPreview?.kind === "trip" ? detailPreview : null;
+
+  // Optional columns offered for the report on screen, and its tables with the chosen ones added.
+  const movementExtraOptions = useMemo(
+    () => (movementPreview?.layout ? tripExtraColumnsForLayout(movementPreview.layout) : []),
+    [movementPreview?.layout]
+  );
+  const movementTables = useMemo(
+    () => (movementPreview
+      ? movementPreview.sections.map((section) =>
+        composeTripTable(movementPreview.columns, section, movementExtraOptions, extraColumnIds))
+      : []),
+    [movementPreview, movementExtraOptions, extraColumnIds]
+  );
+  const movementColumns = movementTables[0]?.columns ?? movementPreview?.columns ?? [];
+  const filteredExtraOptions = movementExtraOptions.filter((option) =>
+    option.label.toLowerCase().includes(columnPickerFilter.trim().toLowerCase()));
+
+  const reportColumnClass = (header: string) =>
+    /location|departed from|arrived at|address/i.test(header) && !/time at|url/i.test(header)
+      ? "report-location-cell"
+      : undefined;
+
+  /** Location names open the place in Google Maps (exact coordinates when the report has them). */
+  const renderReportCell = (header: string, cell: string, point?: string) => {
+    const link = locationCellLink(header, cell, point);
+    if (!link) return cell;
+    const isUrlCell = /^https?:\/\//i.test(String(cell));
+    return (
+      <a
+        className={`report-location-link${isUrlCell ? " report-location-link--url" : ""}`}
+        href={link}
+        target="_blank"
+        rel="noopener noreferrer"
+        title="Open this location in Google Maps"
+      >
+        {isUrlCell ? "Open in Google Maps" : cell}
+      </a>
+    );
+  };
   const fuelDetailPreview = detailPreview?.kind === "fuel" ? detailPreview : null;
   const utilisationDetailPreview = detailPreview?.kind === "utilisation" ? detailPreview : null;
 
-  const showReportOutputSelector = reportDetailOutputCategories.has(selectedCategory);
+  const showReportOutputSelector = selectedCategory === "Fuel Reports";
 
   const tripDetailSections = useMemo(() => {
     if (!tripDetailPreview) return [] as Array<{ assetLabel: string; rows: TripDetailRow[] }>;
@@ -1917,9 +1985,12 @@ export default function Reports() {
     setReportOutputMode(defaultReportOutputMode(selectedReportName || ""));
   }, [selectedCategory, selectedReportName]);
 
-  const shouldUseDetailTablePreview = showReportOutputSelector
-    && reportOutputMode === "detailed"
-    && !(selectedCategory === "Movement Reports" && movementLocationReports.has(selectedReportName || ""))
+  // Movement and Trip reports each have one fixed layout (detailed, daily, monthly, summary, mileage),
+  // so two different reports never show the same table. Fuel keeps the detailed / summary switch.
+  const selectedTripLayout = tripLayoutForReport(selectedCategory, selectedReportName || "");
+  const shouldUseDetailTablePreview = (selectedCategory === "Fuel Reports"
+    ? reportOutputMode === "detailed"
+    : Boolean(selectedTripLayout))
     && !isAssetUtilisationReportName(selectedReportName || "");
 
   const isTripOrScoringCategory = selectedCategory === "Trip Reports" || selectedCategory === "Scoring Reports";
@@ -2579,6 +2650,8 @@ export default function Reports() {
     driverId: string;
     deviceId: string;
     fleetNumber?: string;
+    /** ISP / SIM serial as entered on the asset (stored in its fleetNumber field); never a fallback. */
+    ispSerial?: string;
   };
 
   const resolveScopedReportAssets = async (): Promise<ScopedReportAsset[]> => {
@@ -2618,7 +2691,8 @@ export default function Reports() {
           driverName: extractScopedDriverName(asset) || "Unknown",
           driverId: extractDriverIdentifier(asset),
           deviceId: `cms808:${vehicle.devIdno}`,
-          fleetNumber: String(asset?.fleetNumber ?? vehicle.devIdno).trim()
+          fleetNumber: String(asset?.fleetNumber ?? vehicle.devIdno).trim(),
+          ispSerial: String(asset?.fleetNumber ?? "").trim()
         };
       }
       const directId = Number(asset?.traccarDeviceId);
@@ -2630,7 +2704,8 @@ export default function Reports() {
           driverName: extractScopedDriverName(asset) || "Unknown",
           driverId: extractDriverIdentifier(asset),
           deviceId: String(directId),
-          fleetNumber: String(asset?.fleetNumber ?? asset?.imei ?? "").trim()
+          fleetNumber: String(asset?.fleetNumber ?? asset?.imei ?? "").trim(),
+          ispSerial: String(asset?.fleetNumber ?? "").trim()
         };
       }
       const uniqueId = String(asset?.imei ?? "").trim();
@@ -2644,7 +2719,8 @@ export default function Reports() {
         driverName: extractScopedDriverName(asset) || "Unknown",
         driverId: extractDriverIdentifier(asset),
         deviceId: String(deviceId),
-        fleetNumber: String(asset?.fleetNumber ?? uniqueId).trim()
+        fleetNumber: String(asset?.fleetNumber ?? uniqueId).trim(),
+        ispSerial: String(asset?.fleetNumber ?? "").trim()
       };
     });
 
@@ -4251,13 +4327,18 @@ export default function Reports() {
       let flatSummary: string[][] = [];
 
       if (detailData.kind === "movement") {
-        sheetName = "Movement Report";
-        headers = [...detailData.columns];
+        sheetName = selectedCategory === "Trip Reports" ? "Trip Report" : "Movement Report";
+        // Same columns as the preview, including any the user added in the column picker.
+        const extraOptions = detailData.layout ? tripExtraColumnsForLayout(detailData.layout) : [];
+        const composed = detailData.sections.map((section) =>
+          composeTripTable(detailData.columns, section, extraOptions, extraColumnIds)
+        );
+        headers = composed[0]?.columns ?? [...detailData.columns];
         if (detailData.variant === "detailed") {
-          exportSections = detailData.sections.map((section) => ({
+          exportSections = detailData.sections.map((section, index) => ({
             info: assetSectionInfo(section),
-            rows: section.rows,
-            summary: [section.totals, section.averages].filter((row): row is string[] => Boolean(row))
+            rows: composed[index].rows,
+            summary: composed[index].summary
           }));
         } else {
           // Location variants already carry asset / registration / driver / site on every row.
@@ -4311,7 +4392,7 @@ export default function Reports() {
         flatRows = [...detailData.tableRows];
       }
 
-      if (format === "csv" && detailData.kind === "movement" && detailData.variant === "detailed") {
+      if (format === "csv" && detailData.kind === "movement" && detailData.layout === "dailyMovement") {
         // Daily Movement CSV: MiX raw layout, one trip per row, asset details on every row.
         const csvContent = buildCsvContent([
           [...MOVEMENT_CSV_COLUMNS],
@@ -4893,15 +4974,20 @@ export default function Reports() {
   };
 
   const buildMovementReportPreview = async (): Promise<MovementReportPreview | null> => {
-    if (selectedCategory !== "Movement Reports") return null;
+    if (selectedCategory !== "Movement Reports" && !(selectedCategory === "Trip Reports" && selectedTripLayout)) return null;
     if (runBasis !== "asset") return null;
 
-    const movementReportName = resolveMovementReportName(selectedReportName || "");
-    const isLocationReport = movementLocationReports.has(movementReportName) || movementLocationReports.has(selectedReportName || "");
-    const variant: MovementReportVariant = isLocationReport ? "location" : "detailed";
-    const columns = variant === "location"
+    const movementReportName = selectedTripLayout ? (selectedReportName || "") : resolveMovementReportName(selectedReportName || "");
+    const isLocationReport = !selectedTripLayout
+      && (movementLocationReports.has(movementReportName) || movementLocationReports.has(selectedReportName || ""));
+    // Reports without their own layout (and not location reports) fall back to the per-trip movement table.
+    const layout: TripLayoutId = selectedTripLayout ?? "dailyMovement";
+    const variant: MovementReportVariant = isLocationReport
+      ? "location"
+      : tripLayoutGrain(layout) === "asset" ? "flat" : "detailed";
+    const columns = isLocationReport
       ? [...LOCATION_VISIT_COLUMNS]
-      : [...DETAILED_MOVEMENT_TABLE_COLUMNS];
+      : tripLayoutColumns(layout);
 
     const previewMeta = {
       reportName: selectedReportName || movementReportName || "Movement Report",
@@ -5257,7 +5343,6 @@ export default function Reports() {
         }));
         section.rows = locationRows;
       } else {
-        const metrics: Array<{ drivingMs: number; distanceKm: number; standingMs: number }> = [];
         const departureLabels = await Promise.all(sortedTrips.map((trip) => resolveAddressFromTripTime(
           trip.startAddress,
           trip.startTime,
@@ -5292,8 +5377,6 @@ export default function Reports() {
           const standingMs = stopStandingMs > 0 ? stopStandingMs : gapStandingMs;
           const distanceKm = Math.max(0, Number(trip.distance ?? 0) / 1000);
           const maxSpeedKph = Math.max(0, Number(trip.maxSpeed ?? 0) * 1.852);
-
-          metrics.push({ drivingMs: durationMs, distanceKm, standingMs });
 
           const departedFrom = departureLabels[index];
           // Arrival is usually where the next trip departs: reuse that name before looking it up.
@@ -5349,38 +5432,80 @@ export default function Reports() {
             fuelUsedL > 0 && distanceKm > 0 ? (distanceKm / fuelUsedL).toFixed(2) : ""
           ];
 
-          return {
-            csvRow,
-            row: [
-              formatDateOnly(startTime),
-              driverName,
-              formatTimeOnly(startTime),
-              departedFrom || "—",
-              formatDurationHms(durationMs),
-              distanceKm.toFixed(2),
-              Math.round(maxSpeedKph).toString(),
-              formatTimeOnly(endTime),
-              arrivedAt || "—",
-              nextStart ? formatNextDepartureLabel(nextStart) : "—",
-              standingMs > 0 ? formatDurationHms(standingMs) : "00:00:00"
-            ]
+          const coordinate = (value: unknown) => {
+            const parsed = Number(value);
+            return Number.isFinite(parsed) ? parsed : null;
           };
+          const odometerKm = (meters: unknown) => {
+            const parsed = Number(meters);
+            return Number.isFinite(parsed) && parsed > 0 ? parsed / 1000 : null;
+          };
+          const fact: TripFact = {
+            startMs: startTime.getTime(),
+            endMs: endTime.getTime(),
+            driver: driverName,
+            departedFrom: departedFrom || "",
+            arrivedAt: arrivedAt || "",
+            startLat: coordinate(trip.startLat),
+            startLng: coordinate(trip.startLon),
+            endLat: coordinate(trip.endLat),
+            endLng: coordinate(trip.endLon),
+            durationMs,
+            movingMs,
+            standingAtLocationMs: standingMs,
+            nextDepartureMs: nextStart && Number.isFinite(nextStart.getTime()) ? nextStart.getTime() : null,
+            distanceKm,
+            maxSpeedKph,
+            avgSpeedKph,
+            startOdometerKm: odometerKm((trip as { startOdometer?: unknown }).startOdometer),
+            endOdometerKm: odometerKm((trip as { endOdometer?: unknown }).endOdometer),
+            fuelUsedL: Number.isFinite(fuelUsedL) ? fuelUsedL : 0,
+            timeZone
+          };
+          return { csvRow, fact };
         }));
 
-        section.rows = detailedRows.map((item) => item.row);
-        section.csvRows = detailedRows.map((item) => item.csvRow);
-        const summary = summarizeDetailedMovementSection(metrics);
-        section.totals = summary.totals;
-        section.averages = summary.averages;
+        const facts = detailedRows
+          .map((item) => item.fact)
+          .filter((fact) => Number.isFinite(fact.startMs) && Number.isFinite(fact.endMs));
+        const built = buildTripLayoutSection(
+          layout,
+          facts,
+          {
+            assetDescription: section.assetDescription,
+            registration: section.registrationNumber,
+            siteName: section.siteName,
+            ispSerial: assetData.ispSerial || "",
+            employeeNo: assetData.driverId || ""
+          },
+          {
+            dateOnly: (ms) => formatDateOnly(new Date(ms)),
+            timeOnly: (ms) => formatTimeOnly(new Date(ms)),
+            dateTime: (ms) => formatReportDateTime(new Date(ms)),
+            duration: (ms) => formatDurationHms(ms)
+          }
+        );
+        section.rows = built.rows;
+        section.points = built.points;
+        section.extras = built.extras;
+        section.totals = built.totals;
+        section.averages = built.averages;
+        if (layout === "dailyMovement") section.csvRows = detailedRows.map((item) => item.csvRow);
       }
 
       sections.push(section);
     }
 
+    // One row per asset (e.g. Mileage Summary): a single table, not a block per asset.
+    const outputSections: MovementAssetSection[] = variant === "flat" && sections.length > 0
+      ? [{ ...sections[0], rows: sections.flatMap((item) => item.rows), points: sections.flatMap((item) => item.points ?? []), extras: undefined }]
+      : sections;
+
     return {
       variant,
+      ...(isLocationReport ? {} : { layout }),
       columns,
-      sections,
+      sections: outputSections,
       ...previewMeta,
       registration: assets.map((asset) => asset.registration).join(", ") || "All"
     };
@@ -7217,17 +7342,20 @@ export default function Reports() {
           return reportOutputMode !== "summary" ? buildFuelDetailPreview() : null;
         }
         if (selectedCategory === "Movement Reports") {
-          // Movement = Traccar Trips (detailed + location + overview). Summary Movement keeps tabular summary.
-          const isSummaryMovement = /summary\s*movement|mileage\s*summary|mileage\s*monthly/i.test(selectedReportName || "")
-            || /summary\s*movement/i.test(resolveMovementReportName(selectedReportName || ""));
-          if (!isSummaryMovement || shouldUseDetailTablePreview || movementLocationReports.has(selectedReportName || "") || movementLocationReports.has(resolveMovementReportName(selectedReportName || ""))) {
+          // Each movement / mileage report has its own trip layout; location reports use geofence visits.
+          // Summary Movement stays on the per-asset summary grid.
+          const isSummaryMovement = /summary\s*movement/i.test(selectedReportName || "");
+          if (!isSummaryMovement || movementLocationReports.has(selectedReportName || "")) {
             const movementData = await buildMovementReportPreview();
             return movementData ? { kind: "movement", ...movementData } : null;
           }
           return null;
         }
         if (isAssetUtilisationReportName(selectedReportName || "")) return buildAssetUtilisationDetailPreview();
-        if (shouldUseDetailTablePreview && selectedCategory === "Trip Reports") return buildTripDetailPreview();
+        if (selectedCategory === "Trip Reports" && selectedTripLayout) {
+          const tripData = await buildMovementReportPreview();
+          return tripData ? { kind: "movement", ...tripData } : null;
+        }
         return null;
       };
 
@@ -7356,9 +7484,89 @@ export default function Reports() {
           <option value="csv">CSV</option>
         </select>
       </label>
+      {movementExtraOptions.length > 0 && (
+        <button
+          type="button"
+          className="reports-columns-btn"
+          onClick={() => {
+            setColumnPickerFilter("");
+            setShowColumnPicker(true);
+          }}
+        >
+          Add columns{extraColumnIds.filter((id) => movementExtraOptions.some((option) => option.id === id)).length > 0
+            ? ` (${extraColumnIds.filter((id) => movementExtraOptions.some((option) => option.id === id)).length})`
+            : ""}
+        </button>
+      )}
       <button type="button" className="reports-run-btn" onClick={() => void handlePreviewDownload()}>Download</button>
     </div>
   );
+
+  const renderColumnPicker = () => {
+    if (!showColumnPicker) return null;
+    const visibleIds = filteredExtraOptions.map((option) => option.id);
+    const allVisibleSelected = visibleIds.length > 0 && visibleIds.every((id) => extraColumnIds.includes(id));
+    const toggle = (id: string) =>
+      updateExtraColumnIds(extraColumnIds.includes(id) ? extraColumnIds.filter((item) => item !== id) : [...extraColumnIds, id]);
+    return (
+      <div
+        className="reports-modal-backdrop reports-columns-backdrop"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Select items for the report"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) setShowColumnPicker(false);
+        }}
+      >
+        <div className="reports-columns-modal">
+          <div className="reports-columns-head">
+            <h3>Select items for the report</h3>
+            <button type="button" className="reports-modal-close" onClick={() => setShowColumnPicker(false)} aria-label="Close">×</button>
+          </div>
+          <input
+            type="search"
+            className="reports-columns-filter"
+            placeholder="Filter"
+            value={columnPickerFilter}
+            onChange={(event) => setColumnPickerFilter(event.target.value)}
+            autoFocus
+          />
+          <div className="reports-columns-list">
+            <label className="reports-columns-row reports-columns-row--head">
+              <input
+                type="checkbox"
+                checked={allVisibleSelected}
+                onChange={() => updateExtraColumnIds(allVisibleSelected
+                  ? extraColumnIds.filter((id) => !visibleIds.includes(id))
+                  : Array.from(new Set([...extraColumnIds, ...visibleIds])))}
+              />
+              <span>Column name</span>
+            </label>
+            <label className="reports-columns-row is-selected is-locked">
+              <input type="checkbox" checked disabled />
+              <span>Default <em>(this report's standard columns)</em></span>
+            </label>
+            {filteredExtraOptions.map((option) => (
+              <label
+                key={option.id}
+                className={`reports-columns-row${extraColumnIds.includes(option.id) ? " is-selected" : ""}`}
+              >
+                <input type="checkbox" checked={extraColumnIds.includes(option.id)} onChange={() => toggle(option.id)} />
+                <span>{option.label}</span>
+              </label>
+            ))}
+            {filteredExtraOptions.length === 0 && (
+              <div className="reports-columns-empty">No columns match "{columnPickerFilter}".</div>
+            )}
+          </div>
+          <div className="reports-columns-foot">
+            <span>Added columns appear in the preview and in the Excel, PDF and CSV downloads.</span>
+            <button type="button" className="reports-run-btn" onClick={() => setShowColumnPicker(false)}>Done</button>
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   const handleCreateFavorite = () => {
     setFavoriteDescription(selectedReportName || `${selectedCategory} report`);
@@ -8282,6 +8490,7 @@ export default function Reports() {
 
       </section>
 
+      {renderColumnPicker()}
       {showPreviewModal && (
         <div className="reports-modal-backdrop" onClick={() => setShowPreviewModal(false)}>
           <div className="reports-modal reports-modal--preview" onClick={(event) => event.stopPropagation()}>
@@ -8542,42 +8751,44 @@ export default function Reports() {
                         <table className="movement-preview-table" role="table" aria-label="Movement report table">
                           <thead>
                             <tr>
-                              {movementPreview.columns.map((column) => (
-                                <th key={`${sectionIndex}-${column}`}>{column}</th>
+                              {movementColumns.map((column, columnIndex) => (
+                                <th key={`${sectionIndex}-${columnIndex}`} className={reportColumnClass(column)}>{column}</th>
                               ))}
                             </tr>
                           </thead>
                           <tbody>
                             {movementPreview.variant === "location" && sectionIndex > 0 && (
                               <tr className="movement-preview-section-row">
-                                <td colSpan={movementPreview.columns.length}>{section.assetDescription}</td>
+                                <td colSpan={movementColumns.length}>{section.assetDescription}</td>
                               </tr>
                             )}
-                            {section.rows.map((row, idx) => (
+                            {(movementTables[sectionIndex]?.rows ?? section.rows).map((row, idx) => (
                               <tr key={`movement-row-${sectionIndex}-${idx}`}>
                                 {row.map((cell, cellIdx) => (
-                                  <td key={`movement-cell-${sectionIndex}-${idx}-${cellIdx}`}>{cell}</td>
+                                  <td key={`movement-cell-${sectionIndex}-${idx}-${cellIdx}`} className={reportColumnClass(movementColumns[cellIdx] ?? "")}>
+                                    {renderReportCell(movementColumns[cellIdx] ?? "", cell, movementTables[sectionIndex]?.points[idx]?.[cellIdx])}
+                                  </td>
                                 ))}
                               </tr>
                             ))}
                             {section.rows.length === 0 && (
                               <tr>
-                                <td colSpan={movementPreview.columns.length} className="movement-preview-empty">No movement data found for the selected range.</td>
+                                <td colSpan={movementColumns.length} className="movement-preview-empty">No movement data found for the selected range.</td>
                               </tr>
                             )}
                           </tbody>
-                          {movementPreview.variant === "detailed" && section.rows.length > 0 && section.totals && section.averages && (
+                          {movementPreview.variant === "detailed" && section.rows.length > 0 && (movementTables[sectionIndex]?.summary.length ?? 0) > 0 && (
                             <tfoot>
-                              <tr className="movement-preview-summary-row">
-                                {section.totals.map((cell, idx) => (
-                                  <td key={`movement-total-${sectionIndex}-${idx}`}>{cell}</td>
-                                ))}
-                              </tr>
-                              <tr className="movement-preview-summary-row movement-preview-summary-row--avg">
-                                {section.averages.map((cell, idx) => (
-                                  <td key={`movement-avg-${sectionIndex}-${idx}`}>{cell}</td>
-                                ))}
-                              </tr>
+                              {movementTables[sectionIndex].summary.map((summaryRow, summaryIndex) => (
+                                <tr
+                                  key={`movement-summary-${sectionIndex}-${summaryIndex}`}
+                                  className={`movement-preview-summary-row${summaryRow[0] === "Averages" ? " movement-preview-summary-row--avg" : ""}`}
+                                >
+                                  {summaryRow.map((cell, idx) => (
+                                    <td key={`movement-summary-${sectionIndex}-${summaryIndex}-${idx}`}>{cell}</td>
+                                  ))}
+                                </tr>
+                              ))}
                             </tfoot>
                           )}
                         </table>
@@ -8685,13 +8896,13 @@ export default function Reports() {
                               ? { backgroundColor: bg, color, fontWeight: 700, borderRadius: 6, padding: "4px 8px", display: "inline-block" as const }
                               : undefined;
                             return (
-                              <td key={`preview-cell-${idx}-${cellIdx}`} className={isTrendCell ? "report-trend-cell" : undefined}>
+                              <td key={`preview-cell-${idx}-${cellIdx}`} className={isTrendCell ? "report-trend-cell" : reportColumnClass(header)}>
                                 {isTrendCell ? (
                                   <ReportTrendSparkline values={trendValues ?? []} />
                                 ) : isBandCell ? (
                                   <span style={style}>{cell}</span>
                                 ) : (
-                                  cell
+                                  renderReportCell(header, String(cell ?? ""))
                                 )}
                               </td>
                             );

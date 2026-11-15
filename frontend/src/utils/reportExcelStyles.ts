@@ -5,6 +5,8 @@ const BORDER_COLOR = { argb: "FFD1D5DB" };
 const THIN_BORDER: Partial<ExcelJS.Border> = { style: "thin", color: BORDER_COLOR };
 
 export const REPORT_BRAND_LABEL = "VIVI Telematics";
+/** Body, header and summary text in every downloaded Excel report. */
+export const REPORT_FONT_SIZE = 9;
 export const REPORT_HEADER_FILL = "FFD8ECE2";
 export const REPORT_SECTION_FILL = "FFE6F2EB";
 export const REPORT_SUBSECTION_FILL = "FFEEF7F1";
@@ -60,7 +62,7 @@ export const applyRowBoundaryBorders = (
       };
     }
     if (options?.bold) {
-      cell.font = { name: "Arial", size: 10, bold: true };
+      cell.font = { name: "Arial", size: REPORT_FONT_SIZE, bold: true };
     }
   }
 };
@@ -88,7 +90,7 @@ export const styleTemplateRow = (
     const cell = worksheet.getRow(rowNumber).getCell(col);
     cell.font = {
       name: "Arial",
-      size: options?.size ?? 10,
+      size: options?.size ?? REPORT_FONT_SIZE,
       bold: options?.bold ?? false
     };
     cell.alignment = { vertical: "middle", horizontal: "left", wrapText: true };
@@ -108,7 +110,7 @@ export const styleHeaderRowCells = (
       pattern: "solid",
       fgColor: { argb: fill }
     };
-    cell.font = { name: "Arial", size: 10, bold: true };
+    cell.font = { name: "Arial", size: REPORT_FONT_SIZE, bold: true };
     cell.alignment = { vertical: "middle", horizontal: "left", wrapText: true };
     cell.border = {
       top: THIN_BORDER,
@@ -131,7 +133,7 @@ export const styleSummaryRowCells = (
       pattern: "solid",
       fgColor: { argb: fill }
     };
-    cell.font = { name: "Arial", size: 10, bold: true };
+    cell.font = { name: "Arial", size: REPORT_FONT_SIZE, bold: true };
   }
 };
 
@@ -201,9 +203,38 @@ export const stripEmptyCellBorders = (workbook: ExcelJS.Workbook) => {
   });
 };
 
+const MAP_URL_PATTERN = /^https:\/\/www\.google\.com\/maps\//i;
+
+/**
+ * Every downloaded report uses font size 9 for its text (headings of 12pt and up keep their size),
+ * and Google Maps URLs become clickable links.
+ */
+export const applyReportFontSize = (workbook: ExcelJS.Workbook) => {
+  workbook.eachSheet((worksheet) => {
+    worksheet.eachRow({ includeEmpty: false }, (row) => {
+      row.eachCell({ includeEmpty: false }, (cell) => {
+        const font = cell.font ?? {};
+        const isHeading = Number(font.size ?? 0) >= 12;
+        const isMapUrl = typeof cell.value === "string" && MAP_URL_PATTERN.test(cell.value);
+        if (isMapUrl) {
+          const url = String(cell.value);
+          cell.value = { text: "Open in Google Maps", hyperlink: url };
+        }
+        cell.font = {
+          name: "Arial",
+          ...font,
+          size: isHeading ? font.size : REPORT_FONT_SIZE,
+          ...(isMapUrl ? { underline: true, color: { argb: "FF0563C1" } } : {})
+        };
+      });
+    });
+  });
+};
+
 /** Common exit point for generated workbooks. */
 export const writeBrandedWorkbookBuffer = async (workbook: ExcelJS.Workbook) => {
   stripEmptyCellBorders(workbook);
+  applyReportFontSize(workbook);
   return workbook.xlsx.writeBuffer();
 };
 
@@ -237,10 +268,10 @@ const writeSectionedBody = (
       if (colCount > 3) worksheet.mergeCells(rowNumber, 3, rowNumber, colCount);
       const labelCell = worksheet.getCell(rowNumber, 1);
       labelCell.value = label;
-      labelCell.font = { name: "Arial", size: 10, bold: true };
+      labelCell.font = { name: "Arial", size: REPORT_FONT_SIZE, bold: true };
       const valueCell = worksheet.getCell(rowNumber, Math.min(3, colCount));
       valueCell.value = value || "—";
-      valueCell.font = { name: "Arial", size: 10, bold: true };
+      valueCell.font = { name: "Arial", size: REPORT_FONT_SIZE, bold: true };
       for (let col = 1; col <= colCount; col += 1) {
         worksheet.getCell(rowNumber, col).fill = {
           type: "pattern",
@@ -259,7 +290,7 @@ const writeSectionedBody = (
     section.rows.forEach((row, rowIndex) => {
       const worksheetRow = worksheet.getRow(rowNumber);
       worksheetRow.values = row;
-      worksheetRow.font = { name: "Arial", size: 10 };
+      worksheetRow.font = { name: "Arial", size: REPORT_FONT_SIZE };
       worksheetRow.alignment = { vertical: "middle", horizontal: "left", wrapText: true };
       if (row[0] === "Totals" || row[0] === "Averages") {
         styleSummaryRowCells(worksheetRow, colCount, REPORT_SUBSECTION_FILL);
@@ -304,7 +335,7 @@ export const buildDetailReportExcelWorkbook = async (params: {
   worksheet.getCell(1, 1).alignment = { vertical: "middle", horizontal: "left" };
 
   worksheet.getCell(2, 1).value = `${header.dateRangeLabel}  ·  ${header.statusLabel}`;
-  worksheet.getCell(2, 1).font = { name: "Arial", size: 10, color: { argb: "FF64748B" } };
+  worksheet.getCell(2, 1).font = { name: "Arial", size: REPORT_FONT_SIZE, color: { argb: "FF64748B" } };
   worksheet.getCell(2, 1).alignment = { vertical: "middle", horizontal: "left" };
 
   const generatedAt = new Date();
@@ -320,7 +351,7 @@ export const buildDetailReportExcelWorkbook = async (params: {
     worksheet.mergeCells(rowNumber, 1, rowNumber, titleSpan);
     const cell = worksheet.getCell(rowNumber, 1);
     cell.value = `${label}: ${value || "—"}`;
-    cell.font = { name: "Arial", size: 10, bold: true, color: { argb: "FF111827" } };
+    cell.font = { name: "Arial", size: REPORT_FONT_SIZE, bold: true, color: { argb: "FF111827" } };
     cell.alignment = { vertical: "middle", horizontal: "left" };
   });
 
@@ -361,7 +392,7 @@ export const buildDetailReportExcelWorkbook = async (params: {
     const rowNumber = headerRowNumber + 1 + index;
     const worksheetRow = worksheet.getRow(rowNumber);
     worksheetRow.values = row;
-    worksheetRow.font = { name: "Arial", size: 10 };
+    worksheetRow.font = { name: "Arial", size: REPORT_FONT_SIZE };
     worksheetRow.alignment = { vertical: "middle", horizontal: "left" };
 
     const isSection = row[0] && row.slice(1).every((cell) => !cell);

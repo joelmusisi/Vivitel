@@ -1,6 +1,6 @@
 import { notificationDisplayName } from "../../utils/notificationDisplayName";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import SortableColumnHeader from "../../components/SortableColumnHeader";
 import { useColumnSort } from "../../hooks/useColumnSort";
 import { teltonikaAnalogInputNames } from "../../data/teltonikaAnalogInputs";
@@ -86,6 +86,7 @@ import {
   type FuelCalibrationDraftPoint
 } from "../../utils/fuelCalibration";
 import "../../index.css";
+import { onPageRefresh } from "../../utils/pageRefresh";
 
 const bindingSections = ["Notifications Bindings", "Location Bindings", "Devices Bindings"];
 
@@ -1281,6 +1282,44 @@ export default function Bindings() {
     setAdvancedWidth(preferred);
   }, [advancedModalOpen]);
 
+  // Advanced mobile device settings is a page with its own address (?advanced=<binding id>) on
+  // this route, so browser Back returns to the bindings list and the page can be linked to.
+  const navigate = useNavigate();
+  const urlAdvancedId = new URLSearchParams(location.search).get("advanced") ?? "";
+  const advancedPageId = advancedModalOpen && activeAdvancedId ? activeAdvancedId : "";
+  const lastAdvancedPageIdRef = useRef(advancedPageId);
+  const appliedUrlAdvancedIdRef = useRef("");
+
+  useEffect(() => {
+    if (lastAdvancedPageIdRef.current === advancedPageId) return;
+    lastAdvancedPageIdRef.current = advancedPageId;
+    if (advancedPageId === urlAdvancedId) return;
+    // A link to this page is still being opened (bindings loading): leave the address alone.
+    if (appliedUrlAdvancedIdRef.current !== urlAdvancedId) return;
+    const params = new URLSearchParams(location.search);
+    if (advancedPageId) params.set("advanced", advancedPageId);
+    else params.delete("advanced");
+    appliedUrlAdvancedIdRef.current = advancedPageId;
+    const search = params.toString();
+    // Opening adds a history entry; closing replaces it so Back does not reopen the page.
+    navigate({ pathname: location.pathname, search: search ? `?${search}` : "" }, { replace: !advancedPageId });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [advancedPageId]);
+
+  useEffect(() => {
+    if (appliedUrlAdvancedIdRef.current === urlAdvancedId) return;
+    if (!urlAdvancedId) {
+      if (advancedModalOpen) setAdvancedModalOpen(false);
+      appliedUrlAdvancedIdRef.current = urlAdvancedId;
+      return;
+    }
+    if (!deviceRows.some((row) => row.id === urlAdvancedId)) return; // bindings still loading
+    setActiveAdvancedId(urlAdvancedId);
+    setAdvancedModalOpen(true);
+    appliedUrlAdvancedIdRef.current = urlAdvancedId;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [urlAdvancedId, deviceRows]);
+
   const signalBindingsChanged = () => {
     if (typeof window === "undefined") return;
     window.dispatchEvent(new Event("vivi:bindingschange"));
@@ -1597,8 +1636,14 @@ export default function Bindings() {
       await loadBindings();
     })();
 
+    // Footer Refresh: reload the notification, location and device bindings.
+    const offPageRefresh = onPageRefresh(() => {
+      void loadBindings();
+    });
+
     return () => {
       mounted = false;
+      offPageRefresh();
     };
   }, []);
 
@@ -2650,7 +2695,7 @@ export default function Bindings() {
   );
 
   return (
-    <div className="page bindings-page">
+    <div className={`page bindings-page${advancedModalOpen && activeAdvancedId ? " bindings-page--advanced" : ""}`}>
       {!isDatabaseTenant(String(getTenantId() ?? "").trim()) ? (
         <div className="bindings-empty" style={{ marginBottom: 16 }}>
           Select a database in the organisation ribbon before managing bindings.
@@ -3589,44 +3634,25 @@ export default function Bindings() {
         </div>
       )}
       {advancedModalOpen && activeAdvancedId && (
-        <div className="bindings-modal bindings-modal--advanced" role="dialog" aria-modal="true">
-          <div
-            className="bindings-modal-card bindings-modal-advanced"
-            ref={advancedModalRef}
-            style={advancedWidth ? { width: `${advancedWidth}px` } : undefined}
-          >
-            <div
-              className="bindings-resize-handle"
-              role="separator"
-              aria-orientation="vertical"
-              onMouseDown={(event) => {
-                event.preventDefault();
-                const rect = advancedModalRef.current?.getBoundingClientRect();
-                if (!rect) return;
-                setAdvancedResizeEdge("left");
-                setAdvancedLeft(null);
-                setAdvancedRight(rect.right);
-                setAdvancedResizing(true);
-              }}
-            />
-            <div
-              className="bindings-resize-handle bindings-resize-handle-right"
-              role="separator"
-              aria-orientation="vertical"
-              onMouseDown={(event) => {
-                event.preventDefault();
-                const rect = advancedModalRef.current?.getBoundingClientRect();
-                if (!rect) return;
-                setAdvancedResizeEdge("right");
-                setAdvancedRight(null);
-                setAdvancedLeft(rect.left);
-                setAdvancedResizing(true);
-              }}
-            />
-            <div className="bindings-modal-header">
-              <div>Advanced mobile device settings</div>
-              <button type="button" className="bindings-modal-close" onClick={() => setAdvancedModalOpen(false)}>
-                ×
+        <div
+          className="bindings-modal bindings-modal--advanced bindings-advanced-page"
+          role="region"
+          aria-label="Advanced mobile device settings"
+        >
+          <div className="bindings-modal-card bindings-modal-advanced" ref={advancedModalRef}>
+            <div className="bindings-modal-header bindings-advanced-page-header">
+              <div className="bindings-advanced-page-heading">
+                <nav className="bindings-advanced-crumbs" aria-label="Breadcrumb">
+                  <button type="button" className="bindings-advanced-crumb-link" onClick={() => setAdvancedModalOpen(false)}>
+                    Mobile device bindings
+                  </button>
+                  <span aria-hidden="true">/</span>
+                  <span>{deviceRows.find((row) => row.id === activeAdvancedId)?.name || "Binding"}</span>
+                </nav>
+                <div className="bindings-advanced-page-title">Advanced mobile device settings</div>
+              </div>
+              <button type="button" className="bindings-ghost" onClick={() => setAdvancedModalOpen(false)}>
+                Back to bindings
               </button>
             </div>
             <div className="bindings-modal-body">

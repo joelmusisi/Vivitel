@@ -8,6 +8,7 @@ import { activeMobileTabId, mobileTabsForUser, type MobileNavLink } from "../../
 import { downloadAuthenticatedFile } from "../../utils/api";
 import { showToast } from "../../utils/toast";
 import { readScopeNaming } from "../../utils/selectionScope";
+import { getThemePreference, THEME_CHANGE_EVENT } from "../../utils/themeMode";
 import "./MobilePhoneShell.css";
 
 type MobilePhoneHeaderProps = {
@@ -32,6 +33,18 @@ export function MobilePhoneHeader({ alertCount = 0 }: MobilePhoneHeaderProps) {
   const navigate = useNavigate();
   const { t } = useI18n();
   const [scopeLabel, setScopeLabel] = useState(scopeSummary);
+  // The header is white in light mode and dark in dark mode: pick the logo that shows on it.
+  const [theme, setTheme] = useState(getThemePreference);
+
+  useEffect(() => {
+    const sync = () => setTheme(getThemePreference());
+    window.addEventListener("storage", sync);
+    window.addEventListener(THEME_CHANGE_EVENT, sync);
+    return () => {
+      window.removeEventListener("storage", sync);
+      window.removeEventListener(THEME_CHANGE_EVENT, sync);
+    };
+  }, []);
 
   useEffect(() => {
     const refresh = () => setScopeLabel(scopeSummary());
@@ -47,7 +60,7 @@ export function MobilePhoneHeader({ alertCount = 0 }: MobilePhoneHeaderProps) {
   return (
     <header className="mobile-phone-header">
       <div className="mobile-phone-header__brand" onClick={() => navigate("/")} role="button" tabIndex={0}>
-        <ViviLogo className="mobile-phone-header__logo" />
+        <ViviLogo variant={theme === "dark" ? "default" : "light"} className="mobile-phone-header__logo" />
         <span className="mobile-phone-header__scope">{scopeLabel}</span>
       </div>
       <div className="mobile-phone-header__actions">

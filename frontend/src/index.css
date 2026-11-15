@@ -9,6 +9,8 @@
   --topnav-height: 88px;
   --org-ribbon-height: 52px;
   --org-ribbon-gap: 8px;
+  /* Bottom status bar (version, Last refresh, Refresh, page numbers). Page heights subtract it. */
+  --page-status-height: 34px;
   --status-live: #16a34a;
   --status-warning: #94a3b8;
   --status-stale: #d4b896;
@@ -655,6 +657,18 @@ h1 {
   font-weight: 600;
   font-size: 0.9rem;
 }
+/* Locked account: "Reset password · Contact support" under the message. */
+.auth-locked-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+  color: #64748b;
+}
+.auth-locked-actions .auth-link {
+  font-weight: 700;
+}
 
 .auth-notice {
   border: 1px solid rgba(95, 168, 40, 0.35);
@@ -754,6 +768,351 @@ h1 {
   margin-top: 4px;
   font-weight: 650;
   font-size: 0.82rem;
+}
+
+/* Login hero layout: dark backdrop, brand showcase on the left, sign-in card on the right. */
+.auth-page--hero {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: 40px 48px 28px;
+  background:
+    radial-gradient(ellipse 55% 50% at 28% 42%, rgba(96, 112, 136, 0.55), transparent 70%),
+    linear-gradient(160deg, #3b4759 0%, #2c3645 55%, #1f2732 100%);
+}
+
+.auth-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+
+.auth-backdrop__dots {
+  position: absolute;
+  display: block;
+  height: auto;
+}
+
+.auth-backdrop__dots--top {
+  top: 0;
+  right: 0;
+  width: min(52vw, 620px);
+}
+
+.auth-backdrop__dots--bottom {
+  left: 0;
+  bottom: 6vh;
+  width: min(38vw, 460px);
+  opacity: 0.75;
+}
+
+.auth-backdrop__wave {
+  position: absolute;
+  left: 0;
+  display: block;
+}
+
+.auth-backdrop__wave--top {
+  top: 0;
+  width: min(56vw, 680px);
+  height: clamp(120px, 24vh, 260px);
+}
+
+.auth-backdrop__wave--bottom {
+  bottom: 0;
+  width: 100%;
+  height: clamp(110px, 22vh, 240px);
+}
+
+.auth-page--hero .auth-layout {
+  width: min(1120px, 100%);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 500px);
+  gap: 48px;
+  align-items: center;
+}
+
+.auth-showcase {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 22px;
+  color: #ffffff;
+  min-width: 0;
+}
+
+.auth-showcase__logo {
+  height: 124px;
+  width: auto;
+  max-width: 100%;
+  object-fit: contain;
+}
+
+.auth-showcase__tagline {
+  margin: 0;
+  padding-left: 18px;
+  border-left: 3px solid #8fdc1a;
+  display: grid;
+  gap: 2px;
+  font-size: clamp(1.6rem, 2.7vw, 2.3rem);
+  line-height: 1.2;
+  font-weight: 500;
+  color: #ffffff;
+}
+
+.auth-showcase__tagline em {
+  font-weight: 800;
+  color: #8fdc1a;
+}
+
+.auth-showcase__text {
+  margin: 0;
+  max-width: 27rem;
+  font-size: clamp(1rem, 1.4vw, 1.2rem);
+  line-height: 1.45;
+  color: #e5e9f0;
+}
+
+.auth-showcase__ribbon {
+  width: clamp(120px, 15vw, 190px);
+  height: auto;
+  margin: 4px 0 0 56px;
+  filter: drop-shadow(0 18px 22px rgba(0, 0, 0, 0.45));
+}
+
+.auth-page--hero .auth-card {
+  border: none;
+  border-radius: 28px;
+  padding: 36px 32px 40px;
+  gap: 22px;
+  box-shadow: 0 30px 70px rgba(8, 12, 20, 0.45);
+}
+
+.auth-page--hero .auth-card__title-row {
+  flex-wrap: nowrap;
+  gap: 12px;
+}
+
+.auth-page--hero .auth-card__title {
+  font-size: 1.7rem;
+  min-width: 0;
+}
+
+.auth-card__tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.auth-page--hero .auth-language-select > svg {
+  display: none;
+}
+
+.auth-page--hero .auth-language-select select {
+  max-width: 8.5rem;
+  height: 38px;
+  padding: 4px 10px;
+  border-radius: 12px;
+  font-weight: 600;
+}
+
+.auth-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 38px;
+  border-radius: 12px;
+  color: #ffffff;
+  background: linear-gradient(180deg, #55a51a 0%, #3c8a0e 100%);
+  box-shadow: 0 4px 10px rgba(60, 138, 14, 0.3);
+  transition: background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.auth-icon-btn:hover {
+  background: linear-gradient(180deg, #62b622 0%, #45990f 100%);
+  box-shadow: 0 6px 14px rgba(60, 138, 14, 0.4);
+}
+
+.auth-icon-btn:focus-visible {
+  outline: 3px solid rgba(137, 200, 74, 0.55);
+  outline-offset: 2px;
+}
+
+.auth-icon-btn svg {
+  width: 21px;
+  height: 21px;
+}
+
+.auth-page--hero .auth-form {
+  gap: 16px;
+}
+
+.auth-page--hero .auth-label {
+  font-size: 0.95rem;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.auth-page--hero .auth-input {
+  border-radius: 14px;
+  padding-top: 13px;
+  padding-bottom: 13px;
+  background: #f3f5f9;
+}
+
+.auth-page--hero .auth-input:focus {
+  background: #ffffff;
+}
+
+.auth-page--hero .auth-check {
+  color: #1e293b;
+}
+
+.auth-page--hero .auth-check input {
+  width: 20px;
+  height: 20px;
+  accent-color: #3f8f10;
+}
+
+.auth-page--hero .auth-btn--primary {
+  border-radius: 16px;
+  padding: 15px 16px;
+  font-size: 1.05rem;
+  background: linear-gradient(180deg, #4a9a15 0%, #3a850d 100%);
+  box-shadow: 0 12px 26px rgba(58, 133, 13, 0.32);
+}
+
+.auth-page--hero .auth-btn--primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, #56aa1b 0%, #429410 100%);
+}
+
+.auth-page--hero .auth-link {
+  font-size: 0.95rem;
+  font-weight: 800;
+}
+
+.auth-page--hero .auth-actions {
+  flex-direction: column;
+  row-gap: 10px;
+}
+
+.auth-btn--android {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border-radius: 14px;
+  padding: 11px 14px;
+  border: 1.5px solid #4a9a15;
+  background: #f3faec;
+  color: #2f7a0c;
+  text-decoration: none;
+}
+
+.auth-btn.auth-btn--android:hover {
+  background: #e6f5d8;
+  border-color: #3a850d;
+}
+
+.auth-btn--android svg {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+}
+
+.auth-page--hero .auth-legal {
+  color: #64748b;
+  font-size: 0.85rem;
+}
+
+.auth-page--hero .auth-footer {
+  width: min(1120px, 100%);
+  text-align: right;
+  color: #ffffff;
+  font-weight: 500;
+}
+
+/* Narrower windows keep the two columns, just tighter. */
+@media (max-width: 1000px) {
+  .auth-page--hero {
+    padding: 28px 24px 20px;
+  }
+
+  .auth-page--hero .auth-layout {
+    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr);
+    gap: 28px;
+  }
+
+  .auth-page--hero .auth-card {
+    padding: 28px 22px 30px;
+  }
+
+  .auth-page--hero .auth-card__title-row {
+    flex-wrap: wrap;
+  }
+
+  .auth-showcase__logo {
+    height: 96px;
+  }
+
+  .auth-showcase__ribbon {
+    margin-left: 32px;
+  }
+}
+
+/* Phones: the brand block sits above the card, never inside it. */
+@media (max-width: 640px) {
+  .auth-page--hero {
+    padding: 20px 16px 16px;
+  }
+
+  .auth-page--hero .auth-layout {
+    grid-template-columns: 1fr;
+    width: min(480px, 100%);
+    gap: 20px;
+  }
+
+  .auth-page--hero .auth-showcase {
+    gap: 14px;
+  }
+
+  .auth-page--hero .auth-showcase__logo {
+    height: 76px;
+  }
+
+  .auth-page--hero .auth-showcase__ribbon {
+    display: none;
+  }
+
+  .auth-page--hero .auth-footer {
+    text-align: center;
+  }
+}
+
+.auth-page--hero.auth-page--phone .auth-layout {
+  grid-template-columns: 1fr;
+  width: min(480px, 100%);
+  gap: 20px;
+}
+
+.auth-page--hero.auth-page--phone .auth-showcase {
+  display: flex;
+  gap: 14px;
+}
+
+.auth-page--hero.auth-page--phone .auth-showcase__logo {
+  height: 76px;
+}
+
+.auth-page--hero.auth-page--phone .auth-showcase__ribbon {
+  display: none;
+}
+
+.auth-page--hero.auth-page--phone .auth-footer {
+  text-align: center;
 }
 
 .metric {
@@ -2594,10 +2953,16 @@ button,
   overflow: hidden;
 }
 
+.movement-preview-sheet {
+  overflow-x: auto;
+}
+
 .movement-preview-table {
   width: 100%;
   border-collapse: collapse;
-  table-layout: fixed;
+  /* Columns size to their content and long text wraps inside its own cell
+     (a fixed layout let location names run over the neighbouring cells). */
+  table-layout: auto;
 }
 
 .movement-preview-table th,
@@ -2607,6 +2972,160 @@ button,
   padding: 6px 8px;
   font-size: 0.8rem;
   vertical-align: top;
+  white-space: normal;
+  /* Wrap between words; a single long word still breaks rather than spilling over.
+     (Not "anywhere": that lets columns shrink until dates split mid-number.) */
+  overflow-wrap: break-word;
+  word-break: normal;
+  min-width: 72px;
+}
+
+.movement-preview-table th.report-location-cell,
+.movement-preview-table td.report-location-cell {
+  min-width: 190px;
+  max-width: 320px;
+}
+
+/* Location names open the place in Google Maps. */
+.report-location-link {
+  display: inline-block;
+  padding: 2px 8px;
+  border: 1px solid #b7dcc6;
+  border-radius: 6px;
+  background: #f1f9f4;
+  color: #0f5132;
+  font: inherit;
+  line-height: 1.3;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+
+.report-location-link--url {
+  white-space: nowrap;
+}
+
+.report-location-link:hover,
+.report-location-link:focus-visible {
+  background: #d8ece2;
+  border-color: #16a34a;
+  text-decoration: underline;
+}
+
+.reports-columns-btn {
+  align-self: flex-end;
+  flex: 0 0 auto;
+  min-height: 34px;
+  padding: 0 14px;
+  border: 1px solid #16a34a;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #0f5132;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.reports-columns-btn:hover {
+  background: #f1f9f4;
+}
+
+/* Two classes: must win over .reports-modal-backdrop (declared later) to sit above the preview. */
+.reports-modal-backdrop.reports-columns-backdrop {
+  z-index: 2100;
+  align-items: center;
+}
+
+.reports-columns-modal {
+  width: min(560px, 100%);
+  max-height: min(80vh, 720px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px;
+  background: #ffffff;
+  border-radius: 12px;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.3);
+}
+
+.reports-columns-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.reports-columns-head h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.reports-columns-filter {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #94a3b8;
+  border-radius: 8px;
+  font: inherit;
+}
+
+.reports-columns-list {
+  flex: 1 1 auto;
+  min-height: 120px;
+  overflow-y: auto;
+  padding: 10px;
+  background: #f1f5f4;
+  border-radius: 10px;
+}
+
+.reports-columns-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 10px;
+  background: #ffffff;
+  border-bottom: 1px solid #e5e7eb;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.reports-columns-row--head {
+  font-weight: 700;
+}
+
+.reports-columns-row.is-selected {
+  background: #d7f3ea;
+}
+
+.reports-columns-row.is-locked {
+  cursor: default;
+}
+
+.reports-columns-row em {
+  color: #64748b;
+  font-style: normal;
+  font-size: 0.8rem;
+}
+
+.reports-columns-row input {
+  width: 16px;
+  height: 16px;
+  accent-color: #0f8a5f;
+}
+
+.reports-columns-empty {
+  padding: 14px 10px;
+  color: #64748b;
+  font-size: 0.85rem;
+}
+
+.reports-columns-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: #64748b;
+  font-size: 0.8rem;
 }
 
 .movement-preview-table th:last-child,
@@ -3237,15 +3756,15 @@ button,
   gap: 16px;
   display: flex;
   flex-direction: column;
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
   min-height: 0;
   overflow: hidden;
 }
 
 .app-shell--no-org-ribbon .libraries-page {
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
 }
 
 .libraries-topbar {
@@ -3484,15 +4003,15 @@ button,
   gap: 16px;
   display: flex;
   flex-direction: column;
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
   min-height: 0;
   overflow: hidden;
 }
 
 .app-shell--no-org-ribbon .bindings-page {
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
 }
 
 .bindings-page > .bindings-empty {
@@ -7009,15 +7528,15 @@ label.vivi-required-missing select,
   gap: 16px;
   display: flex;
   flex-direction: column;
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
   min-height: 0;
   overflow: hidden;
 }
 
 .app-shell--no-org-ribbon .customers-page {
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
 }
 
 .customers-topbar,
@@ -7254,7 +7773,7 @@ label.vivi-required-missing select,
   flex-direction: column;
   height: auto;
   max-height: none;
-  min-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
+  min-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
   overflow-x: hidden;
   overflow-y: visible;
 }
@@ -7265,7 +7784,7 @@ label.vivi-required-missing select,
 .app-shell--no-org-ribbon .journey-resources-page {
   height: auto;
   max-height: none;
-  min-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
+  min-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
 }
 
 .journey-topbar,
@@ -10895,16 +11414,16 @@ label.vivi-required-missing select,
   flex-direction: column;
   padding: 0;
   gap: 0;
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
   min-height: 0;
   overflow: hidden;
   background: #eef1f4;
 }
 
 .app-shell--no-org-ribbon .streams-page {
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
 }
 
 .streams-topbar {
@@ -12353,15 +12872,15 @@ label.vivi-required-missing select,
   gap: 16px;
   display: flex;
   flex-direction: column;
-  height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
+  height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
   min-height: 0;
   overflow: hidden;
 }
 
 .app-shell--no-org-ribbon .admin-page {
-  height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-gap));
+  height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
 }
 
 .admin-topbar,
@@ -13736,15 +14255,15 @@ label.vivi-required-missing select,
   padding-top: 12px;
   padding-bottom: 12px;
   gap: 0;
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
   min-height: 0;
   overflow: hidden;
 }
 
 .app-shell--no-org-ribbon .location-alerts-page {
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
 }
 
 .location-alerts-page .sat-layout {
@@ -15292,7 +15811,8 @@ label.vivi-required-missing select,
   padding: clamp(12px, 2vw, 24px);
   box-sizing: border-box;
   overflow: hidden;
-  z-index: 2000;
+  /* Above the fixed top navigation (4000), which otherwise covers the editor's top bar. */
+  z-index: 5000;
 }
 
 .location-editor-card {
@@ -15310,10 +15830,33 @@ label.vivi-required-missing select,
   margin: auto;
 }
 
+.location-editor-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  font-size: 1.05rem;
+  color: #0f172a;
+}
+
+.location-editor-title-kind {
+  color: #64748b;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.location-editor-title strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .location-editor-topbar {
   flex: 0 0 auto;
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
   padding: 12px 16px;
   border-bottom: 1px solid #e2e8f0;
   background: #ffffff;
@@ -16007,8 +16550,8 @@ label.vivi-required-missing select,
 .live-page {
   display: flex;
   flex-direction: column;
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
   min-height: 0;
   width: 100%;
   margin: 0;
@@ -17555,8 +18098,8 @@ label.vivi-required-missing select,
 .history-page {
   display: flex;
   flex-direction: column;
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
   min-height: 0;
   width: 100%;
   margin: 0;
@@ -18666,8 +19209,8 @@ label.vivi-required-missing select,
 .trip-page {
   display: flex;
   flex-direction: column;
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
   min-height: 0;
   width: 100%;
   margin: 0;
@@ -26319,6 +26862,116 @@ label.vivi-required-missing select,
   width: min(1600px, 98vw);
 }
 
+/* Asset editor and its record forms are full pages (own address, breadcrumb, Back), not popups.
+   The asset list stays mounted underneath, hidden, so filters and paging survive the round trip. */
+.assets-page--editor > .assets-layout,
+.assets-page--record > .assets-editor-page:not(.assets-record-page) {
+  display: none;
+}
+
+.assets-add-modal.assets-editor-page {
+  position: static;
+  inset: auto;
+  z-index: auto;
+  background: transparent;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  place-items: initial;
+}
+
+/* Height chain: page (fixed height) > editor page > card > body > form, each min-height 0,
+   so the form column scrolls inside the page instead of the card growing past it. */
+.assets-editor-page > .assets-add-card,
+.assets-editor-page > .assets-add-card.data-modal-card {
+  width: 100%;
+  max-height: none;
+  flex: 1 1 auto;
+  min-height: 0;
+  border-radius: 12px;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
+.assets-editor-page .assets-add-header {
+  flex-shrink: 0;
+  gap: 16px;
+}
+
+.assets-editor-page .assets-add-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.assets-editor-page .assets-add-body.data-modal-body {
+  overflow-y: auto;
+}
+
+.assets-editor-page .assets-add-sidebar {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.assets-editor-page .assets-add-body.data-modal-body {
+  max-height: none;
+}
+
+.assets-editor-page .assets-add-form {
+  max-height: none;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* Short tabs (an empty table) still fill the page: the panel is at least the form's height. */
+.assets-editor-page .assets-add-form-panel {
+  min-height: 100%;
+  box-sizing: border-box;
+}
+
+.assets-page-heading {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.assets-page-crumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #64748b;
+}
+
+.assets-page-crumb-link {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  color: var(--status-live, #15803d);
+  cursor: pointer;
+}
+
+.assets-page-crumb-link:hover,
+.assets-page-crumb-link:focus-visible {
+  text-decoration: underline;
+}
+
+@media (max-width: 768px) {
+  .assets-editor-page .assets-add-header {
+    flex-wrap: wrap;
+  }
+
+  .assets-editor-page .assets-add-body {
+    grid-template-columns: 1fr;
+  }
+}
+
 .assets-add-card.sms-modal-card {
   width: min(720px, 96vw);
 }
@@ -27926,28 +28579,32 @@ label.vivi-required-missing select,
 }
 
 .assets-data-table--mobile-device {
-  width: max-content;
-  min-width: 100%;
+  width: 100%;
+  min-width: 0;
 }
 
 .assets-data-table--mobile-device .assets-data-row {
   grid-auto-flow: unset;
+  /* Same minimum widths as before, but columns share any extra room so the rows (and the grey
+     header bar) span the whole container on wide screens; Actions keeps its fixed width. */
   grid-template-columns:
-    108px
-    108px
-    142px
-    118px
-    96px
-    104px
-    88px
-    124px
-    148px
-    132px
-    116px
-    124px
+    minmax(108px, 1fr)
+    minmax(108px, 1fr)
+    minmax(142px, 1.3fr)
+    minmax(118px, 1fr)
+    minmax(96px, 1fr)
+    minmax(104px, 1fr)
+    minmax(88px, 1fr)
+    minmax(124px, 1fr)
+    minmax(148px, 1.3fr)
+    minmax(132px, 1fr)
+    minmax(116px, 1fr)
+    minmax(124px, 1fr)
     136px;
-  min-width: 1554px;
-  width: max-content;
+  /* Column minimums (1544) + 12 gaps (96) + padding (24): the row box is never narrower than
+     its cells, so the header background reaches the last column. */
+  min-width: 1664px;
+  width: auto;
 }
 
 .assets-data-table--mobile-device .assets-data-cell {
@@ -28063,15 +28720,15 @@ label.vivi-required-missing select,
   flex-direction: column;
   gap: 12px;
   padding-bottom: 12px;
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
   min-height: 0;
   overflow: hidden;
 }
 
 .app-shell--no-org-ribbon .assets-page {
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap));
+  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
 }
 
 .assets-page .assets-toolbar {
@@ -31937,7 +32594,7 @@ button.sortable-col-header {
   left: 0;
   right: 0;
   bottom: 0;
-  z-index: 40;
+  z-index: 1200;
   transition: height 0.18s ease;
   pointer-events: none;
 }
@@ -31966,9 +32623,28 @@ button.sortable-col-header {
   z-index: 2;
 }
 
+/* Closed: the whole button sits above the bottom edge so nothing can cover or clip it. */
 .trip-detail-sheet:not(.is-open) .trip-detail-sheet-handle {
   top: auto;
-  bottom: -18px;
+  bottom: 12px;
+}
+
+/* A period is selected: the button says what it opens. */
+.trip-detail-sheet-handle.has-label {
+  width: auto;
+  padding: 0 18px;
+  border-radius: 23px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.trip-detail-sheet-handle-label {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
 }
 
 .trip-detail-sheet-panel {
@@ -33567,6 +34243,31 @@ table td,
   min-width: 0;
 }
 
+/* Size the grid to the columns actually shown, so the row menu (Edit) stays on screen. */
+.locations-admin-table .locations-admin-row {
+  grid-template-columns: 32px repeat(var(--locations-cols, 10), minmax(120px, 1fr)) 40px;
+}
+
+/* The scrolling table clips its drop-down menus; leave room for them while one is open. */
+.locations-admin-table.is-menu-open {
+  min-height: 330px;
+  padding-bottom: 130px;
+}
+
+.locations-admin-namebtn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+
+.locations-admin-namebtn:hover {
+  text-decoration: underline;
+}
+
 .bindings-header-actions {
   flex-wrap: wrap;
   justify-content: flex-end;
@@ -33608,8 +34309,8 @@ table td,
     .customers-page,
     .overview-page
   ) {
-  height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
-  max-height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap));
+  height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
   min-height: 0;
   flex: none;
   padding-bottom: 12px;
@@ -33784,27 +34485,169 @@ table td,
   color: #334155;
 }
 
-/* Release label pinned to the bottom centre of every signed-in page. */
-.app-version {
+/* Bottom status bar on every signed-in page:
+   left  "v2.56.20 · Last refresh: less than 30 seconds ago ⟳ Refresh"; right  page numbers where a page has them. */
+.page-status-bar {
   position: fixed;
-  left: 50%;
-  transform: translateX(-50%);
-  bottom: 6px;
+  left: 0;
+  right: 0;
+  bottom: 0;
   z-index: 900;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.82);
-  border: 1px solid rgba(15, 23, 42, 0.08);
+  height: var(--page-status-height);
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 16px;
+  background: rgba(255, 255, 255, 0.96);
+  border-top: 1px solid rgba(15, 23, 42, 0.08);
+  color: #475569;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+.app-route-scope {
+  padding-bottom: var(--page-status-height);
+}
+.page-status-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+.page-status-version {
   color: #64748b;
-  font-size: 0.7rem;
   font-weight: 600;
   letter-spacing: 0.02em;
-  pointer-events: none;
-  user-select: none;
+}
+.page-status-sep {
+  color: #cbd5e1;
+}
+.page-status-last {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.page-status-last strong {
+  color: #0f172a;
+  font-weight: 700;
+}
+.page-status-refresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: none;
+  padding: 2px 4px;
+  border-radius: 6px;
+  font: inherit;
+  font-weight: 600;
+  color: #94a3b8;
+  cursor: not-allowed;
+}
+.page-status-refresh.ready {
+  color: #0f9f6e;
+  cursor: pointer;
+}
+.page-status-refresh.ready:hover {
+  background: #ecfdf5;
+}
+.page-status-refresh.ready:focus-visible {
+  outline: 2px solid #0f9f6e;
+  outline-offset: 1px;
+}
+.page-status-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+/* Copyright fills the middle of the bar, so page numbers stay at the right edge. */
+.page-status-copyright {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: center;
+  color: #64748b;
+  font-size: 0.75rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 900px) {
+  .page-status-copyright {
+    display: none;
+  }
+  .page-status-right {
+    margin-left: auto;
+  }
+}
+
+/* Page numbers "‹ [1] 22 ›" shown in the status bar's right slot. */
+.footer-pager {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  border-radius: 8px;
+  overflow: hidden;
+  background: #fff;
+}
+.footer-pager button {
+  border: 0;
+  background: #f8fafc;
+  width: 26px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #334155;
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.footer-pager button:disabled {
+  color: #cbd5e1;
+  cursor: default;
+}
+.footer-pager-current {
+  min-width: 26px;
+  height: 24px;
+  padding: 0 6px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #fff;
+  border-left: 1px solid rgba(148, 163, 184, 0.45);
+  border-right: 1px solid rgba(148, 163, 184, 0.45);
+  font-weight: 700;
+  color: #0f172a;
+}
+.footer-pager-total {
+  min-width: 30px;
+  padding: 0 8px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-right: 1px solid rgba(148, 163, 184, 0.45);
+  color: #64748b;
+  background: #f8fafc;
+}
+.footer-pager-meta {
+  color: #64748b;
+  font-size: 0.75rem;
+}
+
+/* Phone layout has its own navigation; no status bar there. */
+.app-shell--phone .page-status-bar {
+  display: none;
+}
+.app-shell--phone {
+  --page-status-height: 0px;
+}
+.app-shell--phone .app-route-scope {
+  padding-bottom: 0;
 }
 
 @media print {
-  .app-version {
+  .page-status-bar {
     display: none;
   }
 }
@@ -33894,4 +34737,110 @@ table td,
 [dir="rtl"] .topnav-quick-menu {
   right: auto;
   left: 0;
+}
+
+/* Bindings: Advanced mobile device settings is a full page (own address, breadcrumb, Back), not a popup.
+   The bindings list stays mounted underneath, hidden, so its section and selection survive. */
+.bindings-page--advanced > :not(.bindings-modal) {
+  display: none;
+}
+
+.bindings-modal.bindings-advanced-page {
+  position: static;
+  inset: auto;
+  z-index: auto;
+  background: transparent;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  place-items: initial;
+}
+
+.bindings-advanced-page > .bindings-modal-card.bindings-modal-advanced {
+  width: 100%;
+  max-width: none;
+  max-height: none;
+  flex: 1 1 auto;
+  min-height: 0;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
+.bindings-advanced-page .bindings-modal-advanced .bindings-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+}
+
+.bindings-advanced-page-header {
+  gap: 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+.bindings-advanced-page-heading {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bindings-advanced-page-title {
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.bindings-advanced-crumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #64748b;
+}
+
+.bindings-advanced-crumb-link {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  color: var(--status-live, #15803d);
+  cursor: pointer;
+}
+
+.bindings-advanced-crumb-link:hover,
+.bindings-advanced-crumb-link:focus-visible {
+  text-decoration: underline;
+}
+
+@media (max-width: 768px) {
+  .bindings-advanced-page-header {
+    flex-wrap: wrap;
+  }
+}
+
+/* Advanced settings page: give the control column room (the Hours/Minutes/Seconds row needs ~390px),
+   stack label above control on narrow screens, and scroll rather than clip anything still wider. */
+.bindings-advanced-page .bindings-modal-advanced .bindings-modal-body {
+  overflow-x: auto;
+}
+
+.bindings-advanced-page .bindings-advanced-row {
+  grid-template-columns: minmax(180px, 1fr) minmax(0, 1.4fr);
+}
+
+.bindings-advanced-page .bindings-advanced-time {
+  grid-template-columns: minmax(56px, 1fr) auto minmax(56px, 1fr) auto minmax(56px, 1fr) auto;
+}
+
+@media (max-width: 720px) {
+  .bindings-advanced-page .bindings-advanced-row {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
 }

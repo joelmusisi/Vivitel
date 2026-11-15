@@ -32,6 +32,7 @@ import { showToast } from "../../../utils/toast";
 import { readActiveSiteName } from "../../../utils/tenantContext";
 import { readPrincipalIdentity } from "../../../utils/api";
 import "../../../index.css";
+import { usePageRefresh } from "../../../utils/pageRefresh";
 
 type CreateMode = "fresh" | "from-previous";
 
@@ -73,6 +74,8 @@ export default function JourneyLibraries() {
       setLoading(false);
     }
   }, []);
+  // Footer Refresh: reload this page's data.
+  usePageRefresh(() => refresh());
 
   const refreshSiteOptions = useCallback(async () => {
     setSiteOptionsLoading(true);

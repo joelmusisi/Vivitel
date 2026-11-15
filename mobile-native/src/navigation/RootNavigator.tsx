@@ -11,6 +11,7 @@ import AssetsScreen from "../screens/AssetsScreen";
 import AlertsScreen from "../screens/AlertsScreen";
 import ProfileScreen from "../screens/ProfileScreen";
 import PersonalSettingsScreen from "../screens/PersonalSettingsScreen";
+import FloatingTabBar from "./FloatingTabBar";
 import type { MainStackParamList, MainTabParamList, RootStackParamList } from "./types";
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -20,12 +21,10 @@ const Tabs = createBottomTabNavigator<MainTabParamList>();
 function MainTabs() {
   return (
     <Tabs.Navigator
+      tabBar={(props) => <FloatingTabBar {...props} />}
       screenOptions={{
         headerStyle: { backgroundColor: "#0b1220" },
-        headerTintColor: "#f8fafc",
-        tabBarStyle: { backgroundColor: "#111827", borderTopColor: "#1f2937" },
-        tabBarActiveTintColor: "#38bdf8",
-        tabBarInactiveTintColor: "#64748b"
+        headerTintColor: "#f8fafc"
       }}
     >
       <Tabs.Screen name="Home" component={HomeScreen} options={{ title: "Overview" }} />

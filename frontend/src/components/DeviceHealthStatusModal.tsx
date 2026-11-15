@@ -30,6 +30,7 @@ import {
 } from "../utils/deviceHealthStatusApi";
 import { showToast } from "../utils/toast";
 import { DIAG_FIELDS, DIAG_GROUPS, DIAG_GROUP_LABEL, type Diagnostics } from "../utils/deviceDiagnostics";
+import { describeNotificationFault, type NotificationFault } from "../utils/traccarNotificationFaults";
 import "./DeviceHealthModal.css";
 import "./DeviceHealthStatusModal.css";
 
@@ -42,6 +43,8 @@ type Props = {
   timeZone: string;
   /** Installer Diagnostics fields from the list row (asset + every device source). */
   diagnostics?: Diagnostics | null;
+  /** Linked notifications the tracking server cannot deliver. */
+  notificationFaults?: NotificationFault[];
   onClose: () => void;
 };
 
@@ -234,7 +237,7 @@ function KeyValueTable({ record, timeZone, summary = [] }: { record: Record<stri
  * attributes (Teltonika IO, GSM, HDOP, voltages, CAN, alarms, raw hex when stored), every
  * event, the device record and the VIVI push-feed state. Nothing is filtered or whitelisted.
  */
-export default function DeviceHealthStatusModal({ imei, from, to, silentAfterMs, timeZone, diagnostics, onClose }: Props) {
+export default function DeviceHealthStatusModal({ imei, from, to, silentAfterMs, timeZone, diagnostics, notificationFaults, onClose }: Props) {
   const [tab, setTab] = useState<Tab>("overview");
   const [fromInput, setFromInput] = useState(() => toLocalInput(from));
   const [toInput, setToInput] = useState(() => toLocalInput(to));
@@ -594,6 +597,16 @@ export default function DeviceHealthStatusModal({ imei, from, to, silentAfterMs,
           <div className="dhs-tab-body">
             {tab === "overview" && (
               <div className="dhs-overview">
+                {notificationFaults?.length ? (
+                  <div className="dhs-section">
+                    <div className="dhs-section-title">Notification faults</div>
+                    <div className="device-health-error">
+                      {notificationFaults.map((fault) => (
+                        <div key={fault.id}>{describeNotificationFault(fault)}</div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
                 <div className="dhs-section">
                   <div className="dhs-section-title">Events in range</div>
                   {Object.keys(stats.eventTypes).length ? (

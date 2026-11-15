@@ -1,4 +1,5 @@
 import { withAssetStoragePrefix } from "../../../shared/assetStoragePaths";
+import { isCmsv6StandaloneAssetRecord } from "../../../shared/cmsv6/standalone";
 
 interface SqliteDbLike {
   prepare(query: string): {
@@ -79,16 +80,16 @@ export function createAssetServices(deps: {
   function deleteMatchingAssets(
     tenants: string[],
     opts: { id?: string; imei?: string; registration?: string }
-  ): { deleted: boolean; id: string } {
+  ): { deleted: boolean; id: string; imeis: string[] } {
     const tenantIds = [...new Set(tenants.map((value) => String(value ?? "").trim()).filter(Boolean))];
     const wantedId = String(opts.id ?? "").trim();
     const wantedImei = String(opts.imei ?? "").trim();
     const wantedRegistration = String(opts.registration ?? "").trim();
     if (!tenantIds.length || (!wantedId && !wantedImei && !wantedRegistration)) {
-      return { deleted: false, id: "" };
+      return { deleted: false, id: "", imeis: [] };
     }
 
-    const matches: Array<{ tenantId: string; id: string }> = [];
+    const matches: Array<{ tenantId: string; id: string; imei: string; standalone: boolean }> = [];
     for (const tenantId of tenantIds) {
       let rows: any[] = [];
       try {
@@ -108,20 +109,47 @@ export function createAssetServices(deps: {
           (wantedRegistration && rowRegistration === wantedRegistration);
         const deleteId = storedId || rowId;
         if (!hit || !deleteId) continue;
-        matches.push({ tenantId, id: deleteId });
+        matches.push({ tenantId, id: deleteId, imei: rowImei, standalone: isCmsv6StandaloneAssetRecord(parsed) });
       }
     }
 
     let deletedId = "";
+    // IMEIs of the deleted rows, so their VIVI (Traccar) devices can be removed too.
+    const imeis = new Set<string>();
     for (const match of matches) {
       try {
         const result = db.prepare("DELETE FROM assets WHERE tenant_id = ? AND id = ?").run(match.tenantId, match.id);
-        if (Number(result?.changes ?? 0) > 0 && !deletedId) deletedId = match.id;
+        if (Number(result?.changes ?? 0) > 0) {
+          if (!deletedId) deletedId = match.id;
+          if (match.imei && !match.standalone) imeis.add(match.imei);
+        }
       } catch {
         // try the remaining matches
       }
     }
-    return { deleted: Boolean(deletedId), id: deletedId };
+    return { deleted: Boolean(deletedId), id: deletedId, imeis: [...imeis] };
+  }
+
+  /** True when an asset other than `exclude` (any tenant) holds this IMEI. */
+  function isImeiUsedByAnotherAsset(imei: string, exclude?: { id?: string }): boolean {
+    const needle = String(imei ?? "").trim();
+    if (!needle) return false;
+    const excludeId = String(exclude?.id ?? "").trim();
+    try {
+      const rows = db.prepare("SELECT id, data FROM assets WHERE data LIKE ?").all(`%${needle}%`);
+      for (const row of rows as any[]) {
+        const parsed = parseStoredJson(row?.data);
+        if (!parsed || typeof parsed !== "object") continue;
+        if (String((parsed as any).imei ?? "").trim() !== needle) continue;
+        const rowId = String((parsed as any).id ?? row?.id ?? "").trim();
+        if (excludeId && rowId === excludeId) continue;
+        return true;
+      }
+    } catch {
+      // Unknown: report "in use" so a device is never removed on a failed read.
+      return true;
+    }
+    return false;
   }
 
   function findGlobalAssetIdentityConflict(
@@ -158,6 +186,7 @@ export function createAssetServices(deps: {
     readAssetById,
     upsertAsset,
     deleteMatchingAssets,
+    isImeiUsedByAnotherAsset,
     findGlobalAssetIdentityConflict,
   };
 }

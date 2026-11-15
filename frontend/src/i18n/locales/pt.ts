@@ -13,6 +13,10 @@ const pt: Messages = {
     "Use o mesmo e-mail e palavra-passe do computador para aceder à sua frota.",
   "Access your unified logistics platform.": "Aceda à sua plataforma logística unificada.",
   "Back to website": "Voltar ao site",
+  "Unify Your Operations,": "Unifique as suas operações,",
+  "Unlock Your Potential.": "liberte o seu potencial.",
+  "Intelligent fleet management, vehicle tracking, video telematics, asset monitoring and connectivity solutions — all in one platform.":
+    "Gestão inteligente de frotas, rastreamento de veículos, telemática de vídeo, monitorização de ativos e soluções de conectividade — tudo numa só plataforma.",
   "Portal mode": "Modo do portal",
   "Ground Fleet": "Frota terrestre",
   "Aerial Ops": "Operações aéreas",
@@ -26,6 +30,8 @@ const pt: Messages = {
   "Password": "Palavra-passe",
   "Requesting…": "A pedir…",
   "Forgot password?": "Esqueceu a palavra-passe?",
+  "Reset password": "Redefinir senha",
+  "Contact support": "Contatar o suporte",
   "Hide password": "Ocultar palavra-passe",
   "Show password": "Mostrar palavra-passe",
   "Remember device": "Lembrar este dispositivo",
@@ -142,6 +148,7 @@ const pt: Messages = {
 
   // Navigation
   "FLEET OVERVIEW": "VISÃO GERAL DA FROTA",
+  "SUPPORT CENTRE": "CENTRAL DE SUPORTE",
   "Command Center": "Centro de comando",
   "ACTIVITY TIMELINE": "CRONOLOGIA DE ATIVIDADE",
   "Trip Timeline": "Cronologia de viagens",

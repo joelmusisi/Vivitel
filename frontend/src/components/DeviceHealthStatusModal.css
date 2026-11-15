@@ -267,6 +267,15 @@
   color: #cbd5e1;
 }
 
+.dhs-sub.dhs-sub-bad {
+  color: #b91c1c;
+  font-weight: 600;
+}
+
+[data-theme="dark"] .dhs-sub.dhs-sub-bad {
+  color: #fca5a5;
+}
+
 .dhs-kv-row.dhs-kv-summary .dhs-kv-key {
   color: #1d4ed8;
   font-weight: 600;
