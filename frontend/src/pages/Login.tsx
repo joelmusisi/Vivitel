@@ -46,7 +46,139 @@ function EyeIcon({ open }: { open: boolean }) {
   );
 }
 
-const serverLoginUrl = (region: RegionId) => `https://${REGION_SERVERS[region].host}/login?server=${region}`;
+function BackArrowIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M8 5L4 9l4 4" />
+      <path d="M4 9h10a6 6 0 0 1 0 12h-3" />
+    </svg>
+  );
+}
+
+function AndroidAppIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="3" y="3.5" width="18" height="5" rx="1.5" />
+      <rect x="3" y="9.5" width="18" height="5" rx="1.5" />
+      <rect x="3" y="15.5" width="18" height="5" rx="1.5" />
+      <path d="M6.5 6h.01M6.5 12h.01M6.5 18h.01" />
+    </svg>
+  );
+}
+
+function AndroidLogoIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M6 18a1 1 0 0 0 1 1h1v3a1.5 1.5 0 0 0 3 0v-3h2v3a1.5 1.5 0 0 0 3 0v-3h1a1 1 0 0 0 1-1V8H6v10zM3.5 8A1.5 1.5 0 0 0 2 9.5v7a1.5 1.5 0 0 0 3 0v-7A1.5 1.5 0 0 0 3.5 8zm17 0A1.5 1.5 0 0 0 19 9.5v7a1.5 1.5 0 0 0 3 0v-7A1.5 1.5 0 0 0 20.5 8zM15.53 2.16l1.3-1.3a.5.5 0 0 0-.7-.7l-1.48 1.47A5.96 5.96 0 0 0 12 1c-.96 0-1.86.23-2.66.63L7.85.15a.5.5 0 0 0-.7.7l1.31 1.31A5.98 5.98 0 0 0 6 7h12a5.98 5.98 0 0 0-2.47-4.84zM10 5H9V4h1v1zm5 0h-1V4h1v1z" />
+    </svg>
+  );
+}
+
+function MourningRibbon() {
+  return (
+    <svg className="auth-showcase__ribbon" viewBox="0 0 200 420" aria-hidden="true">
+      <defs>
+        <linearGradient id="auth-ribbon-back" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#2a2b30" />
+          <stop offset="1" stopColor="#060607" />
+        </linearGradient>
+        <linearGradient id="auth-ribbon-front" x1="1" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#0a0a0c" />
+          <stop offset="0.45" stopColor="#4a4b52" />
+          <stop offset="0.6" stopColor="#1b1c20" />
+          <stop offset="1" stopColor="#050506" />
+        </linearGradient>
+        <linearGradient id="auth-ribbon-loop" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stopColor="#3b3c42" />
+          <stop offset="0.5" stopColor="#0c0c0e" />
+          <stop offset="1" stopColor="#2c2d32" />
+        </linearGradient>
+      </defs>
+      <path d="M76 148 L104 120 L190 318 L162 400 Z" fill="url(#auth-ribbon-back)" />
+      <path
+        d="M100 14 C58 14 30 46 38 86 C42 110 58 130 76 148 L104 120 C90 104 78 92 76 78 C74 60 86 48 100 48 C114 48 126 60 124 78 C122 92 110 104 96 120 L124 148 C142 130 158 110 162 86 C170 46 142 14 100 14 Z"
+        fill="url(#auth-ribbon-loop)"
+      />
+      <path d="M124 148 L96 120 L10 318 L38 400 Z" fill="url(#auth-ribbon-front)" />
+    </svg>
+  );
+}
+
+type BackdropDot = { x: number; y: number; r: number; o: number };
+
+/**
+ * Dots laid out on spokes fanning out from a corner. Each ring is turned a little
+ * further than the last, so the spokes bend into the sweeping lines of the artwork;
+ * dots shrink and fade with distance from the corner.
+ */
+function radialDots(options: {
+  cx: number;
+  cy: number;
+  innerRadius: number;
+  outerRadius: number;
+  ringGap: number;
+  fromDeg: number;
+  toDeg: number;
+  stepDeg: number;
+  twistDeg: number;
+  maxDot: number;
+  width: number;
+  height: number;
+}): BackdropDot[] {
+  const dots: BackdropDot[] = [];
+  const span = options.outerRadius - options.innerRadius;
+  for (let ring = 0, radius = options.innerRadius; radius <= options.outerRadius; ring++, radius += options.ringGap) {
+    const fade = 1 - (radius - options.innerRadius) / span;
+    const dotRadius = 0.5 + (options.maxDot - 0.5) * fade;
+    for (let deg = options.fromDeg; deg <= options.toDeg; deg += options.stepDeg) {
+      const angle = ((deg + ring * options.twistDeg) * Math.PI) / 180;
+      const x = options.cx + radius * Math.cos(angle);
+      const y = options.cy + radius * Math.sin(angle);
+      if (x < 0 || y < 0 || x > options.width || y > options.height) continue;
+      dots.push({
+        x: Math.round(x * 10) / 10,
+        y: Math.round(y * 10) / 10,
+        r: Math.round(dotRadius * 100) / 100,
+        o: Math.round((0.15 + 0.8 * fade) * 100) / 100
+      });
+    }
+  }
+  return dots;
+}
+
+const TOP_DOTS = radialDots({
+  cx: 700,
+  cy: -90,
+  innerRadius: 130,
+  outerRadius: 680,
+  ringGap: 17,
+  fromDeg: 80,
+  toDeg: 200,
+  stepDeg: 2.6,
+  twistDeg: 0.9,
+  maxDot: 2.6,
+  width: 620,
+  height: 520
+});
+
+const BOTTOM_DOTS = radialDots({
+  cx: -90,
+  cy: 540,
+  innerRadius: 120,
+  outerRadius: 540,
+  ringGap: 15,
+  fromDeg: -100,
+  toDeg: 20,
+  stepDeg: 2.6,
+  twistDeg: -0.9,
+  maxDot: 2,
+  width: 460,
+  height: 460
+});
+
+const ANDROID_APP_URL ="https://vivitel-mobile-app.s3.ca-east-006.backblazeb2.com/mobile-app/vivitel-mobile-direct.apk";
+
+const serverLoginUrl =(region: RegionId) => `https://${REGION_SERVERS[region].host}/login?server=${region}`;
 
 const stayOnThisHost = (region: RegionId) => {
   if (typeof window === "undefined") return true;
@@ -61,7 +193,6 @@ export default function Login() {
   const [searchParams] = useSearchParams();
   const requestedServer = searchParams.get("server");
   const year = new Date().getFullYear();
-  const [mode, setMode] = useState<"ground" | "aerial">("ground");
   const [panel, setPanel] = useState<"signin" | "demo">("signin");
   const [name, setName] = useState("");
   const [organisation, setOrganisation] = useState("");
@@ -120,8 +251,6 @@ export default function Login() {
     }
     rememberActiveRegion(requestedServer);
   }, [requestedServer]);
-
-  const regionServer = isRegionId(serverId) ? REGION_SERVERS[serverId] : null;
 
   const onSelectServer = (value: string) => {
     if (!isRegionId(value)) return;
@@ -232,12 +361,61 @@ export default function Login() {
   };
 
   return (
-    <div className={`auth-page${phoneLayout ? " auth-page--phone" : ""}`}>
+    <div className={`auth-page auth-page--hero${phoneLayout ? " auth-page--phone" : ""}`}>
+      <div className="auth-backdrop" aria-hidden="true">
+        <svg className="auth-backdrop__dots auth-backdrop__dots--top" viewBox="0 0 620 520">
+          {TOP_DOTS.map((dot, i) => (
+            <circle key={i} cx={dot.x} cy={dot.y} r={dot.r} fill="#ffffff" opacity={dot.o} />
+          ))}
+        </svg>
+        <svg className="auth-backdrop__dots auth-backdrop__dots--bottom" viewBox="0 0 460 460">
+          {BOTTOM_DOTS.map((dot, i) => (
+            <circle key={i} cx={dot.x} cy={dot.y} r={dot.r} fill="#ffffff" opacity={dot.o} />
+          ))}
+        </svg>
+        <svg className="auth-backdrop__wave auth-backdrop__wave--top" viewBox="0 0 600 260" preserveAspectRatio="none">
+          <defs>
+            <linearGradient id="auth-wave-top" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stopColor="#c8f500" />
+              <stop offset="1" stopColor="#2f8f14" />
+            </linearGradient>
+          </defs>
+          <path d="M0 0H600C430 34 250 26 0 190Z" fill="rgba(255,255,255,0.07)" />
+          <path d="M0 0H330C230 18 110 58 0 150Z" fill="url(#auth-wave-top)" />
+        </svg>
+        <svg className="auth-backdrop__wave auth-backdrop__wave--bottom" viewBox="0 0 1440 260" preserveAspectRatio="none">
+          <defs>
+            <linearGradient id="auth-wave-lime" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0" stopColor="#3fa516" />
+              <stop offset="0.5" stopColor="#c8f500" />
+              <stop offset="1" stopColor="#8fdc1a" />
+            </linearGradient>
+            <linearGradient id="auth-wave-deep" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stopColor="#1f6a14" />
+              <stop offset="1" stopColor="#0a330c" />
+            </linearGradient>
+          </defs>
+          <path d="M0 110C260 230 520 250 800 150C1040 70 1250 40 1440 60V260H0Z" fill="url(#auth-wave-lime)" />
+          <path d="M0 190C300 280 560 250 840 185C1080 130 1280 110 1440 120V260H0Z" fill="url(#auth-wave-deep)" />
+        </svg>
+      </div>
+
       <div className="auth-layout">
+        <section className="auth-showcase">
+          <ViviLogo variant="dark" className="auth-showcase__logo" />
+          <h2 className="auth-showcase__tagline">
+            <span>{t("Unify Your Operations,")}</span>
+            <em>{t("Unlock Your Potential.")}</em>
+          </h2>
+          <p className="auth-showcase__text">
+            {t(
+              "Intelligent fleet management, vehicle tracking, video telematics, asset monitoring and connectivity solutions — all in one platform."
+            )}
+          </p>
+          <MourningRibbon />
+        </section>
+
         <section className="auth-card" aria-label={t("Sign in")}>
-          <div className="auth-card-brand">
-            <ViviLogo variant="light" align="center" className="auth-logo auth-logo--wordmark" />
-          </div>
           <MaintenanceLoginNotice />
 
           <div className="auth-card__header">
@@ -245,51 +423,34 @@ export default function Login() {
               <h1 className="auth-card__title">
                 {panel === "demo" ? t("Start a 14-day demo") : t("Welcome back")}
               </h1>
-              <LanguageSelect className="auth-language-select" />
-            </div>
-            <p className="auth-card__lead">
-              {panel === "demo"
-                ? t("Basic User access for 14 continuous days")
-                : regionServer
-                  ? t("Sign in to {server}", { server: regionServer.label })
-                  : t("Sign in")}
-            </p>
-            <p className="auth-card__sublead">
-              {mandatoryLogin ? (
-                <>{t("Use the same email and password as on desktop to access your fleet.")}</>
-              ) : (
-                <>
-                  {t("Access your unified logistics platform.")}{" "}
-                  <Link to="/" className="auth-inline-link">
-                    {t("Back to website")}
+              <div className="auth-card__tools">
+                {!mandatoryLogin && (
+                  <Link to="/" className="auth-icon-btn" aria-label={t("Back to website")} title={t("Back to website")}>
+                    <BackArrowIcon />
                   </Link>
-                </>
-              )}
-            </p>
+                )}
+                <a
+                  className="auth-icon-btn"
+                  href={ANDROID_APP_URL}
+                  aria-label={t("VIVi Mobile (Android Version)")}
+                  title={t("VIVi Mobile (Android Version)")}
+                >
+                  <AndroidAppIcon />
+                </a>
+                <LanguageSelect className="auth-language-select" compact />
+              </div>
+            </div>
+            {panel === "demo" && (
+              <p className="auth-card__lead">{t("Basic User access for 14 continuous days")}</p>
+            )}
+            {mandatoryLogin && (
+              <p className="auth-card__sublead">
+                {t("Use the same email and password as on desktop to access your fleet.")}
+              </p>
+            )}
           </div>
 
           <>
-          <div className="auth-segment" role="tablist" aria-label={t("Portal mode")}>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "ground"}
-              className={`auth-segment-btn ${mode === "ground" ? "active" : ""}`}
-              onClick={() => setMode("ground")}
-            >
-              {t("Ground Fleet")}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "aerial"}
-              className={`auth-segment-btn ${mode === "aerial" ? "active" : ""}`}
-              onClick={() => setMode("aerial")}
-            >
-              {t("Aerial Ops")}
-            </button>
-          </div>
-
           <form onSubmit={onSubmit} className="auth-form">
             {panel === "demo" && (
               <>
@@ -445,22 +606,28 @@ export default function Login() {
                   : t("Signing in…")
                 : panel === "demo"
                   ? t("Create demo and sign in")
-                  : mode === "ground"
-                    ? t("Access Ground Dashboard →")
-                    : t("Access Aerial Dashboard →")}
+                  : t("Access Ground Dashboard →")}
             </button>
 
-            <button
-              type="button"
-              className="auth-link"
-              onClick={() => {
-                setError(null);
-                setNotice(null);
-                setPanel((current) => (current === "demo" ? "signin" : "demo"));
-              }}
-            >
-              {panel === "demo" ? t("Back to sign in") : t("Start a 14-day demo")}
-            </button>
+            <div className="auth-actions">
+              <button
+                type="button"
+                className="auth-link"
+                onClick={() => {
+                  setError(null);
+                  setNotice(null);
+                  setPanel((current) => (current === "demo" ? "signin" : "demo"));
+                }}
+              >
+                {panel === "demo" ? t("Back to sign in") : t("Start a 14-day demo")}
+              </button>
+              {panel === "signin" && (
+                <a className="auth-btn auth-btn--android" href={ANDROID_APP_URL}>
+                  <AndroidLogoIcon />
+                  <span>{t("VIVi Mobile (Android Version)")}</span>
+                </a>
+              )}
+            </div>
 
             <div className="auth-legal">
               {t("vivi Telematics Platform v{version} · System Status", { version: APP_VERSION })}

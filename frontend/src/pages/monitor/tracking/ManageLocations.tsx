@@ -19,6 +19,7 @@ import {
   REQUIRED_MISSING_CLASS
 } from "../../../utils/saveFeedback";
 import { readActiveSiteName } from "../../../utils/tenantContext";
+import { canForPath } from "../../../utils/api";
 import "../../../index.css";
 
 type LocationRow = LocationGeofence & {
@@ -113,6 +114,7 @@ export default function ControlLocations() {
   const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
   const editorCardRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
+  const pendingFocusShapeRef = useRef<LocationShape | null>(null);
 
   const buildGoogleTileUrl = (lyrs: string) => {
     const keyPart = googleMapsKey ? `&key=${encodeURIComponent(googleMapsKey)}` : "";
@@ -522,25 +524,59 @@ export default function ControlLocations() {
     setShowEditModal(true);
   };
 
+  /** Page rights for the signed-in account; saving and deleting need them. */
+  const pagePath = typeof window === "undefined" ? "" : window.location.pathname;
+  const canEditLocations = canForPath(pagePath, "edit");
+  const canDeleteLocations = canForPath(pagePath, "delete");
+
+  // The copy opens in the editor as a new location: it must not keep the original's
+  // server ids, or saving it would overwrite the location it was copied from.
   const handleDuplicate = (row: LocationRow) => {
-    const copy: LocationRow = {
-      ...row,
-      id: `dup-${Date.now()}`,
-      name: `${row.name} (copy)`
-    };
-    setRows((prev) => [copy, ...prev]);
+    const { viviGpsIotGeofenceId: _geoRef, gpsIotGeoId: _geoId, ...attributes } = (row.attributes ?? {}) as Record<string, unknown>;
+    startEdit(
+      {
+        ...row,
+        id: `loc-new-${Date.now()}`,
+        locationId: "",
+        traccarId: undefined,
+        gpsIotGeoId: undefined,
+        externalReference: "",
+        attributes,
+        name: `${row.name} (copy)`
+      },
+      { asNew: true }
+    );
   };
 
-  const startEdit = (row: LocationRow) => {
+  const deleteRow = async (row: LocationRow) => {
+    setOpenMenuId(null);
+    if (!canDeleteLocations) {
+      showToast("Your role does not have delete rights on Locations.", "error");
+      return;
+    }
+    if (!window.confirm(`Delete the location "${row.name}"? This cannot be undone.`)) return;
+    try {
+      await removeLocationGeofence(row);
+      setRows((prev) => prev.filter((item) => item.id !== row.id));
+      setSelectedIds((prev) => prev.filter((id) => id !== row.id));
+      showToast("Location deleted from VIVI.", "success");
+    } catch (error: any) {
+      showToast(String(error?.message ?? error ?? "Unable to delete location."), "error");
+    }
+  };
+
+  const startEdit = (row: LocationRow, options?: { asNew?: boolean }) => {
     const shape = row.shape ?? (row.area ? parseTraccarAreaToShape(row.area) : null);
     setEditRowId(row.id);
     setEditDraft({ ...row, shape: shape ?? undefined });
-    setIsCreatingNew(false);
+    setIsCreatingNew(Boolean(options?.asNew));
+    setMissingRequiredKeys(new Set());
     setLocationColor(String(row.color ?? row.attributes?.color ?? "#0ea5e9"));
     setLocationOpacity(typeof row.opacity === "number" ? row.opacity : 0.5);
     setExternalReference(String(row.externalReference ?? ""));
     setLocationDetails(String(row.description ?? ""));
-    setLocationBy(shape ? "latlng" : "");
+    // An existing location always shows its details, even when its shape could not be read.
+    setLocationBy("latlng");
     setAddressQuery("");
     setCoordInput(
       shape?.type === "circle"
@@ -559,21 +595,48 @@ export default function ControlLocations() {
     setShapeType(shape?.type ?? null);
     setShowEditModal(true);
     setOpenMenuId(null);
-    if (shape?.type === "circle" && mapRef.current) {
-      mapRef.current.setView([shape.center.lat, shape.center.lng], 12);
-    } else if (shape?.type === "rectangle" && shape.points?.length === 2 && mapRef.current) {
-      mapRef.current.fitBounds([
-        [shape.points[0].lat, shape.points[0].lng],
-        [shape.points[1].lat, shape.points[1].lng]
-      ]);
-    } else if ((shape?.type === "polygon" || shape?.type === "polyline") && shape.points.length > 0 && mapRef.current) {
-      const bounds = shape.points.map((point) => [point.lat, point.lng] as [number, number]);
-      mapRef.current.fitBounds(bounds);
-    }
+    pendingFocusShapeRef.current = shape ?? null;
   };
+
+  // The editor map only exists once the editor is open, so the geofence is brought
+  // into view after it mounts; before this the map stayed on its default centre.
+  useEffect(() => {
+    if (!showEditModal) return;
+    const timer = window.setTimeout(() => {
+      const map = mapRef.current;
+      const shape = pendingFocusShapeRef.current;
+      pendingFocusShapeRef.current = null;
+      if (!map) return;
+      map.invalidateSize();
+      if (!shape) return;
+      if (shape.type === "circle") {
+        const reach = Math.max(shape.radius, 50) / 111320;
+        const lngReach = reach / Math.max(0.2, Math.cos((shape.center.lat * Math.PI) / 180));
+        map.fitBounds(
+          [
+            [shape.center.lat - reach, shape.center.lng - lngReach],
+            [shape.center.lat + reach, shape.center.lng + lngReach]
+          ],
+          { padding: [40, 40], maxZoom: 17 }
+        );
+        return;
+      }
+      if (shape.points.length > 0) {
+        map.fitBounds(
+          shape.points.map((point) => [point.lat, point.lng] as [number, number]),
+          { padding: [40, 40], maxZoom: 17 }
+        );
+      }
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [showEditModal, editRowId]);
 
   const saveEdit = async () => {
     if (!editDraft || !editRowId) return;
+    if (!canEditLocations) {
+      showToast("Your role does not have edit rights on Locations. Ask an administrator to grant them.", "error");
+      return;
+    }
     const selectedSite = readActiveSiteName();
     if (!selectedSite) {
       showToast("Select a site in the organisation ribbon before saving.", "error");
@@ -798,7 +861,10 @@ export default function ControlLocations() {
             </div>
           </div>
 
-          <div className="locations-admin-table">
+          <div
+            className={`locations-admin-table${openMenuId || showColumnChooser ? " is-menu-open" : ""}`}
+            style={{ ["--locations-cols" as string]: Math.max(1, visibleColumns.size) }}
+          >
             <div className="locations-admin-row locations-admin-head">
               <span>
                 <input
@@ -871,7 +937,16 @@ export default function ControlLocations() {
                   </span>
                   <>
                       {visibleColumns.has("name") && (
-                        <span className="locations-admin-link">{row.name}</span>
+                        <span>
+                          <button
+                            type="button"
+                            className="locations-admin-link locations-admin-namebtn"
+                            title="Edit location"
+                            onClick={() => startEdit(row)}
+                          >
+                            {row.name}
+                          </button>
+                        </span>
                       )}
                       {visibleColumns.has("type") && <span>{row.type}</span>}
                       {visibleColumns.has("address") && <span>{row.address}</span>}
@@ -899,11 +974,7 @@ export default function ControlLocations() {
                             <button
                               type="button"
                               className="danger"
-                              onClick={() => {
-                                setRows((prev) => prev.filter((item) => item.id !== row.id));
-                                setSelectedIds((prev) => prev.filter((id) => id !== row.id));
-                                setOpenMenuId(null);
-                              }}
+                              onClick={() => void deleteRow(row)}
                             >
                               Delete
                             </button>
@@ -932,6 +1003,10 @@ export default function ControlLocations() {
             onClick={(event) => event.stopPropagation()}
           >
             <div className="location-editor-topbar">
+              <div className="location-editor-title">
+                <span className="location-editor-title-kind">{isCreatingNew ? "New location" : "Edit location"}</span>
+                {editDraft.name.trim() && <strong>{editDraft.name}</strong>}
+              </div>
               <button type="button" className="location-editor-back" onClick={cancelEdit}>
                 ←Back to location list
               </button>
@@ -948,6 +1023,23 @@ export default function ControlLocations() {
                   setDraggingForm(true);
                 }}
               >
+                <label className={`location-editor-label ${fieldMissingClass("name") ?? ""}`.trim()}>
+                  <div>Location name <span>*</span></div>
+                  <input
+                    value={editDraft.name}
+                    placeholder="Name of this geofence"
+                    onChange={(event) => {
+                      setMissingRequiredKeys((current) => {
+                        if (!current.has("name")) return current;
+                        const next = new Set(current);
+                        next.delete("name");
+                        return next;
+                      });
+                      setEditDraft((prev) => (prev ? { ...prev, name: event.target.value } : prev));
+                    }}
+                  />
+                </label>
+
                 <label className="location-editor-label">
                   By:
                   <select value={locationBy} onChange={(event) => setLocationBy(event.target.value)}>
@@ -993,23 +1085,8 @@ export default function ControlLocations() {
 
                 {locationBy ? (
                   <>
-                <label className={`location-editor-label ${fieldMissingClass("name") ?? ""}`.trim()}>
-                  Location name <span>*</span>
-                  <input
-                    value={editDraft.name}
-                    onChange={(event) => {
-                      setMissingRequiredKeys((current) => {
-                        if (!current.has("name")) return current;
-                        const next = new Set(current);
-                        next.delete("name");
-                        return next;
-                      });
-                      setEditDraft((prev) => (prev ? { ...prev, name: event.target.value } : prev));
-                    }}
-                  />
-                </label>
                 <label className={`location-editor-label ${fieldMissingClass("type") ?? ""}`.trim()}>
-                  Location type <span>*</span>
+                  <div>Location type <span>*</span></div>
                   <select
                     value={editDraft.type}
                     onChange={(event) => {
@@ -1061,7 +1138,7 @@ export default function ControlLocations() {
                   />
                 </label>
                 <label className="location-editor-label">
-                  Site <span>*</span>
+                  <div>Site <span>*</span></div>
                   <select
                     value={editDraft.site}
                     disabled
@@ -1100,17 +1177,29 @@ export default function ControlLocations() {
                     onChange={(event) => setLocationOpacity(Number(event.target.value))}
                   />
                 </label>
-                <label className="location-editor-label">
-                  Radius (km)
-                  <input
-                    type="range"
-                    min={1}
-                    max={80}
-                    step={1}
-                    value={Math.round(geofenceRadius / 1000)}
-                    onChange={(event) => setGeofenceRadius(Number(event.target.value) * 1000)}
-                  />
-                </label>
+                {shapeType === "circle" && (
+                  <label className="location-editor-label">
+                    Radius (metres)
+                    <input
+                      type="number"
+                      min={10}
+                      step={10}
+                      value={Math.round(geofenceRadius)}
+                      onChange={(event) => {
+                        const metres = Number(event.target.value);
+                        if (Number.isFinite(metres) && metres > 0) setGeofenceRadius(metres);
+                      }}
+                    />
+                    <input
+                      type="range"
+                      min={0.1}
+                      max={80}
+                      step={0.1}
+                      value={Math.min(80, Math.max(0.1, geofenceRadius / 1000))}
+                      onChange={(event) => setGeofenceRadius(Math.round(Number(event.target.value) * 1000))}
+                    />
+                  </label>
+                )}
                 <label className="location-editor-label">
                   External reference
                   <input

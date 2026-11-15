@@ -6,12 +6,17 @@ const nl: Messages = {
   "Sign in": "Inloggen",
   "Welcome back": "Welkom terug",
   "Start a 14-day demo": "Start een demo van 14 dagen",
+  "VIVi Mobile (Android Version)": "VIVi Mobile (Android-versie)",
   "Basic User access for 14 continuous days": "Toegang als basisgebruiker gedurende 14 aaneengesloten dagen",
   "Sign in to {server}": "Inloggen bij {server}",
   "Use the same email and password as on desktop to access your fleet.":
     "Gebruik hetzelfde e-mailadres en wachtwoord als op de computer om uw vloot te openen.",
   "Access your unified logistics platform.": "Open uw geïntegreerde logistieke platform.",
   "Back to website": "Terug naar de website",
+  "Unify Your Operations,": "Verenig uw activiteiten,",
+  "Unlock Your Potential.": "benut uw potentieel.",
+  "Intelligent fleet management, vehicle tracking, video telematics, asset monitoring and connectivity solutions — all in one platform.":
+    "Intelligent wagenparkbeheer, voertuigtracking, videotelematica, assetbewaking en connectiviteitsoplossingen — alles in één platform.",
   "Portal mode": "Portaalmodus",
   "Ground Fleet": "Wagenpark",
   "Aerial Ops": "Luchtoperaties",

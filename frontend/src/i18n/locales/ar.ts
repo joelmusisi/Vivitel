@@ -6,12 +6,17 @@ const ar: Messages = {
   "Sign in": "تسجيل الدخول",
   "Welcome back": "مرحبًا بعودتك",
   "Start a 14-day demo": "ابدأ تجربة لمدة 14 يومًا",
+  "VIVi Mobile (Android Version)": "VIVi Mobile (إصدار Android)",
   "Basic User access for 14 continuous days": "وصول مستخدم أساسي لمدة 14 يومًا متواصلة",
   "Sign in to {server}": "تسجيل الدخول إلى {server}",
   "Use the same email and password as on desktop to access your fleet.":
     "استخدم البريد الإلكتروني وكلمة المرور نفسيهما المستخدمين على الكمبيوتر للوصول إلى أسطولك.",
   "Access your unified logistics platform.": "ادخل إلى منصتك اللوجستية الموحّدة.",
   "Back to website": "العودة إلى الموقع",
+  "Unify Your Operations,": "وحّد عملياتك،",
+  "Unlock Your Potential.": "وأطلق إمكاناتك.",
+  "Intelligent fleet management, vehicle tracking, video telematics, asset monitoring and connectivity solutions — all in one platform.":
+    "إدارة ذكية للأسطول، وتتبع المركبات، وتقنيات الفيديو عن بُعد، ومراقبة الأصول، وحلول الاتصال — كل ذلك في منصة واحدة.",
   "Portal mode": "وضع البوابة",
   "Ground Fleet": "الأسطول البري",
   "Aerial Ops": "العمليات الجوية",

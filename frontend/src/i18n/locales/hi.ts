@@ -6,12 +6,17 @@ const hi: Messages = {
   "Sign in": "साइन इन करें",
   "Welcome back": "फिर से स्वागत है",
   "Start a 14-day demo": "14 दिन का डेमो शुरू करें",
+  "VIVi Mobile (Android Version)": "VIVi Mobile (Android संस्करण)",
   "Basic User access for 14 continuous days": "लगातार 14 दिनों के लिए बेसिक उपयोगकर्ता एक्सेस",
   "Sign in to {server}": "{server} में साइन इन करें",
   "Use the same email and password as on desktop to access your fleet.":
     "अपने बेड़े तक पहुँचने के लिए वही ईमेल और पासवर्ड इस्तेमाल करें जो डेस्कटॉप पर करते हैं।",
   "Access your unified logistics platform.": "अपने एकीकृत लॉजिस्टिक्स प्लेटफ़ॉर्म तक पहुँचें।",
   "Back to website": "वेबसाइट पर वापस जाएँ",
+  "Unify Your Operations,": "अपने संचालन को एकीकृत करें,",
+  "Unlock Your Potential.": "अपनी क्षमता को उजागर करें।",
+  "Intelligent fleet management, vehicle tracking, video telematics, asset monitoring and connectivity solutions — all in one platform.":
+    "बुद्धिमान फ़्लीट प्रबंधन, वाहन ट्रैकिंग, वीडियो टेलीमैटिक्स, एसेट मॉनिटरिंग और कनेक्टिविटी समाधान — सब कुछ एक ही प्लेटफ़ॉर्म पर।",
   "Portal mode": "पोर्टल मोड",
   "Ground Fleet": "ज़मीनी बेड़ा",
   "Aerial Ops": "हवाई संचालन",

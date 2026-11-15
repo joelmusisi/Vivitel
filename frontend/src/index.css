@@ -515,6 +515,14 @@ h1 {
   gap: 12px;
 }
 
+.auth-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  column-gap: 16px;
+}
+
 .auth-link {
   border: none;
   background: transparent;
@@ -523,6 +531,7 @@ h1 {
   font-weight: 700;
   font-size: 0.88rem;
   color: #2563eb;
+  text-decoration: none;
 }
 
 .auth-link:hover:not(:disabled) {
@@ -759,6 +768,351 @@ h1 {
   margin-top: 4px;
   font-weight: 650;
   font-size: 0.82rem;
+}
+
+/* Login hero layout: dark backdrop, brand showcase on the left, sign-in card on the right. */
+.auth-page--hero {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: 40px 48px 28px;
+  background:
+    radial-gradient(ellipse 55% 50% at 28% 42%, rgba(96, 112, 136, 0.55), transparent 70%),
+    linear-gradient(160deg, #3b4759 0%, #2c3645 55%, #1f2732 100%);
+}
+
+.auth-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+
+.auth-backdrop__dots {
+  position: absolute;
+  display: block;
+  height: auto;
+}
+
+.auth-backdrop__dots--top {
+  top: 0;
+  right: 0;
+  width: min(52vw, 620px);
+}
+
+.auth-backdrop__dots--bottom {
+  left: 0;
+  bottom: 6vh;
+  width: min(38vw, 460px);
+  opacity: 0.75;
+}
+
+.auth-backdrop__wave {
+  position: absolute;
+  left: 0;
+  display: block;
+}
+
+.auth-backdrop__wave--top {
+  top: 0;
+  width: min(56vw, 680px);
+  height: clamp(120px, 24vh, 260px);
+}
+
+.auth-backdrop__wave--bottom {
+  bottom: 0;
+  width: 100%;
+  height: clamp(110px, 22vh, 240px);
+}
+
+.auth-page--hero .auth-layout {
+  width: min(1120px, 100%);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 500px);
+  gap: 48px;
+  align-items: center;
+}
+
+.auth-showcase {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 22px;
+  color: #ffffff;
+  min-width: 0;
+}
+
+.auth-showcase__logo {
+  height: 124px;
+  width: auto;
+  max-width: 100%;
+  object-fit: contain;
+}
+
+.auth-showcase__tagline {
+  margin: 0;
+  padding-left: 18px;
+  border-left: 3px solid #8fdc1a;
+  display: grid;
+  gap: 2px;
+  font-size: clamp(1.6rem, 2.7vw, 2.3rem);
+  line-height: 1.2;
+  font-weight: 500;
+  color: #ffffff;
+}
+
+.auth-showcase__tagline em {
+  font-weight: 800;
+  color: #8fdc1a;
+}
+
+.auth-showcase__text {
+  margin: 0;
+  max-width: 27rem;
+  font-size: clamp(1rem, 1.4vw, 1.2rem);
+  line-height: 1.45;
+  color: #e5e9f0;
+}
+
+.auth-showcase__ribbon {
+  width: clamp(120px, 15vw, 190px);
+  height: auto;
+  margin: 4px 0 0 56px;
+  filter: drop-shadow(0 18px 22px rgba(0, 0, 0, 0.45));
+}
+
+.auth-page--hero .auth-card {
+  border: none;
+  border-radius: 28px;
+  padding: 36px 32px 40px;
+  gap: 22px;
+  box-shadow: 0 30px 70px rgba(8, 12, 20, 0.45);
+}
+
+.auth-page--hero .auth-card__title-row {
+  flex-wrap: nowrap;
+  gap: 12px;
+}
+
+.auth-page--hero .auth-card__title {
+  font-size: 1.7rem;
+  min-width: 0;
+}
+
+.auth-card__tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.auth-page--hero .auth-language-select > svg {
+  display: none;
+}
+
+.auth-page--hero .auth-language-select select {
+  max-width: 8.5rem;
+  height: 38px;
+  padding: 4px 10px;
+  border-radius: 12px;
+  font-weight: 600;
+}
+
+.auth-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 38px;
+  border-radius: 12px;
+  color: #ffffff;
+  background: linear-gradient(180deg, #55a51a 0%, #3c8a0e 100%);
+  box-shadow: 0 4px 10px rgba(60, 138, 14, 0.3);
+  transition: background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.auth-icon-btn:hover {
+  background: linear-gradient(180deg, #62b622 0%, #45990f 100%);
+  box-shadow: 0 6px 14px rgba(60, 138, 14, 0.4);
+}
+
+.auth-icon-btn:focus-visible {
+  outline: 3px solid rgba(137, 200, 74, 0.55);
+  outline-offset: 2px;
+}
+
+.auth-icon-btn svg {
+  width: 21px;
+  height: 21px;
+}
+
+.auth-page--hero .auth-form {
+  gap: 16px;
+}
+
+.auth-page--hero .auth-label {
+  font-size: 0.95rem;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.auth-page--hero .auth-input {
+  border-radius: 14px;
+  padding-top: 13px;
+  padding-bottom: 13px;
+  background: #f3f5f9;
+}
+
+.auth-page--hero .auth-input:focus {
+  background: #ffffff;
+}
+
+.auth-page--hero .auth-check {
+  color: #1e293b;
+}
+
+.auth-page--hero .auth-check input {
+  width: 20px;
+  height: 20px;
+  accent-color: #3f8f10;
+}
+
+.auth-page--hero .auth-btn--primary {
+  border-radius: 16px;
+  padding: 15px 16px;
+  font-size: 1.05rem;
+  background: linear-gradient(180deg, #4a9a15 0%, #3a850d 100%);
+  box-shadow: 0 12px 26px rgba(58, 133, 13, 0.32);
+}
+
+.auth-page--hero .auth-btn--primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, #56aa1b 0%, #429410 100%);
+}
+
+.auth-page--hero .auth-link {
+  font-size: 0.95rem;
+  font-weight: 800;
+}
+
+.auth-page--hero .auth-actions {
+  flex-direction: column;
+  row-gap: 10px;
+}
+
+.auth-btn--android {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border-radius: 14px;
+  padding: 11px 14px;
+  border: 1.5px solid #4a9a15;
+  background: #f3faec;
+  color: #2f7a0c;
+  text-decoration: none;
+}
+
+.auth-btn.auth-btn--android:hover {
+  background: #e6f5d8;
+  border-color: #3a850d;
+}
+
+.auth-btn--android svg {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+}
+
+.auth-page--hero .auth-legal {
+  color: #64748b;
+  font-size: 0.85rem;
+}
+
+.auth-page--hero .auth-footer {
+  width: min(1120px, 100%);
+  text-align: right;
+  color: #ffffff;
+  font-weight: 500;
+}
+
+/* Narrower windows keep the two columns, just tighter. */
+@media (max-width: 1000px) {
+  .auth-page--hero {
+    padding: 28px 24px 20px;
+  }
+
+  .auth-page--hero .auth-layout {
+    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr);
+    gap: 28px;
+  }
+
+  .auth-page--hero .auth-card {
+    padding: 28px 22px 30px;
+  }
+
+  .auth-page--hero .auth-card__title-row {
+    flex-wrap: wrap;
+  }
+
+  .auth-showcase__logo {
+    height: 96px;
+  }
+
+  .auth-showcase__ribbon {
+    margin-left: 32px;
+  }
+}
+
+/* Phones: the brand block sits above the card, never inside it. */
+@media (max-width: 640px) {
+  .auth-page--hero {
+    padding: 20px 16px 16px;
+  }
+
+  .auth-page--hero .auth-layout {
+    grid-template-columns: 1fr;
+    width: min(480px, 100%);
+    gap: 20px;
+  }
+
+  .auth-page--hero .auth-showcase {
+    gap: 14px;
+  }
+
+  .auth-page--hero .auth-showcase__logo {
+    height: 76px;
+  }
+
+  .auth-page--hero .auth-showcase__ribbon {
+    display: none;
+  }
+
+  .auth-page--hero .auth-footer {
+    text-align: center;
+  }
+}
+
+.auth-page--hero.auth-page--phone .auth-layout {
+  grid-template-columns: 1fr;
+  width: min(480px, 100%);
+  gap: 20px;
+}
+
+.auth-page--hero.auth-page--phone .auth-showcase {
+  display: flex;
+  gap: 14px;
+}
+
+.auth-page--hero.auth-page--phone .auth-showcase__logo {
+  height: 76px;
+}
+
+.auth-page--hero.auth-page--phone .auth-showcase__ribbon {
+  display: none;
+}
+
+.auth-page--hero.auth-page--phone .auth-footer {
+  text-align: center;
 }
 
 .metric {
@@ -15457,7 +15811,8 @@ label.vivi-required-missing select,
   padding: clamp(12px, 2vw, 24px);
   box-sizing: border-box;
   overflow: hidden;
-  z-index: 2000;
+  /* Above the fixed top navigation (4000), which otherwise covers the editor's top bar. */
+  z-index: 5000;
 }
 
 .location-editor-card {
@@ -15475,10 +15830,33 @@ label.vivi-required-missing select,
   margin: auto;
 }
 
+.location-editor-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  font-size: 1.05rem;
+  color: #0f172a;
+}
+
+.location-editor-title-kind {
+  color: #64748b;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.location-editor-title strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .location-editor-topbar {
   flex: 0 0 auto;
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
   padding: 12px 16px;
   border-bottom: 1px solid #e2e8f0;
   background: #ffffff;
@@ -33863,6 +34241,31 @@ table td,
 .locations-admin-table {
   overflow-x: auto;
   min-width: 0;
+}
+
+/* Size the grid to the columns actually shown, so the row menu (Edit) stays on screen. */
+.locations-admin-table .locations-admin-row {
+  grid-template-columns: 32px repeat(var(--locations-cols, 10), minmax(120px, 1fr)) 40px;
+}
+
+/* The scrolling table clips its drop-down menus; leave room for them while one is open. */
+.locations-admin-table.is-menu-open {
+  min-height: 330px;
+  padding-bottom: 130px;
+}
+
+.locations-admin-namebtn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+
+.locations-admin-namebtn:hover {
+  text-decoration: underline;
 }
 
 .bindings-header-actions {

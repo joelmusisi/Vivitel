@@ -241,6 +241,8 @@ type AssetRow = {
   canProtocol?: string;
   satellites: string;
   powerVoltage?: string;
+  /** Latest odometer from the live feed, in km. */
+  odometerKm?: number;
   availabilityStatus?: string;
   status: "online" | "warning" | "stale" | "offline";
   lat?: number;
@@ -940,6 +942,22 @@ const deriveImeiFromAsset = (asset: any): string => {
   );
 };
 
+/** Odometer for display: the live feed's value, else the row's stored position attributes (metres). */
+const formatAssetOdometer = (asset: AssetRow): string => {
+  let km = Number(asset.odometerKm ?? Number.NaN);
+  if (!Number.isFinite(km) || km <= 0) {
+    for (const attrs of [asset.fuelAttributes, asset.attributes]) {
+      const metres = Number(attrs?.odometer ?? attrs?.obdOdometer ?? attrs?.totalDistance ?? Number.NaN);
+      if (Number.isFinite(metres) && metres > 0) {
+        km = metres / 1000;
+        break;
+      }
+    }
+  }
+  if (!Number.isFinite(km) || km <= 0) return "—";
+  return `${km.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} km`;
+};
+
 const mergeTraccarLiveSnapshotIntoAssetRow = (
   row: AssetRow,
   snapshot: TraccarLiveSnapshot | undefined,
@@ -978,6 +996,11 @@ const mergeTraccarLiveSnapshotIntoAssetRow = (
   const nextFuel = snapshot.fuelReading || row.fuelReading;
   const nextSatellites = snapshot.satellites || row.satellites;
   const nextVoltage = snapshot.powerVoltage || row.powerVoltage;
+  const snapshotOdometerM = snapshot.odometerM ?? snapshot.totalDistanceM;
+  const nextOdometerKm =
+    typeof snapshotOdometerM === "number" && Number.isFinite(snapshotOdometerM) && snapshotOdometerM > 0
+      ? snapshotOdometerM / 1000
+      : row.odometerKm;
   const nextIgnition =
     typeof snapshot.ignition === "boolean"
       ? snapshot.ignition
@@ -1008,6 +1031,7 @@ const mergeTraccarLiveSnapshotIntoAssetRow = (
     nextFuel === row.fuelReading &&
     nextSatellites === row.satellites &&
     nextVoltage === row.powerVoltage &&
+    nextOdometerKm === row.odometerKm &&
     nextIgnition === row.ignition &&
     nextLocation === row.location &&
     nextNotification === row.lastNotificationValue &&
@@ -1031,6 +1055,7 @@ const mergeTraccarLiveSnapshotIntoAssetRow = (
     fuelAttributes: applyTimestamp ? nextFuelAttributes : row.fuelAttributes,
     satellites: applyTimestamp ? nextSatellites : row.satellites,
     powerVoltage: applyTimestamp ? nextVoltage : row.powerVoltage,
+    odometerKm: applyTimestamp ? nextOdometerKm : row.odometerKm,
     ignition: applyTimestamp ? nextIgnition : row.ignition,
     location: applyTimestamp ? nextLocation : row.location,
     lastNotificationValue: applyTimestamp ? nextNotification : row.lastNotificationValue,
@@ -3425,6 +3450,8 @@ export default function LiveTracking() {
       return true;
     };
 
+    const keepSelectionOnContextRefreshRef = useRef(false);
+
     useEffect(() => {
       const contextStorageKeys = new Set([
         "vivi.activeSite",
@@ -3439,12 +3466,18 @@ export default function LiveTracking() {
       ]);
 
       const refreshContext = () => {
+        // Picking an asset in the list announces a context change too; that one
+        // must not close the popup it just opened.
+        const keepSelection = keepSelectionOnContextRefreshRef.current;
+        keepSelectionOnContextRefreshRef.current = false;
         orgContextPendingRefreshRef.current = true;
         scopeRetryRef.current = 0;
         pendingRefreshScopeRef.current = readScopeSignature();
-        setLockedAssetId(null);
-        setTrailAssetId(null);
-        setActiveInfoWindow(null);
+        if (!keepSelection) {
+          setLockedAssetId(null);
+          setTrailAssetId(null);
+          setActiveInfoWindow(null);
+        }
         setOpenActions(null);
         setActiveSiteFilter(readActiveSiteFilter());
         setOrgLoadKey((k) => k + 1);
@@ -4692,6 +4725,7 @@ export default function LiveTracking() {
     localStorage.setItem("vivi.activeSite", asset.site ?? "");
     clearUserPref(USER_PREF_KEYS.contextType);
     clearUserPref(USER_PREF_KEYS.contextName);
+    keepSelectionOnContextRefreshRef.current = true;
     window.dispatchEvent(new Event("vivi:contextchange"));
   };
 
@@ -9574,6 +9608,7 @@ export default function LiveTracking() {
                   <div className="asset-details-row"><span>Last position</span><span>{liveDetailsAsset.lastPosition}</span></div>
                   <div className="asset-details-row"><span>Location</span><span>{liveDetailsAsset.location}</span></div>
                   <div className="asset-details-row"><span>Speed</span><span>{normalizeSpeedToKph(liveDetailsAsset.speed) || "0.00"} km/h</span></div>
+                  <div className="asset-details-row"><span>Odometer</span><span>{formatAssetOdometer(liveDetailsAsset)}</span></div>
                   <div className="asset-details-row"><span>Heading</span><span>{liveDetailsAsset.heading}</span></div>
                   <div className="asset-details-row"><span>Ignition</span><span>{liveDetailsAsset.ignition}</span></div>
                   <div className="asset-details-row"><span>Voltage</span><span>{liveDetailsAsset.powerVoltage || "—"}</span></div>
