@@ -13,9 +13,9 @@ export class ApiError extends Error {
 export async function apiFetch<T>(
   path: string,
   init: RequestInit = {},
-  opts?: { tenantId?: string; skipTenant?: boolean }
+  opts?: { tenantId?: string; skipTenant?: boolean; skipAuth?: boolean }
 ): Promise<T> {
-  const apiKey = await getApiKey();
+  const apiKey = opts?.skipAuth ? "" : await getApiKey();
   const tenantId = opts?.tenantId ?? (opts?.skipTenant ? "" : await getTenantId());
   const headers: Record<string, string> = {
     Accept: "application/json",

@@ -9,6 +9,7 @@ export const LOGIN_STRINGS = [
   "Sign in",
   "Welcome back",
   "Start a 14-day demo",
+  "VIVi Mobile (Android Version)",
   "Basic User access for 14 continuous days",
   "Sign in to {server}",
   "Use the same email and password as on desktop to access your fleet.",

@@ -6,6 +6,7 @@ const nl: Messages = {
   "Sign in": "Inloggen",
   "Welcome back": "Welkom terug",
   "Start a 14-day demo": "Start een demo van 14 dagen",
+  "VIVi Mobile (Android Version)": "VIVi Mobile (Android-versie)",
   "Basic User access for 14 continuous days": "Toegang als basisgebruiker gedurende 14 aaneengesloten dagen",
   "Sign in to {server}": "Inloggen bij {server}",
   "Use the same email and password as on desktop to access your fleet.":

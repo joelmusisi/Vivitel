@@ -6,6 +6,7 @@ const es: Messages = {
   "Sign in": "Iniciar sesión",
   "Welcome back": "Bienvenido de nuevo",
   "Start a 14-day demo": "Iniciar una demo de 14 días",
+  "VIVi Mobile (Android Version)": "VIVi Mobile (versión Android)",
   "Basic User access for 14 continuous days": "Acceso de Usuario básico durante 14 días seguidos",
   "Sign in to {server}": "Iniciar sesión en {server}",
   "Use the same email and password as on desktop to access your fleet.":

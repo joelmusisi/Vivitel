@@ -1,14 +1,30 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { login as apiLogin, refreshAuthMe } from "../api/auth";
-import { clearSession, getApiKey, getLastLoginEmail } from "../storage/session";
+import { login as apiLogin, refreshAuthMe, type AuthMeResponse } from "../api/auth";
+import { DEFAULT_SERVER, type ServerId } from "../config";
+import {
+  clearSession,
+  getApiKey,
+  getLastLoginEmail,
+  getServer,
+  getSiteName,
+  getTenantId,
+  setSiteName,
+  setTenantId
+} from "../storage/session";
 
 type AuthContextValue = {
   bootstrapping: boolean;
   signedIn: boolean;
   emailHint: string;
-  signIn: (email: string, password: string) => Promise<{ ok: true } | { ok: false; error: string }>;
+  serverHint: ServerId;
+  tenantId: string;
+  allowedTenants: string[];
+  siteName: string;
+  signIn: (email: string, password: string, server: ServerId) => Promise<{ ok: true } | { ok: false; error: string }>;
   signOut: () => Promise<void>;
   refresh: () => Promise<void>;
+  setActiveTenant: (tenantId: string) => Promise<void>;
+  setActiveSite: (siteName: string) => Promise<void>;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -17,42 +33,118 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [bootstrapping, setBootstrapping] = useState(true);
   const [signedIn, setSignedIn] = useState(false);
   const [emailHint, setEmailHint] = useState("");
+  const [serverHint, setServerHint] = useState<ServerId>(DEFAULT_SERVER);
+  const [tenantId, setTenantIdState] = useState("");
+  const [allowedTenants, setAllowedTenants] = useState<string[]>([]);
+  const [siteName, setSiteNameState] = useState("");
 
   const refresh = useCallback(async () => {
     const token = await getApiKey();
     if (!token) {
       setSignedIn(false);
+      setTenantIdState("");
+      setAllowedTenants([]);
+      setSiteNameState("");
       return;
     }
     const me = await refreshAuthMe();
+    if (me) {
+      const currentTenant = String(me.tenantId ?? (await getTenantId())).trim();
+      const allowed = Array.isArray(me.allowedTenants)
+        ? me.allowedTenants.map((value) => String(value ?? "").trim()).filter(Boolean)
+        : [];
+      if (currentTenant && !allowed.includes(currentTenant)) allowed.unshift(currentTenant);
+      setTenantIdState(currentTenant);
+      setAllowedTenants([...new Set(allowed)]);
+      setSiteNameState(await getSiteName());
+    }
     setSignedIn(Boolean(me));
   }, []);
 
   useEffect(() => {
     void (async () => {
       setEmailHint(await getLastLoginEmail());
+      setServerHint(await getServer());
       await refresh();
       setBootstrapping(false);
     })();
   }, [refresh]);
 
-  const signIn = useCallback(async (email: string, password: string) => {
-    const result = await apiLogin(email, password);
+  const signIn = useCallback(async (email: string, password: string, server: ServerId) => {
+    const result = await apiLogin(email, password, server);
     if (result.ok) {
+      await refresh();
       setSignedIn(true);
       setEmailHint(email);
+      setServerHint(server);
     }
     return result;
-  }, []);
+  }, [refresh]);
 
   const signOut = useCallback(async () => {
     await clearSession();
     setSignedIn(false);
+    setTenantIdState("");
+    setAllowedTenants([]);
+    setSiteNameState("");
+  }, []);
+
+  const setActiveTenant = useCallback(
+    async (nextTenantId: string) => {
+      const next = String(nextTenantId ?? "").trim();
+      if (next && !allowedTenants.includes(next)) {
+        throw new Error("You do not have access to that organisation.");
+      }
+      const me: AuthMeResponse | null = next ? await refreshAuthMe(next) : null;
+      if (next && !me) throw new Error("Could not switch organisation. Please try again.");
+      await setTenantId(next);
+      await setSiteName("");
+      setTenantIdState(String(me?.tenantId ?? next).trim());
+      setSiteNameState("");
+      if (me?.allowedTenants) {
+        const allowed = me.allowedTenants.map((value) => String(value ?? "").trim()).filter(Boolean);
+        if (next && !allowed.includes(next)) allowed.unshift(next);
+        setAllowedTenants([...new Set(allowed)]);
+      }
+    },
+    [allowedTenants]
+  );
+
+  const setActiveSite = useCallback(async (nextSiteName: string) => {
+    const next = String(nextSiteName ?? "").trim();
+    await setSiteName(next);
+    setSiteNameState(next);
   }, []);
 
   const value = useMemo(
-    () => ({ bootstrapping, signedIn, emailHint, signIn, signOut, refresh }),
-    [bootstrapping, signedIn, emailHint, signIn, signOut, refresh]
+    () => ({
+      bootstrapping,
+      signedIn,
+      emailHint,
+      serverHint,
+      tenantId,
+      allowedTenants,
+      siteName,
+      signIn,
+      signOut,
+      refresh,
+      setActiveTenant,
+      setActiveSite
+    }),
+    [
+      bootstrapping,
+      signedIn,
+      emailHint,
+      serverHint,
+      tenantId,
+      allowedTenants,
+      siteName,
+      signIn,
+      signOut,
+      refresh,
+      setActiveTenant,
+      setActiveSite
+    ]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

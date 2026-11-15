@@ -1,0 +1,36 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "frontend",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "--prefix",
+        "frontend",
+        "run",
+        "dev"
+      ],
+      "port": 3000,
+      "url": "http://127.0.0.1:3000"
+    },
+    {
+      "name": "frontend-authfix",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "--prefix",
+        "D:/Projects/Vivitel/vivi_telematic/.claude/worktrees/auth-stale-rights/frontend",
+        "exec",
+        "--",
+        "vite",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "3010",
+        "--strictPort"
+      ],
+      "cwd": "D:/Projects/Vivitel/vivi_telematic/.claude/worktrees/auth-stale-rights/frontend",
+      "port": 3010,
+      "url": "http://127.0.0.1:3010"
+    }
+  ]
+}

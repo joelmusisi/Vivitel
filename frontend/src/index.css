@@ -513,6 +513,14 @@ h1 {
   gap: 12px;
 }
 
+.auth-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  column-gap: 16px;
+}
+
 .auth-link {
   border: none;
   background: transparent;
@@ -521,6 +529,7 @@ h1 {
   font-weight: 700;
   font-size: 0.88rem;
   color: #2563eb;
+  text-decoration: none;
 }
 
 .auth-link:hover:not(:disabled) {

@@ -9,6 +9,7 @@ import {
   View
 } from "react-native";
 import { fetchAssets, type FleetAsset } from "../api/fleet";
+import { useAuth } from "../context/AuthContext";
 
 function assetLabel(asset: FleetAsset): string {
   return (
@@ -29,6 +30,7 @@ function assetSubtitle(asset: FleetAsset): string {
 }
 
 export default function AssetsScreen() {
+  const { siteName, tenantId } = useAuth();
   const [assets, setAssets] = useState<FleetAsset[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -41,7 +43,9 @@ export default function AssetsScreen() {
     setError("");
     try {
       const rows = await fetchAssets();
-      setAssets(rows);
+      setAssets(siteName
+        ? rows.filter((asset) => String(asset.site ?? "").trim().toLowerCase() === siteName.toLowerCase())
+        : rows);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Could not load assets.";
       setError(message);
@@ -49,11 +53,11 @@ export default function AssetsScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [siteName]);
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, tenantId]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

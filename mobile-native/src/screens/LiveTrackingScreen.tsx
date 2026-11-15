@@ -22,10 +22,12 @@ import {
   type LiveMapMarker
 } from "../api/liveTracking";
 import { assetDotStatusColor } from "../utils/assetStatus";
+import { useAuth } from "../context/AuthContext";
 
 const REFRESH_MS = 30_000;
 
 export default function LiveTrackingScreen() {
+  const { siteName, tenantId } = useAuth();
   const mapRef = useRef<MapView>(null);
   const [markers, setMarkers] = useState<LiveMapMarker[]>([]);
   const [loading, setLoading] = useState(true);
@@ -41,7 +43,7 @@ export default function LiveTrackingScreen() {
     else setLoading(true);
     setError("");
     try {
-      const result = await fetchLiveMapMarkers();
+      const result = await fetchLiveMapMarkers(siteName);
       setMarkers(result.markers);
       setDegraded(result.degraded);
       if (result.markers.length > 0) {
@@ -55,13 +57,13 @@ export default function LiveTrackingScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [siteName]);
 
   useEffect(() => {
     void load();
     const timer = setInterval(() => void load(true), REFRESH_MS);
     return () => clearInterval(timer);
-  }, [load]);
+  }, [load, tenantId]);
 
   const selected = useMemo(
     () => markers.find((marker) => marker.id === selectedId) ?? null,

@@ -61,7 +61,6 @@ export default function Login() {
   const [searchParams] = useSearchParams();
   const requestedServer = searchParams.get("server");
   const year = new Date().getFullYear();
-  const [mode, setMode] = useState<"ground" | "aerial">("ground");
   const [panel, setPanel] = useState<"signin" | "demo">("signin");
   const [name, setName] = useState("");
   const [organisation, setOrganisation] = useState("");
@@ -265,27 +264,6 @@ export default function Login() {
           </div>
 
           <>
-          <div className="auth-segment" role="tablist" aria-label={t("Portal mode")}>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "ground"}
-              className={`auth-segment-btn ${mode === "ground" ? "active" : ""}`}
-              onClick={() => setMode("ground")}
-            >
-              {t("Ground Fleet")}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "aerial"}
-              className={`auth-segment-btn ${mode === "aerial" ? "active" : ""}`}
-              onClick={() => setMode("aerial")}
-            >
-              {t("Aerial Ops")}
-            </button>
-          </div>
-
           <form onSubmit={onSubmit} className="auth-form">
             {panel === "demo" && (
               <>
@@ -430,22 +408,30 @@ export default function Login() {
                   : t("Signing in…")
                 : panel === "demo"
                   ? t("Create demo and sign in")
-                  : mode === "ground"
-                    ? t("Access Ground Dashboard →")
-                    : t("Access Aerial Dashboard →")}
+                  : t("Access Ground Dashboard →")}
             </button>
 
-            <button
-              type="button"
-              className="auth-link"
-              onClick={() => {
-                setError(null);
-                setNotice(null);
-                setPanel((current) => (current === "demo" ? "signin" : "demo"));
-              }}
-            >
-              {panel === "demo" ? t("Back to sign in") : t("Start a 14-day demo")}
-            </button>
+            <div className="auth-actions">
+              <button
+                type="button"
+                className="auth-link"
+                onClick={() => {
+                  setError(null);
+                  setNotice(null);
+                  setPanel((current) => (current === "demo" ? "signin" : "demo"));
+                }}
+              >
+                {panel === "demo" ? t("Back to sign in") : t("Start a 14-day demo")}
+              </button>
+              {panel === "signin" && (
+                <a
+                  className="auth-link"
+                  href="https://vivitel-mobile-app.s3.ca-east-006.backblazeb2.com/mobile-app/vivitel-mobile-direct.apk"
+                >
+                  {t("VIVi Mobile (Android Version)")}
+                </a>
+              )}
+            </div>
 
             <div className="auth-legal">
               {t("vivi Telematics Platform v{version} · System Status", { version: APP_VERSION })}

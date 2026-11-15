@@ -6,6 +6,7 @@ const zh: Messages = {
   "Sign in": "登录",
   "Welcome back": "欢迎回来",
   "Start a 14-day demo": "开始 14 天试用",
+  "VIVi Mobile (Android Version)": "VIVi Mobile（Android 版）",
   "Basic User access for 14 continuous days": "连续 14 天的基础用户权限",
   "Sign in to {server}": "登录 {server}",
   "Use the same email and password as on desktop to access your fleet.": "使用与电脑端相同的邮箱和密码访问您的车队。",

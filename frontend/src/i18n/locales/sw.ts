@@ -6,6 +6,7 @@ const sw: Messages = {
   "Sign in": "Ingia",
   "Welcome back": "Karibu tena",
   "Start a 14-day demo": "Anza majaribio ya siku 14",
+  "VIVi Mobile (Android Version)": "VIVi Mobile (toleo la Android)",
   "Basic User access for 14 continuous days": "Ufikiaji wa Mtumiaji wa Kawaida kwa siku 14 mfululizo",
   "Sign in to {server}": "Ingia kwenye {server}",
   "Use the same email and password as on desktop to access your fleet.":

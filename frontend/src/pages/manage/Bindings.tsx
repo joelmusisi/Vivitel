@@ -318,8 +318,8 @@ const defaultCanLibrary = [
 
 const createDefaultAdvancedSettings = (): AdvancedSettings => ({
   baseFeatureEnabled: true,
-  armingDelay: { hours: 0, minutes: 5, seconds: 0 },
-  standingDelay: { hours: 0, minutes: 2, seconds: 0 },
+  armingDelay: { hours: 0, minutes: 0, seconds: 30 },
+  standingDelay: { hours: 0, minutes: 0, seconds: 30 },
   tripStartCondition: "A driver is identified and the ignition is on",
   disarmOnlyWithDriver: false,
   ignitionWired: true,
