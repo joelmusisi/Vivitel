@@ -25,6 +25,8 @@ const fr: Messages = {
   "Password": "Mot de passe",
   "Requesting…": "Demande en cours…",
   "Forgot password?": "Mot de passe oublié ?",
+  "Reset password": "Réinitialiser le mot de passe",
+  "Contact support": "Contacter le support",
   "Hide password": "Masquer le mot de passe",
   "Show password": "Afficher le mot de passe",
   "Remember device": "Mémoriser cet appareil",
@@ -141,6 +143,7 @@ const fr: Messages = {
 
   // Navigation
   "FLEET OVERVIEW": "APERÇU DE LA FLOTTE",
+  "SUPPORT CENTRE": "CENTRE D'ASSISTANCE",
   "Command Center": "Centre de commande",
   "ACTIVITY TIMELINE": "CHRONOLOGIE D'ACTIVITÉ",
   "Trip Timeline": "Chronologie des trajets",

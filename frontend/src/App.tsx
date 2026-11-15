@@ -50,7 +50,7 @@ import {
   isMarketingPublicPath,
   moduleLabelForPath
 } from "./modules";
-import { APP_VERSION } from "./appVersion";
+import PageStatusBar from "./components/PageStatusBar";
 
 const USER_ADMIN_DETAIL_ROUTES: { path: string; title: string; description?: string }[] = [
   { path: "/Control/user-admin/users/create", title: "Create user", description: "User Admin" },
@@ -558,7 +558,7 @@ export function App() {
         <Route path="*" element={<PageShell title="Not Found" description="The requested page does not exist." />} />
       </Routes>
       </div>
-      <div className="app-version" aria-label={`Version ${APP_VERSION}`}>v{APP_VERSION}</div>
+      <PageStatusBar />
       {modal && (
         <div
           className="admin-modal-backdrop"

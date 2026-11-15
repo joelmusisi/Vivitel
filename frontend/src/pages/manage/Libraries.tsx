@@ -1,5 +1,5 @@
 import { notificationDisplayName } from "../../utils/notificationDisplayName";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import SortableColumnHeader from "../../components/SortableColumnHeader";
 import { useColumnSort } from "../../hooks/useColumnSort";
 import {
@@ -102,6 +102,7 @@ import {
   REQUIRED_MISSING_CLASS
 } from "../../utils/saveFeedback";
 import "../../index.css";
+import { onPageRefresh } from "../../utils/pageRefresh";
 
 const librarySections = [
   "CAN library",
@@ -163,6 +164,9 @@ export default function Libraries({
     !isFirmwareLibrary;
   const [openLibraryActions, setOpenLibraryActions] = useState<string | null>(null);
   const [editingNotification, setEditingNotification] = useState<NotificationRow | null>(null);
+  // Refresh must not throw away a notification that is being edited.
+  const editingNotificationRef = useRef<NotificationRow | null>(null);
+  editingNotificationRef.current = editingNotification;
   const [editingNotificationOriginal, setEditingNotificationOriginal] = useState<string | null>(null);
   const [notificationItems, setNotificationItems] = useState<NotificationRow[]>(notificationRows);
   const [filterText, setFilterText] = useState("");
@@ -862,9 +866,18 @@ export default function Libraries({
       void reloadScopedLibraries(true);
     };
     const unsubscribeScope = subscribeScopeChange(onContextChange);
+    // Footer Refresh: reload this scope's libraries, keeping what is on screen until the new data arrives.
+    const offPageRefresh = onPageRefresh(() => {
+      if (editingNotificationRef.current) {
+        showToast("Save or cancel the notification you are editing, then refresh.", "info");
+        return;
+      }
+      void reloadScopedLibraries(false);
+    });
     return () => {
       mounted = false;
       unsubscribeScope();
+      offPageRefresh();
     };
   }, []);
 

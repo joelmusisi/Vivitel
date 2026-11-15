@@ -25,6 +25,8 @@ const nl: Messages = {
   "Password": "Wachtwoord",
   "Requesting…": "Bezig met aanvragen…",
   "Forgot password?": "Wachtwoord vergeten?",
+  "Reset password": "Wachtwoord opnieuw instellen",
+  "Contact support": "Contact opnemen met support",
   "Hide password": "Wachtwoord verbergen",
   "Show password": "Wachtwoord tonen",
   "Remember device": "Dit apparaat onthouden",
@@ -141,6 +143,7 @@ const nl: Messages = {
 
   // Navigation
   "FLEET OVERVIEW": "VLOOTOVERZICHT",
+  "SUPPORT CENTRE": "SUPPORTCENTRUM",
   "Command Center": "Commandocentrum",
   "ACTIVITY TIMELINE": "ACTIVITEITENTIJDLIJN",
   "Trip Timeline": "Ritten-tijdlijn",

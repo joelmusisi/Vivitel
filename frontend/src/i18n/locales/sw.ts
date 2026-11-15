@@ -25,6 +25,8 @@ const sw: Messages = {
   "Password": "Nenosiri",
   "Requesting…": "Inaomba…",
   "Forgot password?": "Umesahau nenosiri?",
+  "Reset password": "Weka upya nenosiri",
+  "Contact support": "Wasiliana na usaidizi",
   "Hide password": "Ficha nenosiri",
   "Show password": "Onyesha nenosiri",
   "Remember device": "Kumbuka kifaa hiki",
@@ -141,6 +143,7 @@ const sw: Messages = {
 
   // Navigation
   "FLEET OVERVIEW": "MUHTASARI WA MAGARI",
+  "SUPPORT CENTRE": "KITUO CHA USAIDIZI",
   "Command Center": "Kituo cha amri",
   "ACTIVITY TIMELINE": "RATIBA YA SHUGHULI",
   "Trip Timeline": "Ratiba ya safari",

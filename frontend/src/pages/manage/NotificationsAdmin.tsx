@@ -34,6 +34,7 @@ import {
 import { toBrandDisplay } from "../../utils/brandLabels";
 import ScheduleDateTimePicker from "../../components/ScheduleDateTimePicker";
 import "../../index.css";
+import { usePageRefresh } from "../../utils/pageRefresh";
 
 type StoredAlertRule = {
   id: string;
@@ -209,6 +210,8 @@ export default function NotificationsAdmin() {
       setLoading(false);
     }
   };
+  // Footer Refresh: reload this page's data.
+  usePageRefresh(() => loadAlerts());
 
   useEffect(() => {
     void loadAlerts();

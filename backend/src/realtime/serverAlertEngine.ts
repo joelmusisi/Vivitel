@@ -13,7 +13,7 @@ import {
 } from "../shared/serverAlertRules";
 import { bindingCoversSiteEvent } from "../shared/siteNotificationScope";
 import { resolveUserAlertDeliveryFromParameters } from "../shared/notificationAlertDelivery";
-import { bindingHasExplicitRecipients, type UserAlertDispatchEnv } from "../shared/userAlertDispatch";
+import { bindingHasExplicitRecipients, readSiteNotificationLibraryRaw, type UserAlertDispatchEnv } from "../shared/userAlertDispatch";
 import { createVpsKvNamespace, routeOperationalD1ToVps } from "../shared/vpsWorkerStorage";
 import { tenantSeparatedKvKey } from "../shared/tenantAccess";
 import {
@@ -142,9 +142,11 @@ export class ServerAlertEngine {
     const cacheKey = `${tenantId}|${site.toLowerCase()}`;
     const hit = this.siteRules.get(cacheKey);
     if (fresh(hit)) return hit!.value;
-    const kv = this.scopedEnv(tenantId).ViviTEL;
+    const scoped = this.scopedEnv(tenantId);
+    const kv = scoped.ViviTEL;
     const value = Promise.all([
-      kv.get(buildScopedKvKey("libraries:notification", tenantId, site)),
+      // Where the app saves it (VPS realtime store), worker KV as fallback.
+      readSiteNotificationLibraryRaw(scoped, tenantId, site),
       kv.get(tenantSeparatedKvKey("libraries:parameters", tenantId)).then((own) => own ?? kv.get("libraries:parameters")),
       this.loadBindings(tenantId)
     ])

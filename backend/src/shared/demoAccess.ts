@@ -410,7 +410,7 @@ export function buildDemoOnboardingMessages(input: {
     `Our support team has been asked to follow up. You can also reach care@vivitelematics.com.\n\n` +
     `Vivi Telematics\n`;
   const supportText =
-    `A demo account has signed in and needs onboarding follow-up.\n\n` +
+    `A new demo account has been created and needs onboarding follow-up.\n\n` +
     `Name: ${name}\n` +
     `Email: ${email}\n` +
     `Access started: ${started}\n` +

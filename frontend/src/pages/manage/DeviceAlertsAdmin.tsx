@@ -40,6 +40,7 @@ import { readActiveSiteName } from "../../utils/tenantContext";
 import { filterRecordsForActiveSelection, siteScopesMatch } from "../../utils/scopeStorage";
 import { showToast } from "../../utils/toast";
 import "../../index.css";
+import { usePageRefresh } from "../../utils/pageRefresh";
 
 type RecipientEntry = {
   name: string;
@@ -389,6 +390,8 @@ export default function DeviceAlertsAdmin() {
       setLoading(false);
     }
   };
+  // Footer Refresh: reload this page's data.
+  usePageRefresh(() => loadRows());
 
   const loadWizardOptions = async () => {
     setOptionsLoading(true);

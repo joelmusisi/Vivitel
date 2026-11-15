@@ -7,7 +7,8 @@ import {
 } from "./notificationAlertDelivery";
 
 describe("notificationAlertDelivery (backend)", () => {
-  it("does not configure Traccar notificators", () => {
+  it("gives Traccar a named channel, because an empty one drops devices at login", () => {
+    expect(TRACCAR_USER_ALERT_NOTIFICATORS).toBe("web");
     expect(
       buildTraccarNotificatorsFromPayload({
         parameters: {

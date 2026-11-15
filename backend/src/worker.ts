@@ -24,6 +24,15 @@ import {
   type DemoPublicStatus
 } from "./shared/demoAccess";
 import {
+  LOCKED_MESSAGE,
+  clearLoginLock,
+  isLocked,
+  readLoginLock,
+  recordFailedSignin,
+  wrongPasswordMessage,
+  type LockKv
+} from "./shared/loginLockout";
+import {
   ensureStandardRolesForTenant,
   isAdminLikeRoleName,
   isAdvancedLikeRoleName,
@@ -33,6 +42,7 @@ import {
   isStandardRoleName,
   isSupportLikeRoleName
 } from "./shared/standardRoles";
+import { TRACCAR_USER_ALERT_NOTIFICATORS } from "./shared/notificationAlertDelivery";
 import { mergeRolePermissionRows } from "./shared/buttonPermissions";
 import { filterHierarchyForActorScope, validateAssignmentForRoleScope, validateAssignmentWithinActorAccess, tenantIdsWithinActorAccess, sitesWithinActorAccessForTenant, isActorAdminScope, resolveRoleScopeRules, canManageHierarchyLevel, type HierarchyAction, type HierarchySegment } from "./shared/roleScopeRules";
 import { handleHomeDashboardRequest } from "./shared/homeDashboardService";
@@ -1918,7 +1928,7 @@ const buildTraccarNotificationPayload = (bindingId: string, payload: Record<stri
     type: resolveType(),
     description,
     always: false,
-    notificators: "",
+    notificators: TRACCAR_USER_ALERT_NOTIFICATORS,
     commandId: 0,
     calendarId: 0,
     attributes: {
@@ -4100,6 +4110,111 @@ async function actorCanActivateDemo(env: Env, actorUserId: string) {
   return false;
 }
 
+/** Sign-in lockout state lives in the global KV key auth:login-lock:<email>. */
+function loginLockKv(env: Env): LockKv {
+  return {
+    get: (key) => kvGetSafe(env, key),
+    put: (key, value, ttlSeconds) => kvPutSafe(env, key, value, ttlSeconds),
+    delete: async (key) => {
+      try {
+        await env.ViviTEL.delete(key);
+      } catch {
+        // A lock that cannot be cleared still clears on the next successful reset.
+      }
+    }
+  };
+}
+
+/** 423 Locked: the account needs a password reset or Customer Service to sign in again. */
+function lockedResponse() {
+  return json({ error: LOCKED_MESSAGE, locked: true, supportEmail: "support@vivitelematics.com" }, { status: 423 });
+}
+
+function failedSigninResponse(result: { locked: boolean; remaining: number }) {
+  if (result.locked) return lockedResponse();
+  return json({ error: wrongPasswordMessage(result.remaining), remainingAttempts: result.remaining }, { status: 401 });
+}
+
+/**
+ * Support Centre staff: the platform admin login, plus everyone on the support agent roster
+ * (Own Support or Admin role, the same people the Agents tab and the ticket "Assigned to" list show).
+ * Email tickets and live chat are for these people only. Trial accounts never count.
+ */
+async function resolveSupportDeskAgent(request: Request, env: Env): Promise<{ id: string; name: string; email: string } | null> {
+  const principal = await getPrincipal(request, env);
+  if (principal.kind === "admin") {
+    const email = (await getAdminEmail(env)) || "";
+    return { id: "admin", name: "Administrator", email };
+  }
+  if (principal.kind !== "user") return null;
+  const session = await getUserSessionPayload(env, principal.token);
+  if (session?.impersonatedBy) return null;
+  if (await actorIsUnactivatedDemo(env, principal.userId)) return null;
+  const roster = await readOwnSupportAgents(env);
+  const me = roster.find((agent) => agent.id === principal.userId);
+  if (!me) return null;
+  return { id: me.id, name: me.name || me.email || "Support agent", email: me.email || "" };
+}
+
+/** Assigning a ticket: only to someone on the Own Support / Admin roster; the name comes from the roster, not the caller. */
+async function checkedTicketAssignment(env: Env, rawBody: string): Promise<{ body: string } | { error: string }> {
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
+  } catch {
+    return { error: "Invalid JSON body." };
+  }
+  if (!("assigneeId" in parsed)) return { body: rawBody };
+  const assigneeId = String(parsed.assigneeId ?? "").trim();
+  if (!assigneeId) return { body: JSON.stringify({ ...parsed, assigneeId: null, assigneeName: null }) };
+  // The platform admin login handles tickets as "admin" (the same id its replies and closures carry).
+  if (assigneeId === "admin") return { body: JSON.stringify({ ...parsed, assigneeId: "admin", assigneeName: "Administrator" }) };
+  const agent = (await readOwnSupportAgents(env)).find((row) => row.id === assigneeId);
+  if (!agent) return { error: "Tickets can only be assigned to someone with Own Support or Admin rights." };
+  return { body: JSON.stringify({ ...parsed, assigneeId: agent.id, assigneeName: agent.name || agent.email }) };
+}
+
+/** Forward a Support Centre request to the VPS ticket store with the service key and the checked agent. */
+async function proxySupportTicketRequest(
+  request: Request,
+  env: Env,
+  agent: { id: string; name: string; email: string },
+  vpsPath: string,
+  search: string,
+  bodyOverride?: string
+): Promise<Response> {
+  const origin = resolveVpsOrigin(env);
+  const apiKey = String(env.API_KEY ?? env.API_KEY_PERMANENT ?? "").trim();
+  if (!origin || !apiKey) return serviceUnavailable({ error: "Support ticket storage (VPS) is not configured." });
+  const headers = new Headers({
+    "x-api-key": apiKey,
+    "x-vivi-support-agent": btoa(unescape(encodeURIComponent(JSON.stringify(agent))))
+  });
+  let body: string | undefined;
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    body = bodyOverride ?? (await request.text());
+    headers.set("content-type", "application/json");
+  }
+  try {
+    const upstream = await fetch(`${origin}${vpsPath}${search}`, { method: request.method, headers, body });
+    // The app calls api.vivitelematics.ca from us.vivitelematics.ca, so this streamed response needs CORS itself
+    // (ensureCorsHeaders leaves responses alone when `webSocket` is null, which is every normal Response).
+    const out = new Headers({
+      "access-control-allow-origin": "*",
+      "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+      "access-control-allow-headers": CORS_ALLOW_HEADERS
+    });
+    for (const name of ["content-type", "content-disposition", "x-content-type-options"]) {
+      const value = upstream.headers.get(name);
+      if (value) out.set(name, value);
+    }
+    out.set("cache-control", "no-store");
+    return new Response(upstream.body, { status: upstream.status, headers: out });
+  } catch (error) {
+    return serviceUnavailable({ error: `Support ticket storage is unreachable: ${String((error as any)?.message ?? error)}` });
+  }
+}
+
 const DEMO_SWEEP_PREFIX = "vivi:demo-access:";
 
 /**
@@ -4113,6 +4228,7 @@ async function sweepDemoAccounts(env: Env) {
   const nowIso = new Date(nowMs).toISOString();
   let suspended = 0;
   let revoked = 0;
+  let mailed = 0;
   for (const prefix of prefixes) {
     for (const key of await kvListSafe(env, prefix)) {
       const userId = key.slice(key.lastIndexOf(":") + 1).trim();
@@ -4135,12 +4251,21 @@ async function sweepDemoAccounts(env: Env) {
           await kvPutSafe(env, `${DEMO_SWEEP_PREFIX}${userId}`, JSON.stringify(markDemoSharedHierarchyRevoked(record, nowIso)));
           revoked += 1;
         }
+        // Onboarding mail that failed at signup (or older signups that never signed in): retry while the trial runs.
+        if (!record.activatedAt && !demoBlocksAccess(record, nowMs) && record.startedAt) {
+          const latest = (await loadDemoRecord(demoKv(env), userId)) ?? record;
+          const send = await claimDemoOnboardingMail(env, latest, nowMs);
+          if (send) {
+            const result = await send();
+            if (result.clientSent || result.supportSent) mailed += 1;
+          }
+        }
       } catch (error) {
         console.warn("[demo-sweep] user", userId, error);
       }
     }
   }
-  if (suspended || revoked) console.log("[demo-sweep]", JSON.stringify({ suspended, revoked, checked: seen.size }));
+  if (suspended || revoked || mailed) console.log("[demo-sweep]", JSON.stringify({ suspended, revoked, mailed, checked: seen.size }));
 }
 
 async function resolveSharedDemoPath(env: Env, region: string): Promise<SharedDemoPath> {
@@ -4309,74 +4434,92 @@ async function validateUserSession(env: Env, token: string) {
   return true;
 }
 
-function queueDemoOnboardingMail(ctx: ExecutionContext, env: Env, record: DemoAccessRecord, claim: { sendClient: boolean; sendSupport: boolean }) {
+/**
+ * Welcome mail to the new account and a heads-up to the support inboxes.
+ * Sent at signup; login and the cron sweep retry anything that did not go out.
+ */
+async function sendDemoOnboardingMail(env: Env, record: DemoAccessRecord, claim: { sendClient: boolean; sendSupport: boolean }) {
   const supportEmails = parseSupportNotifyEmails(String(env.DEMO_SUPPORT_NOTIFY_EMAILS ?? ""));
-  ctx.waitUntil((async () => {
-    const fromEmail = String(env.MAIL_FROM ?? "").trim();
-    const fromName = String(env.MAIL_FROM_NAME ?? env.APP_NAME ?? "Vivi Telematics").trim();
-    const resendKey = String(env.RESEND_API_KEY ?? "").trim();
-    const base = String(env.APP_BASE_URL ?? "https://us.vivitelematics.ca").trim().replace(/\/$/, "");
-    const messages = buildDemoOnboardingMessages({
-      name: record.name,
-      email: record.email,
-      startedAt: record.startedAt ?? "",
-      expiresAt: record.expiresAt ?? "",
-      signInUrl: `${base}/login`
-    });
-    let clientSent = false;
-    let supportSent = false;
-    if (fromEmail && resendKey) {
-      if (claim.sendClient && record.email) {
+  const fromEmail = String(env.MAIL_FROM ?? "").trim();
+  const fromName = String(env.MAIL_FROM_NAME ?? env.APP_NAME ?? "Vivi Telematics").trim();
+  const resendKey = String(env.RESEND_API_KEY ?? "").trim();
+  const base = String(env.APP_BASE_URL ?? "https://us.vivitelematics.ca").trim().replace(/\/$/, "");
+  const messages = buildDemoOnboardingMessages({
+    name: record.name,
+    email: record.email,
+    startedAt: record.startedAt ?? "",
+    expiresAt: record.expiresAt ?? "",
+    signInUrl: `${base}/login`
+  });
+  let clientSent = false;
+  let supportSent = false;
+  if (!fromEmail || !resendKey) {
+    console.error("[demo-mail] MAIL_FROM or RESEND_API_KEY is not configured; onboarding mail not sent for", record.userId);
+  } else {
+    if (claim.sendClient && record.email) {
+      try {
+        await sendResendEmail({
+          apiKey: resendKey,
+          to: record.email,
+          from: fromEmail,
+          fromName,
+          subject: messages.client.subject,
+          text: messages.client.text
+        });
+        clientSent = true;
+      } catch (error) {
+        console.error("[demo-mail] welcome mail failed for", record.userId, String((error as any)?.message ?? error));
+      }
+    }
+    if (claim.sendSupport) {
+      if (!supportEmails.length) console.error("[demo-mail] DEMO_SUPPORT_NOTIFY_EMAILS has no valid address");
+      // One bad inbox must not stop the others. Counted as sent once any inbox has it, so a retry
+      // does not send duplicates to the inboxes that already got it.
+      for (const to of supportEmails) {
         try {
           await sendResendEmail({
             apiKey: resendKey,
-            to: record.email,
+            to,
             from: fromEmail,
             fromName,
-            subject: messages.client.subject,
-            text: messages.client.text
+            subject: messages.support.subject,
+            text: messages.support.text,
+            replyTo: record.email || undefined
           });
-          clientSent = true;
-        } catch {
-          clientSent = false;
-        }
-      }
-      if (claim.sendSupport && supportEmails.length) {
-        try {
-          for (const to of supportEmails) {
-            await sendResendEmail({
-              apiKey: resendKey,
-              to,
-              from: fromEmail,
-              fromName,
-              subject: messages.support.subject,
-              text: messages.support.text,
-              replyTo: record.email || undefined
-            });
-          }
           supportSent = true;
-        } catch {
-          supportSent = false;
+        } catch (error) {
+          console.error("[demo-mail] support notice failed for", record.userId, String((error as any)?.message ?? error));
         }
       }
     }
-    try {
-      const latest = (await loadDemoRecord(demoKv(env), record.userId)) ?? record;
-      const marked = markDemoNotificationResult(
-        latest,
-        {
-          attemptedClient: claim.sendClient,
-          attemptedSupport: claim.sendSupport,
-          clientSent,
-          supportSent
-        },
-        new Date().toISOString()
-      );
-      await saveDemoRecord(demoKv(env), marked);
-    } catch {
-      // The claim expires and the next login can retry.
-    }
-  })());
+  }
+  try {
+    const latest = (await loadDemoRecord(demoKv(env), record.userId)) ?? record;
+    const marked = markDemoNotificationResult(
+      latest,
+      {
+        attemptedClient: claim.sendClient,
+        attemptedSupport: claim.sendSupport,
+        clientSent,
+        supportSent
+      },
+      new Date().toISOString()
+    );
+    await saveDemoRecord(demoKv(env), marked);
+  } catch (error) {
+    // The claim expires; the next login or cron sweep retries.
+    console.warn("[demo-mail] could not record send result for", record.userId, error);
+  }
+  return { clientSent, supportSent };
+}
+
+/** Claim any unsent onboarding mail for this record and send it. Returns null when nothing was due. */
+async function claimDemoOnboardingMail(env: Env, record: DemoAccessRecord, nowMs: number) {
+  const supportConfigured = parseSupportNotifyEmails(String(env.DEMO_SUPPORT_NOTIFY_EMAILS ?? "")).length > 0;
+  const claim = claimDemoNotifications(record, nowMs, { supportConfigured });
+  if (!claim.sendClient && !claim.sendSupport) return null;
+  await saveDemoRecord(demoKv(env), claim.record);
+  return () => sendDemoOnboardingMail(env, claim.record, claim);
 }
 
 type Principal =
@@ -9150,6 +9293,57 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         if (platformResponse) return platformResponse;
       }
 
+      // Is the signed-in person Support Centre staff? (Shows/hides tickets, live chat and agents in the app.)
+      if (url.pathname === "/support/desk-access") {
+        if (request.method !== "GET") return badRequest("Use GET.", 405);
+        const principal = await getPrincipal(request, env);
+        if (principal.kind === "none") return unauthorized();
+        const agent = await resolveSupportDeskAgent(request, env);
+        return json({ staff: Boolean(agent), agent: agent ? { id: agent.id, name: agent.name } : null });
+      }
+
+      // Live chat is for the support / admin team only; customers contact support@ by email instead.
+      if (url.pathname === "/support/chat" || url.pathname.startsWith("/support/chat/")) {
+        const principal = await getPrincipal(request, env);
+        if (principal.kind === "none") return unauthorized();
+        if (!(await resolveSupportDeskAgent(request, env))) {
+          return json({ error: "Live chat is available to the support and admin team only." }, { status: 403 });
+        }
+      }
+
+      // Support Centre email tickets (support@ mailbox), stored on the VPS.
+      const supportTicketMatch = url.pathname.match(
+        /^\/support\/(?:tickets(?:\/([A-Za-z0-9-]{1,64})(?:\/(reply|note|close))?)?|tickets-status|tickets-poll|ticket-attachments\/([A-Za-z0-9-]{1,64}))$/
+      );
+      if (supportTicketMatch) {
+        const agent = await resolveSupportDeskAgent(request, env);
+        if (!agent) return unauthorized();
+        const [, ticketId, action, attachmentId] = supportTicketMatch;
+        const method = request.method.toUpperCase();
+        let vpsPath = "";
+        if (url.pathname === "/support/tickets-status" && method === "GET") vpsPath = "/operational/support/status";
+        else if (url.pathname === "/support/tickets-poll" && method === "POST") vpsPath = "/operational/support/poll";
+        else if (attachmentId && method === "GET") vpsPath = `/operational/support/attachments/${attachmentId}`;
+        else if (!ticketId && url.pathname === "/support/tickets" && method === "GET") vpsPath = "/operational/support/tickets";
+        else if (ticketId && !action && (method === "GET" || method === "PATCH")) vpsPath = `/operational/support/tickets/${ticketId}`;
+        else if (ticketId && action && method === "POST") vpsPath = `/operational/support/tickets/${ticketId}/${action}`;
+        if (!vpsPath) return badRequest("Unsupported support ticket request.", 405);
+        let bodyOverride: string | undefined;
+        if (method === "PATCH") {
+          const checked = await checkedTicketAssignment(env, await request.text());
+          if ("error" in checked) return badRequest(checked.error);
+          bodyOverride = checked.body;
+        }
+        return proxySupportTicketRequest(
+          request,
+          env,
+          agent,
+          vpsPath,
+          vpsPath === "/operational/support/tickets" ? url.search : "",
+          bodyOverride
+        );
+      }
+
       const supportAgentHeartbeatMatch = url.pathname.match(/^\/support\/agents\/([^/]+)\/heartbeat$/);
       if (supportAgentHeartbeatMatch) {
         const auth = await requireApiKey(request, env);
@@ -9778,6 +9972,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         const id = uuid();
         const now = new Date().toISOString();
         const passwordHash = await hashPassword(password);
+        let signupRecord: DemoAccessRecord | null = null;
         try {
           await env.VIVI_D1
             .prepare(
@@ -9824,23 +10019,21 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             { mode: "merge" }
           );
           // The 14 days start now, whether or not the account ever signs in.
-          await saveDemoRecord(
-            demoKv(env),
-            startDemoTrial(
-              createPendingDemoRecord({
-                userId: id,
-                email,
-                name,
-                nowIso: now,
-                organisationName,
-                dealerName,
-                databaseName,
-                siteName,
-                personalTenantId: tenantId
-              }),
-              Date.parse(now)
-            )
+          signupRecord = startDemoTrial(
+            createPendingDemoRecord({
+              userId: id,
+              email,
+              name,
+              nowIso: now,
+              organisationName,
+              dealerName,
+              databaseName,
+              siteName,
+              personalTenantId: tenantId
+            }),
+            Date.parse(now)
           );
+          await saveDemoRecord(demoKv(env), signupRecord);
           await syncDemoHierarchyAccess(env, id, resolveLoginRegion(request, parsed.value?.region));
         } catch (error) {
           try {
@@ -9855,6 +10048,16 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             return json({ error: "An account with this email already exists. Sign in instead." }, { status: 409 });
           }
           return serviceUnavailable({ error: "Demo signup could not be completed. Try again." });
+        }
+        // Welcome mail to the new account and the support notice go out now, not at first sign-in.
+        if (signupRecord) {
+          try {
+            const send = await claimDemoOnboardingMail(env, signupRecord, Date.now());
+            if (send) ctx.waitUntil(send().catch((error) => console.error("[demo-mail] signup send failed", id, error)));
+          } catch (error) {
+            // The account exists. Login or the cron sweep retries the mail.
+            console.error("[demo-mail] could not queue signup mail for", id, error);
+          }
         }
         return json({ ok: true, message: "Demo account created. Your 14 days have started. Sign in to begin." });
       }
@@ -9875,8 +10078,12 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             if (!storedHash && !configuredPlain) {
               return serviceUnavailable({ error: "Admin password is not configured. Use forgot password to set it." });
             }
+            // 3 wrong passwords in a row lock the account until a password reset.
+            const lockKv = loginLockKv(env);
+            if (isLocked(await readLoginLock(lockKv, email))) return lockedResponse();
             const ok = await verifyAdminPassword(env, password);
-            if (!ok) return unauthorized();
+            if (!ok) return failedSigninResponse(await recordFailedSignin(lockKv, email));
+            await clearLoginLock(lockKv, email);
             const region = resolveLoginRegion(request, parsed.value?.region);
             const token = await createAdminSession(env, region);
             return json({ ok: true, token });
@@ -9894,8 +10101,12 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           const accountStatus = String((found as any).status ?? "").trim().toLowerCase();
           if (accountStatus !== "active" && accountStatus !== "suspended") return unauthorized();
 
+          // 3 wrong passwords in a row lock the account until a password reset.
+          const lockKv = loginLockKv(env);
+          if (isLocked(await readLoginLock(lockKv, email))) return lockedResponse();
           const ok = await verifyPassword(password, String((found as any).passwordHash ?? ""));
-          if (!ok) return unauthorized();
+          if (!ok) return failedSigninResponse(await recordFailedSignin(lockKv, email));
+          await clearLoginLock(lockKv, email);
           if (accountStatus === "suspended") {
             const suspendedRecord = await loadDemoRecord(demoKv(env), String((found as any).id ?? ""));
             if (suspendedRecord && !suspendedRecord.activatedAt) {
@@ -9975,15 +10186,12 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             }
           }
           if (demoAdvance.record?.startedAt) {
-            const supportConfigured = parseSupportNotifyEmails(String(env.DEMO_SUPPORT_NOTIFY_EMAILS ?? "")).length > 0;
-            const claim = claimDemoNotifications(demoAdvance.record, nowMs, { supportConfigured });
-            if (claim.sendClient || claim.sendSupport) {
-              try {
-                await saveDemoRecord(demoKv(env), claim.record);
-                queueDemoOnboardingMail(ctx, env, claim.record, claim);
-              } catch {
-                // Login still succeeds. The next sign-in can send the onboarding mail.
-              }
+            try {
+              const send = await claimDemoOnboardingMail(env, demoAdvance.record, nowMs);
+              if (send) ctx.waitUntil(send().catch((error) => console.error("[demo-mail] login send failed", userId, error)));
+            } catch (error) {
+              // Login still succeeds. The next sign-in or cron sweep can send the onboarding mail.
+              console.error("[demo-mail] could not queue login mail for", userId, error);
             }
           }
           try {
@@ -11678,7 +11886,10 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             if (!userId) return badRequest("Reset link is invalid or expired.");
 
             await ensureRbacSchema(env);
-            const existing = await env.VIVI_D1.prepare(`SELECT id FROM rbac_users WHERE id = ?1`).bind(userId).first();
+            const existing = await env.VIVI_D1
+              .prepare(`SELECT id, email FROM rbac_users WHERE id = ?1`)
+              .bind(userId)
+              .first<{ id: string; email: string }>();
             if (!existing) return badRequest("Reset link is invalid or expired.");
 
             const formatted = await hashPassword(newPassword);
@@ -11690,6 +11901,8 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
               .bind(userId, formatted, now)
               .run();
             await deleteAuthResetToken(env, token, resetRecord.kind);
+            // A completed reset unlocks an account locked by failed sign-ins.
+            if (existing.email) await clearLoginLock(loginLockKv(env), String(existing.email));
 
             const sessionToken = await createUserSession(env, userId);
             return json({
@@ -11721,6 +11934,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             });
           }
           await deleteAuthResetToken(env, token, "admin");
+          await clearLoginLock(loginLockKv(env), email);
 
           const sessionToken = await createAdminSession(env);
           return json({ ok: true, token: sessionToken });

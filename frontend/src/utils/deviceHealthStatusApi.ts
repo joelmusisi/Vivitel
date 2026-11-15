@@ -12,7 +12,8 @@ import {
   loadGpsIotLiveDevices,
   type TraccarDevice
 } from "./api";
-import { isGpsIotServer } from "./regionServers";
+import { isCms808Server, isGpsIotServer } from "./regionServers";
+import { findNotificationFaults, type NotificationFault, type TraccarNotificationRecord } from "./traccarNotificationFaults";
 import { readActiveSiteName } from "./tenantContext";
 import { NO_SITE_LABEL, normalizeImei, type RawEvent, type RawPosition } from "./deviceHealthStatus";
 import { resolveAssetSiteName } from "./selectionScope";
@@ -205,6 +206,41 @@ export async function runLimited<T>(items: T[], limit: number, job: (item: T) =>
     }
   };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+}
+
+/**
+ * Notification faults per IMEI, read-only. Devices are only queried one by one when the server has
+ * a faulty notification, so a healthy server costs two calls. Only this tenant's rows are returned.
+ * Not used on the CMS 808 server, which has no Traccar notifications.
+ */
+export async function loadNotificationFaults(rows: FleetDeviceRow[]): Promise<Map<string, NotificationFault[]>> {
+  const faultsByImei = new Map<string, NotificationFault[]>();
+  if (isCms808Server()) return faultsByImei;
+  const devices = rows.filter((row) => row.device && row.source !== "cmsv6");
+  if (!devices.length) return faultsByImei;
+
+  const [allBody, channelsBody] = await Promise.all([
+    proxyGet<unknown>("/notifications?all=true").catch(() => null),
+    proxyGet<unknown>("/notifications/notificators").catch(() => null)
+  ]);
+  const body = allBody ?? (await proxyGet<unknown>("/notifications").catch(() => null));
+  const channels = asArray<{ type?: string }>(channelsBody)
+    .map((row) => String(row?.type ?? "").trim())
+    .filter(Boolean);
+  const faults = findNotificationFaults(asArray<TraccarNotificationRecord>(body), channels.length ? new Set(channels) : null);
+  if (!faults.length) return faultsByImei;
+
+  const always = faults.filter((fault) => fault.always);
+  const faultById = new Map(faults.map((fault) => [fault.id, fault]));
+  await runLimited(devices, 6, async (row) => {
+    const linkedBody = await proxyGet<unknown>(`/notifications?deviceId=${encodeURIComponent(String(row.device!.id))}`).catch(() => null);
+    const linked = asArray<TraccarNotificationRecord>(linkedBody)
+      .map((record) => faultById.get(Number(record.id)))
+      .filter((fault): fault is NotificationFault => Boolean(fault) && !fault!.always);
+    const deviceFaults = [...always, ...linked];
+    if (deviceFaults.length) faultsByImei.set(row.imei, deviceFaults);
+  });
+  return faultsByImei;
 }
 
 export const DEVICE_HEALTH_PAGE_PATH = "/Control/config/Vivi-d-Track-configuration";

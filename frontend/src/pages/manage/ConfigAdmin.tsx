@@ -64,6 +64,7 @@ import { siteScopeToken } from "../../utils/scopeIsolation";
 import { readUserPrefJson, writeUserPrefJson } from "../../utils/userAppPrefs";
 import { formatAssetDescription } from "../../utils/hierarchyDisplay";
 import "../../index.css";
+import { PAGE_REFRESH_EVENT, onPageRefresh } from "../../utils/pageRefresh";
 
 type AdminRow = { id: string; cells: string[]; status?: string };
 type TenantAsset = Record<string, unknown>;
@@ -1149,10 +1150,13 @@ export default function ConfigAdmin() {
     };
     window.addEventListener("vivi:orgchange", handleScopeChange);
     window.addEventListener("vivi:contextchange", handleScopeChange);
+    // Footer Refresh: reload the configuration groups list.
+    const offPageRefresh = onPageRefresh(handleScopeChange);
     return () => {
       mounted = false;
       window.removeEventListener("vivi:orgchange", handleScopeChange);
       window.removeEventListener("vivi:contextchange", handleScopeChange);
+      offPageRefresh();
     };
   }, [location.pathname]);
 
@@ -1291,7 +1295,8 @@ export default function ConfigAdmin() {
         });
     };
     reload();
-    const events = ["vivi:orgchange", "vivi:contextchange", "vivi:bindingschange", "vivi:notificationLibraryUpdated"];
+    // Also reloads on the footer Refresh (PAGE_REFRESH_EVENT; the groups effect registers the button).
+    const events = ["vivi:orgchange", "vivi:contextchange", "vivi:bindingschange", "vivi:notificationLibraryUpdated", PAGE_REFRESH_EVENT];
     for (const name of events) window.addEventListener(name, reload);
     return () => {
       mounted = false;

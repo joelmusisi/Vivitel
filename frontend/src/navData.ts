@@ -88,7 +88,7 @@ export const AnalyzeNav: NavItem[] = [
 
 export const TrackNav: NavItem[] = [
   {
-    title: "FLEET OVERVIEW",
+    title: "SUPPORT CENTRE",
     items: [{ label: "Command Center", path: "/Track/overview/fleet" }]
   },
   {

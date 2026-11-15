@@ -19,6 +19,8 @@ const sqlite = new Database(":memory:");
 const kv = new Map<string, string>();
 const hierarchies = new Map<string, unknown>();
 const mail: Array<{ to: string; subject: string }> = [];
+let failResend = false;
+const supportCalls: Array<{ key: string; agent: any; search: string }> = [];
 kv.set(RBAC_VPS_MIGRATION_MARKER_KEY, "1");
 
 function runSql(rawSql: string, rawParams: unknown[]) {
@@ -98,6 +100,13 @@ async function fakeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
           }
           return json({ hierarchy: hierarchies.get(region) ?? null });
         }
+        case "/operational/support/tickets":
+          supportCalls.push({
+            key: request.headers.get("x-api-key") ?? "",
+            agent: JSON.parse(Buffer.from(request.headers.get("x-vivi-support-agent") ?? "", "base64").toString("utf8") || "null"),
+            search: url.search
+          });
+          return json({ tickets: [], total: 0, counts: {} });
         case "/operational/kv/delete":
           kv.delete(String(body.key));
           return json({ ok: true });
@@ -116,6 +125,7 @@ async function fakeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
     return json({ error: "not found" }, 404);
   }
   if (url.hostname === "api.resend.com") {
+    if (failResend) return json({ message: "resend down" }, 500);
     const body: any = await request.json().catch(() => ({}));
     mail.push({ to: String(body.to), subject: String(body.subject) });
     return json({ id: "mail" });
@@ -165,7 +175,7 @@ async function call(path: string, options: { method?: string; body?: unknown; ke
   } catch {
     body = text;
   }
-  return { status: response.status, body };
+  return { status: response.status, body, headers: response.headers };
 }
 
 const at = (ms: number) => {
@@ -220,8 +230,61 @@ describe("demo trial end to end", { timeout: 120_000 }, () => {
     const record = JSON.parse(kv.get(`vivi:demo-access:${userId("ada@client.test")}`)!);
     expect(record.startedAt).toBe(new Date(START).toISOString());
     expect(Date.parse(record.expiresAt) - START).toBe(14 * DAY);
-    // Cy signs up the same day and never signs in.
+    // Welcome mail and the support notice go out at signup, before any sign-in.
+    expect(mail.filter((m) => m.to === "ada@client.test")).toHaveLength(1);
+    expect(mail.filter((m) => m.to === "care@vivi.test" && m.subject.includes("ada@client.test"))).toHaveLength(1);
+    expect(JSON.parse(kv.get(`vivi:demo-access:${userId("ada@client.test")}`)!).clientEmailSentAt).toBeTruthy();
+    // Cy signs up the same day and never signs in, but still gets the mail.
     expect((await signup("cy@client.test", "Cy")).status).toBe(200);
+    expect(mail.some((m) => m.to === "cy@client.test")).toBe(true);
+    expect(mail.some((m) => m.to === "care@vivi.test" && m.subject.includes("cy@client.test"))).toBe(true);
+  });
+
+  it("retries onboarding mail that failed at signup on the next cron sweep", async () => {
+    failResend = true;
+    expect((await signup("eve@client.test", "Eve")).status).toBe(200);
+    expect(mail.some((m) => m.to === "eve@client.test")).toBe(false);
+    failResend = false;
+    // Past the claim window, the sweep (first two minutes of every ten) sends it.
+    at(START + 10 * 60 * 1000);
+    await worker.scheduled({} as any, { ...env }, ctx);
+    await settle();
+    expect(mail.filter((m) => m.to === "eve@client.test")).toHaveLength(1);
+    expect(mail.filter((m) => m.to === "care@vivi.test" && m.subject.includes("eve@client.test"))).toHaveLength(1);
+    // Nothing is sent twice.
+    await worker.scheduled({} as any, { ...env }, ctx);
+    await settle();
+    await login("ada@client.test");
+    expect(mail.filter((m) => m.to === "eve@client.test")).toHaveLength(1);
+    expect(mail.filter((m) => m.to === "ada@client.test")).toHaveLength(1);
+    at(START);
+  });
+
+  it("locks an account after 3 wrong passwords; a password reset unlocks it", async () => {
+    expect((await signup("lock@client.test", "Lena")).status).toBe(200);
+    const wrong = () => call("/auth/login", { body: { email: "lock@client.test", password: "Wrong-pass-999" } });
+    const first = await wrong();
+    expect(first.status).toBe(401);
+    expect(first.body.error).toContain("2 attempts left");
+    expect((await wrong()).body.error).toContain("1 attempt left");
+    const third = await wrong();
+    expect(third.status).toBe(423);
+    expect(third.body.error).toContain("support@vivitelematics.com");
+    // Locked: even the right password is refused.
+    const right = await call("/auth/login", { body: { email: "lock@client.test", password: "Trial-pass-123" } });
+    expect(right.status).toBe(423);
+    // Lock is global: the key carries no regional prefix.
+    expect(kv.has("auth:login-lock:lock@client.test")).toBe(true);
+
+    // Reset the password through the normal flow, then sign in.
+    expect((await call("/auth/forgot-password", { body: { email: "lock@client.test" } })).status).toBe(200);
+    const row = sqlite.prepare("SELECT token FROM auth_reset_tokens WHERE lower(email) = ? ORDER BY created_at DESC").get("lock@client.test") as any;
+    expect(row?.token).toBeTruthy();
+    const reset = await call("/auth/reset-password", { body: { token: row.token, password: "New-pass-456" } });
+    expect(reset.status, JSON.stringify(reset.body)).toBe(200);
+    expect(kv.has("auth:login-lock:lock@client.test")).toBe(false);
+    const after = await call("/auth/login", { body: { email: "lock@client.test", password: "New-pass-456" } });
+    expect(after.status, JSON.stringify(after.body)).toBe(200);
   });
 
   it("refuses demo@ addresses for a trial", async () => {
@@ -241,6 +304,49 @@ describe("demo trial end to end", { timeout: 120_000 }, () => {
     sharedTenant = me.body.demo.sharedDemo.tenantId;
     expect(me.body.allowedTenants).toContain(sharedTenant);
     expect(mail.some((m) => m.to === "ada@client.test")).toBe(true);
+  });
+
+  it("keeps Support Centre email tickets away from trial accounts", async () => {
+    const denied = await call("/support/tickets?status=open", { key: tokenA });
+    expect(denied.status).toBe(401);
+    expect(supportCalls).toHaveLength(0);
+    const asAdmin = await call("/support/tickets?status=open", { key: API_KEY });
+    expect(asAdmin.status, JSON.stringify(asAdmin.body)).toBe(200);
+    // The app reads this cross-origin (us. → api.), so the proxied response must carry CORS.
+    expect(asAdmin.headers.get("access-control-allow-origin")).toBe("*");
+    expect(supportCalls).toHaveLength(1);
+    expect(supportCalls[0].key).toBe(API_KEY);
+    expect(supportCalls[0].agent).toMatchObject({ id: "admin" });
+    expect(supportCalls[0].search).toBe("?status=open");
+  });
+
+  it("keeps live chat and the staff check to the support / admin team", async () => {
+    const trial = await call("/support/desk-access", { key: tokenA });
+    expect(trial.status).toBe(200);
+    expect(trial.body).toMatchObject({ staff: false });
+    const chat = await call("/support/chat", { key: tokenA, body: { message: "hello" } });
+    expect(chat.status).toBe(403);
+    const inbox = await call("/support/chat/inbox", { key: tokenA });
+    expect(inbox.status).toBe(403);
+    const anonymous = await call("/support/desk-access");
+    expect(anonymous.status).toBe(401);
+    const admin = await call("/support/desk-access", { key: API_KEY });
+    expect(admin.body).toMatchObject({ staff: true, agent: { id: "admin" } });
+  });
+
+  it("only assigns tickets to people with Own Support or Admin rights", async () => {
+    const bad = await call("/support/tickets/t-1", { method: "PATCH", key: API_KEY, body: { assigneeId: userId("ada@client.test") } });
+    expect(bad.status).toBe(400);
+    expect(String(bad.body.error)).toContain("Own Support or Admin");
+  });
+
+  it("lets the platform admin login take a ticket as 'admin'", async () => {
+    supportCalls.length = 0;
+    const res = await call("/support/tickets", { key: API_KEY });
+    expect(res.status).toBe(200);
+    // The identity the page uses for "Handled by you" matches what tickets record.
+    const me = await call("/support/desk-access", { key: API_KEY });
+    expect(me.body.agent.id).toBe("admin");
   });
 
   it("does not let a trial activate itself or another trial", async () => {

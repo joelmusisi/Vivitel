@@ -1338,7 +1338,11 @@ export async function dismissDemoTour(): Promise<{ ok: boolean; error?: string }
   }
 }
 
-export async function login(email: string, password: string, region?: string): Promise<{ ok: boolean; error?: string }> {
+export async function login(
+  email: string,
+  password: string,
+  region?: string
+): Promise<{ ok: boolean; error?: string; locked?: boolean }> {
   try {
     if (typeof window !== "undefined" && isLoopbackHost(String(window.location?.hostname ?? ""))) {
       const named = String(region ?? "").trim().toLowerCase();
@@ -1365,7 +1369,8 @@ export async function login(email: string, password: string, region?: string): P
         errLabel && errDetail && errLabel !== errDetail
           ? `${errLabel}: ${errDetail}`
           : errLabel || errDetail || (typeof body === "string" ? body : "Login failed");
-      return { ok: false, error: combined };
+      // 423: locked after 3 failed sign-ins (reset the password or contact support).
+      return { ok: false, error: combined, locked: response.status === 423 || body?.locked === true };
     }
     const token = String(body?.token ?? "").trim();
     if (!token) return { ok: false, error: "Login did not return a token." };
@@ -5338,6 +5343,201 @@ export async function postSupportAgentHeartbeat(agentId: string): Promise<boolea
     body: JSON.stringify({})
   });
   return Boolean(response?.ok);
+}
+
+// ---- Support Centre email tickets (support@ mailbox) ----
+
+export type SupportTicketStatus = "open" | "pending" | "resolved" | "closed";
+export type SupportTicketPriority = "low" | "medium" | "high" | "urgent";
+
+export type SupportTicket = {
+  id: string;
+  number: number;
+  ref: string;
+  subject: string;
+  requesterEmail: string;
+  requesterName: string;
+  status: SupportTicketStatus;
+  priority: SupportTicketPriority;
+  assigneeId: string | null;
+  assigneeName: string | null;
+  cc: string[];
+  createdAt: string;
+  updatedAt: string;
+  lastMessageAt: string;
+  lastCustomerAt: string | null;
+  lastAgentAt: string | null;
+  messageCount: number;
+  preview: string;
+};
+
+export type SupportTicketMessage = {
+  id: string;
+  ticketId: string;
+  kind: "customer" | "agent" | "note" | "system";
+  fromEmail: string;
+  fromName: string;
+  to: string[];
+  cc: string[];
+  subject: string;
+  bodyText: string;
+  createdAt: string;
+  deliveryStatus: "received" | "sent" | "failed" | "internal";
+  deliveryError: string | null;
+  attachments: Array<{ id: string; filename: string; contentType: string; size: number }>;
+};
+
+export type SupportTicketList = {
+  tickets: SupportTicket[];
+  total: number;
+  counts: Record<string, number>;
+};
+
+export type SupportDeskStatus = {
+  mailbox: string;
+  imap: {
+    configured: boolean;
+    running: boolean;
+    lastPollAt: string | null;
+    lastSuccessAt: string | null;
+    lastError: string | null;
+    lastImported: number;
+  };
+  sending: { from: string; resendConfigured: boolean };
+};
+
+type TicketResult<T> = { ok: true; data: T } | { ok: false; error: string; status: number };
+
+async function supportTicketRequest<T>(path: string, options: RequestInit = {}): Promise<TicketResult<T>> {
+  const result = await fetchJsonForTenant<T>(path, options, getTenantId());
+  if (result.ok && result.body !== undefined) return { ok: true, data: result.body as T };
+  const status = Number(result.status ?? 0);
+  const error =
+    status === 401 || status === 403
+      ? "Only Own Support staff and administrators can open support tickets."
+      : extractErrorMessage(result.body, result.text ?? "") || "Request failed";
+  return { ok: false, error, status };
+}
+
+export function listSupportTickets(query: { status?: string; q?: string; assignee?: string; limit?: number }) {
+  const sp = new URLSearchParams();
+  if (query.status) sp.set("status", query.status);
+  if (query.q) sp.set("q", query.q);
+  if (query.assignee) sp.set("assignee", query.assignee);
+  sp.set("limit", String(query.limit ?? 100));
+  return supportTicketRequest<SupportTicketList>(`/support/tickets?${sp.toString()}`);
+}
+
+export function getSupportTicket(id: string) {
+  return supportTicketRequest<{ ticket: SupportTicket; messages: SupportTicketMessage[] }>(
+    `/support/tickets/${encodeURIComponent(id)}`
+  );
+}
+
+export function updateSupportTicket(
+  id: string,
+  patch: Partial<{ status: SupportTicketStatus; priority: SupportTicketPriority; assigneeId: string | null; assigneeName: string | null }>
+) {
+  return supportTicketRequest<{ ticket: SupportTicket }>(`/support/tickets/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch)
+  });
+}
+
+export function replyToSupportTicket(id: string, input: { body: string; cc?: string[]; status?: SupportTicketStatus }) {
+  return supportTicketRequest<{ ticket: SupportTicket; messages: SupportTicketMessage[] }>(
+    `/support/tickets/${encodeURIComponent(id)}/reply`,
+    { method: "POST", body: JSON.stringify(input) }
+  );
+}
+
+/** Close the case: saves closing comments on the ticket and emails the customer the closure notice. */
+export function closeSupportTicket(id: string, comment: string) {
+  return supportTicketRequest<{ ticket: SupportTicket; messages: SupportTicketMessage[] }>(
+    `/support/tickets/${encodeURIComponent(id)}/close`,
+    { method: "POST", body: JSON.stringify({ comment }) }
+  );
+}
+
+export function addSupportTicketNote(id: string, body: string) {
+  return supportTicketRequest<{ ticket: SupportTicket; messages: SupportTicketMessage[] }>(
+    `/support/tickets/${encodeURIComponent(id)}/note`,
+    { method: "POST", body: JSON.stringify({ body }) }
+  );
+}
+
+/**
+ * Support Centre staff (Own Support / Admin roster, or the platform admin). Decided by the server;
+ * cached per session token so the top menu and the Support Centre page ask once.
+ */
+export type SupportDeskIdentity = { staff: boolean; agent: { id: string; name: string } | null };
+const NOT_STAFF: SupportDeskIdentity = { staff: false, agent: null };
+const supportDeskAccessCache = new Map<string, Promise<SupportDeskIdentity>>();
+
+/**
+ * Who you are on the Support Centre, as the server sees it: the same id it puts on tickets you
+ * reply to, assign or close ("admin" for the platform admin login).
+ */
+export function getSupportDeskIdentity(): Promise<SupportDeskIdentity> {
+  const token = getApiKey();
+  if (!token) return Promise.resolve(NOT_STAFF);
+  const cached = supportDeskAccessCache.get(token);
+  if (cached) return cached;
+  const pending = fetchJsonForTenant<{ staff?: boolean; agent?: { id?: string; name?: string } | null }>(
+    "/support/desk-access",
+    { method: "GET" },
+    getTenantId()
+  )
+    .then((result): SupportDeskIdentity => {
+      if (!result.ok || !result.body?.staff) return NOT_STAFF;
+      const id = String(result.body.agent?.id ?? "").trim();
+      return { staff: true, agent: id ? { id, name: String(result.body.agent?.name ?? "").trim() || id } : null };
+    })
+    .catch(() => NOT_STAFF);
+  supportDeskAccessCache.set(token, pending);
+  // A failed check (offline, server error) is retried on the next call instead of sticking.
+  void pending.then((identity) => {
+    if (!identity.staff) window.setTimeout(() => supportDeskAccessCache.delete(token), 60_000);
+  });
+  return pending;
+}
+
+export function getSupportDeskAccess(): Promise<boolean> {
+  return getSupportDeskIdentity().then((identity) => identity.staff);
+}
+
+export function getSupportDeskStatus() {
+  return supportTicketRequest<SupportDeskStatus>("/support/tickets-status");
+}
+
+export function pollSupportMailboxNow() {
+  return supportTicketRequest<{ imap: SupportDeskStatus["imap"] }>("/support/tickets-poll", { method: "POST", body: "{}" });
+}
+
+/** Attachments need the session header, so they are fetched as a blob and saved from here. */
+export async function downloadSupportTicketAttachment(id: string, filename: string): Promise<string | null> {
+  try {
+    const tenantId = getTenantId();
+    const response = await fetch(buildUrl(`/support/ticket-attachments/${encodeURIComponent(id)}`, tenantId), {
+      headers: buildAuthHeaders(tenantId, getApiKey())
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      return extractErrorMessage(body, `Download failed (${response.status})`);
+    }
+    const blob = await response.blob();
+    const href = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = href;
+    link.download = filename || "attachment";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(href), 10_000);
+    return null;
+  } catch (error: any) {
+    return String(error?.message ?? error);
+  }
 }
 
 export const isOwnSupportPrincipal = () => {

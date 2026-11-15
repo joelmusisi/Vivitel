@@ -73,6 +73,8 @@ export default function Login() {
   const [showPassword, setShowPassword] = useState(false);
   const [remember, setRemember] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // Account locked after 3 failed sign-ins: offer Reset password / Contact support under the message.
+  const [locked, setLocked] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
@@ -188,8 +190,10 @@ export default function Login() {
     }
     setBusy(true);
     try {
+      setLocked(false);
       const result = await login(e, p, region);
       if (!result.ok) {
+        setLocked(Boolean(result.locked));
         setError(result.error ?? t("Login failed."));
         return;
       }
@@ -415,6 +419,17 @@ export default function Login() {
             {error && (
               <div className="auth-error" role="alert">
                 {error}
+                {locked ? (
+                  <div className="auth-locked-actions">
+                    <button type="button" className="auth-link" onClick={onForgotPassword} disabled={resetBusy}>
+                      {resetBusy ? t("Requesting…") : t("Reset password")}
+                    </button>
+                    <span aria-hidden="true">·</span>
+                    <a className="auth-link" href="mailto:support@vivitelematics.com?subject=Account%20locked">
+                      {t("Contact support")}
+                    </a>
+                  </div>
+                ) : null}
               </div>
             )}
             {notice && (

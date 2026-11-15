@@ -25,6 +25,8 @@ const hi: Messages = {
   "Password": "पासवर्ड",
   "Requesting…": "अनुरोध किया जा रहा है…",
   "Forgot password?": "पासवर्ड भूल गए?",
+  "Reset password": "पासवर्ड रीसेट करें",
+  "Contact support": "सहायता से संपर्क करें",
   "Hide password": "पासवर्ड छिपाएँ",
   "Show password": "पासवर्ड दिखाएँ",
   "Remember device": "इस डिवाइस को याद रखें",
@@ -141,6 +143,7 @@ const hi: Messages = {
 
   // Navigation
   "FLEET OVERVIEW": "बेड़े का अवलोकन",
+  "SUPPORT CENTRE": "सहायता केंद्र",
   "Command Center": "कमांड सेंटर",
   "ACTIVITY TIMELINE": "गतिविधि समयरेखा",
   "Trip Timeline": "यात्रा समयरेखा",

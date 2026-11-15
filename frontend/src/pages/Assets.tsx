@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import SortableColumnHeader from "../components/SortableColumnHeader";
 import { useColumnSort } from "../hooks/useColumnSort";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { CompassIcon, DownloadIcon, EditIcon, PinsIcon, QueryIcon, ReportIcon, SettingsIcon, TimelineIcon, TrashIcon } from "../components/Icons";
 import {
   buildApiUrl,
@@ -110,6 +110,8 @@ import { formatAssetDescription } from "../utils/hierarchyDisplay";
 import { getSharedRealtimeClient } from "../utils/realtimeWs";
 import { countryOptions } from "../data/countryOptions";
 import "../index.css";
+import FooterPager from "../components/FooterPager";
+import { usePageRefresh } from "../utils/pageRefresh";
 
 type Asset = {
   id: string;
@@ -3066,6 +3068,8 @@ export default function Assets() {
       if (!silent) showToast(`Failed to refresh assets: ${String(error?.message ?? error)}`, "error");
     }
   };
+  // Footer Refresh: reload the asset list quietly (no toast), keeping filters and selection.
+  usePageRefresh(() => handleRefreshAssets(true));
 
   const importDevicesFromVivi = async () => {
     const tenantId = String(readActiveTenantId() || getTenantId() || "").trim();
@@ -4012,6 +4016,84 @@ export default function Assets() {
     setDeviceIdentityErrors({});
   };
 
+  const closeAssetEditor = () => {
+    setShowAddModal(false);
+    setAssetSaved(false);
+    setEditingAssetId(null);
+    setDirtyTabs({});
+  };
+
+  // The asset editor and each record form are pages with their own address on this route:
+  // ?asset=new|<asset id> opens the editor, &record=<section>:new|<row> opens one record.
+  // The path stays /Track/fleet/assets, so page permissions (checked on the path) are unchanged.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlAsset = searchParams.get("asset") ?? "";
+  const urlRecord = urlAsset ? searchParams.get("record") ?? "" : "";
+  const urlPageKey = `${urlAsset}|${urlRecord}`;
+  const editorPageKey = showAddModal ? editingAssetId || "new" : "";
+  const recordPageKey =
+    showAddModal && dataModalOpen && dataModalSection
+      ? `${dataModalSection}:${dataModalIndex === null ? "new" : dataModalIndex}`
+      : "";
+  const statePageKey = `${editorPageKey}|${recordPageKey}`;
+  const lastStatePageKeyRef = useRef(statePageKey);
+  const appliedUrlPageKeyRef = useRef("|");
+
+  // Opening or closing the editor / a record form moves the address with it.
+  useEffect(() => {
+    if (lastStatePageKeyRef.current === statePageKey) return;
+    lastStatePageKeyRef.current = statePageKey;
+    if (statePageKey === urlPageKey) return;
+    // The address is still being opened (e.g. a link to a record: editor first, then the record).
+    if (appliedUrlPageKeyRef.current !== urlPageKey) return;
+    const depth = (asset: string, record: string) => (record ? 2 : asset ? 1 : 0);
+    const next = new URLSearchParams(searchParams);
+    if (editorPageKey) next.set("asset", editorPageKey);
+    else next.delete("asset");
+    if (recordPageKey) next.set("record", recordPageKey);
+    else next.delete("record");
+    appliedUrlPageKeyRef.current = statePageKey;
+    // Going deeper adds a history entry (browser Back returns); closing replaces it, so Back
+    // never reopens the page that was just closed.
+    setSearchParams(next, { replace: depth(editorPageKey, recordPageKey) <= depth(urlAsset, urlRecord) });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [statePageKey]);
+
+  // Browser Back / Forward or an opened link: bring the page in line with the address.
+  useEffect(() => {
+    if (appliedUrlPageKeyRef.current === urlPageKey) return;
+    if (!urlAsset) {
+      if (dataModalOpen) closeDataModal();
+      if (showAddModal) closeAssetEditor();
+      appliedUrlPageKeyRef.current = urlPageKey;
+      return;
+    }
+    if (urlAsset !== editorPageKey) {
+      if (dataModalOpen) closeDataModal();
+      if (urlAsset === "new") {
+        openAddModal();
+        if (!urlRecord) appliedUrlPageKeyRef.current = urlPageKey;
+        return;
+      }
+      const asset = assetsData.find((row) => (getStableAssetId(row) || row.id) === urlAsset);
+      if (!asset) return; // the asset list is still loading; try again when it arrives
+      openEditModal(asset);
+      if (!urlRecord) appliedUrlPageKeyRef.current = urlPageKey;
+      return; // a record form opens on the next pass, once the editor is open
+    }
+    if (!urlRecord) {
+      if (dataModalOpen) closeDataModal();
+    } else if (urlRecord !== recordPageKey) {
+      const split = urlRecord.lastIndexOf(":");
+      const section = urlRecord.slice(0, split) as SectionKey;
+      const rawIndex = urlRecord.slice(split + 1);
+      const index = rawIndex === "new" ? null : Number(rawIndex);
+      if (section in sectionFields && (index === null || Number.isInteger(index))) openDataModal(section, index);
+    }
+    appliedUrlPageKeyRef.current = urlPageKey;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [urlPageKey, editorPageKey, assetsData]);
+
   const persistSharedAssetSection = async (section: string, rows: Array<Record<string, string>>) => {
     const field = assetSectionField(section);
     const assetId = String(editingAssetId ?? "").trim();
@@ -4578,7 +4660,11 @@ export default function Assets() {
   );
 
   return (
-    <div className="page assets-page">
+    <div
+      className={`page assets-page${showAddModal ? " assets-page--editor" : ""}${
+        showAddModal && dataModalOpen ? " assets-page--record" : ""
+      }`}
+    >
       <input
         ref={importInputRef}
         type="file"
@@ -5052,40 +5138,20 @@ export default function Assets() {
             </div>
           </div>
         </div>
-        <div className="assets-table-footer">
-          <div className="assets-pagination-meta">Showing {ASSETS_PER_PAGE} assets per page</div>
-          <div className="assets-pagination-controls">
-            <button
-              type="button"
-              className="assets-pagination-btn"
-              onClick={() => setCurrentPage((prev) => Math.max(1, prev - 1))}
-              disabled={safeCurrentPage <= 1}
-            >
-              Prev
-            </button>
-            <span className="assets-pagination-page">
-              Page {safeCurrentPage} of {totalPages}
-            </span>
-            <button
-              type="button"
-              className="assets-pagination-btn"
-              onClick={() => setCurrentPage((prev) => Math.min(totalPages, prev + 1))}
-              disabled={safeCurrentPage >= totalPages}
-            >
-              Next
-            </button>
-            <button
-              type="button"
-              className="assets-pagination-btn"
-              onClick={() => {
-                void handleRefreshAssets();
-              }}
-            >
-              Refresh
-            </button>
-          </div>
-          <div className="assets-copyright">Copyright Reserved © 2025 Vivi Telematics.</div>
-        </div>
+        {/* Page numbers sit at the bottom right of the page; Refresh is in the status bar. */}
+        <FooterPager
+          page={safeCurrentPage}
+          pageCount={totalPages}
+          onPage={setCurrentPage}
+          meta={
+            sortedFilteredAssets.length
+              ? `${((safeCurrentPage - 1) * ASSETS_PER_PAGE + 1).toLocaleString()}–${Math.min(
+                  safeCurrentPage * ASSETS_PER_PAGE,
+                  sortedFilteredAssets.length
+                ).toLocaleString()} of ${sortedFilteredAssets.length.toLocaleString()}`
+              : undefined
+          }
+        />
       </section>
       </div>
 
@@ -5143,22 +5209,32 @@ export default function Assets() {
       )}
 
       {showAddModal && (
-        <div className="assets-add-modal" role="dialog" aria-modal="true" aria-label="Create new asset">
+        <div
+          className="assets-add-modal assets-editor-page"
+          role="region"
+          aria-label={editingAssetId ? "Edit asset" : "Create new asset"}
+        >
           <div className="assets-add-card">
             <div className="assets-add-header">
-              <div className="assets-add-title">{editingAssetId ? "Edit asset" : "Create new asset"}</div>
+              <div className="assets-page-heading">
+                <nav className="assets-page-crumbs" aria-label="Breadcrumb">
+                  <button type="button" className="assets-page-crumb-link" onClick={closeAssetEditor}>
+                    Assets
+                  </button>
+                  <span aria-hidden="true">/</span>
+                  <span>{editingAssetId ? "Edit asset" : "Create new asset"}</span>
+                </nav>
+                <div className="assets-add-title">
+                  {editingAssetId ? String(formValues.assetDescription ?? "").trim() || String(formValues.registration ?? "").trim() || "Edit asset" : "Create new asset"}
+                </div>
+              </div>
               <div className="assets-add-actions">
                 <button
                   type="button"
                   className="btn ghost"
-                  onClick={() => {
-                    setShowAddModal(false);
-                    setAssetSaved(false);
-                    setEditingAssetId(null);
-                    setDirtyTabs({});
-                  }}
+                  onClick={closeAssetEditor}
                 >
-                  Close
+                  Back to assets
                 </button>
                 <button
                   type="button"
@@ -6540,15 +6616,39 @@ export default function Assets() {
       )}
 
       {dataModalOpen && dataModalSection && (
-        <div className="assets-add-modal" role="dialog" aria-modal="true" aria-label="Edit data">
+        <div
+          className="assets-add-modal assets-editor-page assets-record-page"
+          role="region"
+          aria-label={`${dataModalIndex === null ? "Add" : "Edit"} ${dataModalSection}`}
+        >
           <div className="assets-add-card data-modal-card">
             <div className="assets-add-header">
-              <div className="assets-add-title">
-                {dataModalIndex === null ? "Add" : "Edit"} {dataModalSection}
+              <div className="assets-page-heading">
+                <nav className="assets-page-crumbs" aria-label="Breadcrumb">
+                  <button
+                    type="button"
+                    className="assets-page-crumb-link"
+                    onClick={() => {
+                      closeDataModal();
+                      closeAssetEditor();
+                    }}
+                  >
+                    Assets
+                  </button>
+                  <span aria-hidden="true">/</span>
+                  <button type="button" className="assets-page-crumb-link" onClick={closeDataModal}>
+                    {String(formValues.assetDescription ?? "").trim() || String(formValues.registration ?? "").trim() || (editingAssetId ? "Edit asset" : "New asset")}
+                  </button>
+                  <span aria-hidden="true">/</span>
+                  <span>{dataModalSection}</span>
+                </nav>
+                <div className="assets-add-title">
+                  {dataModalIndex === null ? "Add" : "Edit"} {dataModalSection}
+                </div>
               </div>
               <div className="assets-add-actions">
                 <button type="button" className="btn ghost" onClick={closeDataModal}>
-                  Close
+                  Back
                 </button>
                 <button type="button" className="btn primary" onClick={saveDataModal}>
                   Save

@@ -25,6 +25,8 @@ const ar: Messages = {
   "Password": "كلمة المرور",
   "Requesting…": "جارٍ الطلب…",
   "Forgot password?": "هل نسيت كلمة المرور؟",
+  "Reset password": "إعادة تعيين كلمة المرور",
+  "Contact support": "اتصل بالدعم",
   "Hide password": "إخفاء كلمة المرور",
   "Show password": "إظهار كلمة المرور",
   "Remember device": "تذكّر هذا الجهاز",
@@ -141,6 +143,7 @@ const ar: Messages = {
 
   // Navigation
   "FLEET OVERVIEW": "نظرة عامة على الأسطول",
+  "SUPPORT CENTRE": "مركز الدعم",
   "Command Center": "مركز القيادة",
   "ACTIVITY TIMELINE": "الجدول الزمني للنشاط",
   "Trip Timeline": "الجدول الزمني للرحلات",
