@@ -74,32 +74,59 @@ function AndroidLogoIcon() {
   );
 }
 
+/**
+ * Black satin awareness ribbon. Each part is a thick stroke along a centre line (loop, back tail,
+ * front tail); the tails are cut at a slant and the front tail casts a soft shadow where it crosses.
+ */
 function MourningRibbon() {
   return (
-    <svg className="auth-showcase__ribbon" viewBox="0 0 200 420" aria-hidden="true">
+    <svg className="auth-showcase__ribbon" viewBox="0 0 240 460" aria-hidden="true">
       <defs>
-        <linearGradient id="auth-ribbon-back" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#2a2b30" />
+        {/* One satin sheen shared by the loop and the front tail, so they read as a single strand. */}
+        <linearGradient id="auth-ribbon-satin" gradientUnits="userSpaceOnUse" x1="30" y1="0" x2="230" y2="460">
+          <stop offset="0" stopColor="#34353b" />
+          <stop offset="0.16" stopColor="#0b0b0e" />
+          <stop offset="0.3" stopColor="#303137" />
+          <stop offset="0.42" stopColor="#0c0c0f" />
+          <stop offset="0.56" stopColor="#4b4c54" />
+          <stop offset="0.68" stopColor="#111115" />
+          <stop offset="0.84" stopColor="#2c2d33" />
           <stop offset="1" stopColor="#060607" />
         </linearGradient>
-        <linearGradient id="auth-ribbon-front" x1="1" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#0a0a0c" />
-          <stop offset="0.45" stopColor="#4a4b52" />
-          <stop offset="0.6" stopColor="#1b1c20" />
-          <stop offset="1" stopColor="#050506" />
+        {/* Back tail: mostly in shadow. */}
+        <linearGradient id="auth-ribbon-back" gradientUnits="userSpaceOnUse" x1="40" y1="300" x2="110" y2="330">
+          <stop offset="0" stopColor="#1d1e22" />
+          <stop offset="0.5" stopColor="#08080a" />
+          <stop offset="1" stopColor="#141518" />
         </linearGradient>
-        <linearGradient id="auth-ribbon-loop" x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0" stopColor="#3b3c42" />
-          <stop offset="0.5" stopColor="#0c0c0e" />
-          <stop offset="1" stopColor="#2c2d32" />
-        </linearGradient>
+        <clipPath id="auth-ribbon-back-cut">
+          <polygon points="0,0 240,0 240,460 92,460 20,412 0,412" />
+        </clipPath>
+        <clipPath id="auth-ribbon-front-cut">
+          <polygon points="0,0 240,0 240,402 168,452 0,452" />
+        </clipPath>
+        <filter id="auth-ribbon-shadow" x="-30%" y="-10%" width="160%" height="130%">
+          <feDropShadow dx="-5" dy="7" stdDeviation="6" floodColor="#000000" floodOpacity="0.55" />
+        </filter>
       </defs>
-      <path d="M76 148 L104 120 L190 318 L162 400 Z" fill="url(#auth-ribbon-back)" />
-      <path
-        d="M100 14 C58 14 30 46 38 86 C42 110 58 130 76 148 L104 120 C90 104 78 92 76 78 C74 60 86 48 100 48 C114 48 126 60 124 78 C122 92 110 104 96 120 L124 148 C142 130 158 110 162 86 C170 46 142 14 100 14 Z"
-        fill="url(#auth-ribbon-loop)"
-      />
-      <path d="M124 148 L96 120 L10 318 L38 400 Z" fill="url(#auth-ribbon-front)" />
+      <g fill="none" strokeWidth="46" strokeLinejoin="round">
+        <path
+          d="M120 205 C90 243 62 320 40 470"
+          stroke="url(#auth-ribbon-back)"
+          clipPath="url(#auth-ribbon-back-cut)"
+        />
+        <path
+          d="M120 205 C88 165 66 122 70 80 C74 44 98 26 120 26 C142 26 166 44 170 80 C174 122 152 165 120 205"
+          stroke="url(#auth-ribbon-satin)"
+        />
+        <g filter="url(#auth-ribbon-shadow)">
+          <path
+            d="M104 184 C109 191 114 198 120 205 C150 243 178 320 200 470"
+            stroke="url(#auth-ribbon-satin)"
+            clipPath="url(#auth-ribbon-front-cut)"
+          />
+        </g>
+      </g>
     </svg>
   );
 }
@@ -412,8 +439,12 @@ export default function Login() {
               "Intelligent fleet management, vehicle tracking, video telematics, asset monitoring and connectivity solutions — all in one platform."
             )}
           </p>
-          <MourningRibbon />
         </section>
+
+        {/* Centre column on wide screens, between the brand block and the sign-in card. */}
+        <div className="auth-ribbon-stage">
+          <MourningRibbon />
+        </div>
 
         <section className="auth-card" aria-label={t("Sign in")}>
           <MaintenanceLoginNotice />
