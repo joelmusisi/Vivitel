@@ -1035,6 +1035,96 @@ h1 {
   font-weight: 500;
 }
 
+/*
+ * Wide screens: brand block on the left, a tall sign-in panel pinned to the far right edge.
+ * Calmer palette: deep slate with a soft brand-green glow instead of bright lime blocks.
+ */
+@media (min-width: 1001px) {
+  .auth-page--hero {
+    padding: 24px clamp(24px, 3vw, 48px) 18px clamp(32px, 6vw, 112px);
+    background:
+      radial-gradient(ellipse 45% 55% at 12% 88%, rgba(95, 168, 40, 0.22), transparent 70%),
+      radial-gradient(ellipse 50% 45% at 30% 30%, rgba(120, 140, 170, 0.28), transparent 70%),
+      linear-gradient(140deg, #26303e 0%, #1c2531 50%, #131a23 100%);
+  }
+
+  .auth-page--hero .auth-layout {
+    width: 100%;
+    margin: 0;
+    grid-template-columns: minmax(0, 1fr) minmax(420px, 500px);
+    gap: clamp(32px, 6vw, 120px);
+    align-items: stretch;
+    align-self: stretch;
+  }
+
+  .auth-page--hero .auth-showcase {
+    justify-content: center;
+    padding-bottom: 6vh;
+  }
+
+  .auth-page--hero .auth-card {
+    /* Fills the row height (grid stretch), so it reads as a full-height panel on the right. */
+    justify-content: center;
+    gap: 18px;
+    padding: 28px clamp(32px, 3vw, 52px);
+    border-radius: 24px;
+    box-shadow:
+      0 1px 0 rgba(255, 255, 255, 0.6) inset,
+      0 30px 80px rgba(5, 10, 18, 0.55);
+  }
+
+  .auth-page--hero .auth-card__title {
+    white-space: nowrap;
+    font-size: 1.6rem;
+  }
+
+  .auth-page--hero .auth-showcase__ribbon {
+    width: auto;
+    height: clamp(140px, 30vh, 320px);
+  }
+
+  .auth-page--hero .auth-footer {
+    width: 100%;
+    max-width: none;
+    margin: 0;
+    text-align: left;
+    color: rgba(226, 232, 240, 0.75);
+    font-size: 0.8rem;
+  }
+
+  .auth-page--hero .auth-backdrop__wave--top {
+    opacity: 0.8;
+    width: min(46vw, 560px);
+    height: clamp(100px, 18vh, 200px);
+  }
+
+  .auth-page--hero .auth-backdrop__wave--bottom {
+    height: clamp(80px, 14vh, 170px);
+    opacity: 0.9;
+  }
+
+  .auth-page--hero .auth-backdrop__dots--top {
+    opacity: 0.45;
+  }
+}
+
+@media (min-width: 1001px) and (max-height: 760px) {
+  .auth-page--hero {
+    padding-top: 16px;
+    padding-bottom: 12px;
+  }
+
+  .auth-page--hero .auth-card,
+  .auth-page--hero .auth-form {
+    gap: 12px;
+  }
+
+  .auth-page--hero .auth-card {
+    padding-top: 20px;
+    padding-bottom: 20px;
+  }
+}
+
 /* Narrower windows keep the two columns, just tighter. */
 @media (max-width: 1000px) {
   .auth-page--hero {

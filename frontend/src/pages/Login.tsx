@@ -376,8 +376,8 @@ export default function Login() {
         <svg className="auth-backdrop__wave auth-backdrop__wave--top" viewBox="0 0 600 260" preserveAspectRatio="none">
           <defs>
             <linearGradient id="auth-wave-top" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0" stopColor="#c8f500" />
-              <stop offset="1" stopColor="#2f8f14" />
+              <stop offset="0" stopColor="#9ad63a" />
+              <stop offset="1" stopColor="#2f7d12" />
             </linearGradient>
           </defs>
           <path d="M0 0H600C430 34 250 26 0 190Z" fill="rgba(255,255,255,0.07)" />
@@ -387,8 +387,8 @@ export default function Login() {
           <defs>
             <linearGradient id="auth-wave-lime" x1="0" y1="0" x2="1" y2="0">
               <stop offset="0" stopColor="#3fa516" />
-              <stop offset="0.5" stopColor="#c8f500" />
-              <stop offset="1" stopColor="#8fdc1a" />
+              <stop offset="0.5" stopColor="#8fcf2e" />
+              <stop offset="1" stopColor="#5fa828" />
             </linearGradient>
             <linearGradient id="auth-wave-deep" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0" stopColor="#1f6a14" />
