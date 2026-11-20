@@ -1040,8 +1040,13 @@ h1 {
  * Calmer palette: deep slate with a soft brand-green glow instead of bright lime blocks.
  */
 @media (min-width: 1001px) {
+  /* Exactly one screen tall: the page never scrolls; a long form (demo sign-up) scrolls inside the card. */
   .auth-page--hero {
-    padding: 24px clamp(24px, 3vw, 48px) 18px clamp(32px, 6vw, 112px);
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+    grid-template-rows: minmax(0, 1fr);
+    padding: 24px clamp(24px, 3vw, 48px) 24px clamp(32px, 6vw, 112px);
     background:
       radial-gradient(ellipse 45% 55% at 12% 88%, rgba(95, 168, 40, 0.22), transparent 70%),
       radial-gradient(ellipse 50% 45% at 30% 30%, rgba(120, 140, 170, 0.28), transparent 70%),
@@ -1055,11 +1060,20 @@ h1 {
     gap: clamp(32px, 6vw, 120px);
     align-items: stretch;
     align-self: stretch;
+    min-height: 0;
   }
 
   .auth-page--hero .auth-showcase {
     justify-content: center;
     padding-bottom: 6vh;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .auth-page--hero .auth-card {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .auth-page--hero .auth-card {
@@ -1083,8 +1097,12 @@ h1 {
     height: clamp(140px, 30vh, 320px);
   }
 
+  /* Bottom-left corner, under the brand block; it takes no row so the card can use the full height. */
   .auth-page--hero .auth-footer {
-    width: 100%;
+    position: absolute;
+    left: clamp(32px, 6vw, 112px);
+    bottom: 8px;
+    width: auto;
     max-width: none;
     margin: 0;
     text-align: left;
@@ -1122,6 +1140,36 @@ h1 {
   .auth-page--hero .auth-card {
     padding-top: 20px;
     padding-bottom: 20px;
+  }
+}
+
+/* Short laptop screens (e.g. 1366x657, 1280x600): tighter fields so the whole form still fits. */
+@media (min-width: 1001px) and (max-height: 680px) {
+  .auth-page--hero .auth-card,
+  .auth-page--hero .auth-form {
+    gap: 8px;
+  }
+
+  .auth-page--hero .auth-card {
+    padding-top: 14px;
+    padding-bottom: 14px;
+  }
+
+  .auth-page--hero .auth-input {
+    padding-top: 9px;
+    padding-bottom: 9px;
+  }
+
+  .auth-page--hero .auth-btn--primary {
+    padding: 11px 16px;
+  }
+
+  .auth-page--hero .auth-btn--android {
+    padding: 8px 14px;
+  }
+
+  .auth-page--hero .auth-showcase__logo {
+    height: 96px;
   }
 }
 
