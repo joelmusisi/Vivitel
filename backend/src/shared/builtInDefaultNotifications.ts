@@ -55,6 +55,32 @@ export const BUILT_IN_DEFAULT_NOTIFICATIONS: readonly BuiltInDefaultNotification
     ],
     delaySeconds: 0
   },
+  // Harsh driving: the tracker's accelerometer raises the alarm at its own g-force thresholds;
+  // Teltonika green-driving units also report the event type in io253 (1 accel, 2 brake, 3 corner).
+  {
+    description: "Harsh acceleration",
+    conditions: [
+      { field: "alarm", operator: "is", value: "hardAcceleration", join: "or" },
+      { field: "io253", operator: "=", value: "1" }
+    ],
+    delaySeconds: 0
+  },
+  {
+    description: "Harsh braking",
+    conditions: [
+      { field: "alarm", operator: "is", value: "hardBraking", join: "or" },
+      { field: "io253", operator: "=", value: "2" }
+    ],
+    delaySeconds: 0
+  },
+  {
+    description: "Harsh Cornering",
+    conditions: [
+      { field: "alarm", operator: "is", value: "hardCornering", join: "or" },
+      { field: "io253", operator: "=", value: "3" }
+    ],
+    delaySeconds: 0
+  },
   {
     description: "Excessive idle",
     conditions: [

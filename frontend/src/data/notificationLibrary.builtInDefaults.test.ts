@@ -69,6 +69,36 @@ describe("VIVI built-in defaults", () => {
     }
   });
 
+  it("harsh acceleration, braking and cornering are kept as defaults (not dropped as Traccar exclusions)", () => {
+    const stored: NotificationRow[] = [
+      { description: "Harsh braking", type: "Default", availability: "Available", eventId: "40" },
+      { description: "Harsh acceleration", type: "Default", availability: "Available", eventId: "41" }
+    ];
+    const items = ensureSiteTraccarDefaultNotifications(stored).items;
+    for (const name of ["Harsh acceleration", "Harsh braking", "Harsh Cornering"]) {
+      const row = find(items, name);
+      expect(row, name).toBeDefined();
+      expect(row?.type).toBe("Default");
+      expect(row?.availability).toBe("Available");
+      expect(row?.parameters?.conditions?.[0]?.field).toBe("alarm");
+      expect(items.filter((item) => item.description.toLowerCase() === name.toLowerCase())).toHaveLength(1);
+    }
+    // Running the library through again changes nothing more.
+    expect(ensureSiteTraccarDefaultNotifications(items).items.map((row) => row.eventId)).toEqual(items.map((row) => row.eventId));
+  });
+
+  it("Traccar's harsh-driving alarms show under these notifications in analysis", () => {
+    const catalog = ensureSiteTraccarDefaultNotifications([]).items;
+    for (const [alarm, name] of [
+      ["hardAcceleration", "Harsh acceleration"],
+      ["hardBraking", "Harsh braking"],
+      ["hardCornering", "Harsh Cornering"]
+    ]) {
+      const hit = resolveTraccarNotificationEvent(catalog, "alarm", { alarm });
+      expect(hit && catalog[Number(hit.id) - 1]?.description, alarm).toBe(name);
+    }
+  });
+
   it("thresholds cannot be changed: they are put back on every load", () => {
     const tampered: NotificationRow[] = [
       {

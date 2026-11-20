@@ -89,6 +89,43 @@ describe("built-in default notifications", () => {
     expect(libraryRowDelayMs(can)).toBe(60_000);
   });
 
+  it("harsh acceleration, braking and cornering fire on the tracker's alarm or Teltonika io253", () => {
+    const accel = row("Harsh acceleration");
+    const brake = row("Harsh braking");
+    const corner = row("Harsh Cornering");
+    expect(evaluateLibraryRow(accel, position({ alarm: "hardAcceleration" }, 40))).toBe(true);
+    expect(evaluateLibraryRow(brake, position({ alarm: "hardBraking" }, 40))).toBe(true);
+    expect(evaluateLibraryRow(corner, position({ alarm: "hardCornering" }, 40))).toBe(true);
+    expect(evaluateLibraryRow(accel, position({ io253: 1 }, 40))).toBe(true);
+    expect(evaluateLibraryRow(brake, position({ io253: 2 }, 40))).toBe(true);
+    expect(evaluateLibraryRow(corner, position({ io253: 3 }, 40))).toBe(true);
+    // Each fires only for its own event.
+    expect(evaluateLibraryRow(accel, position({ alarm: "hardBraking", io253: 2 }, 40))).toBe(false);
+    expect(evaluateLibraryRow(brake, position({ io253: 3 }, 40))).toBe(false);
+    expect(evaluateLibraryRow(corner, position({}, 40))).toBe(false);
+    for (const item of [accel, brake, corner]) expect(libraryRowDelayMs(item)).toBe(0);
+  });
+
+  it("an existing harsh row keeps its name and the user's actions when it becomes a default", () => {
+    const merged = withBuiltInDefaultNotifications([
+      {
+        description: "Harsh braking",
+        type: "System",
+        availability: "Unavailable",
+        parameters: {
+          conditions: [{ field: "Speed", operator: ">", value: "5" }],
+          actions: { buzzer: { enabled: true, duration: "Sound the buzzer for 3 seconds" } }
+        } as any
+      }
+    ]);
+    const brake = merged.find((item) => item.description === "Harsh braking");
+    expect(merged.filter((item) => item.description?.toLowerCase() === "harsh braking")).toHaveLength(1);
+    expect(brake).toMatchObject({ type: "Default", availability: "Available" });
+    expect(libraryRowDeviceActions(brake as any)).toEqual([{ kind: "buzzer", output: 2, delayMs: 0, seconds: 3 }]);
+    // The old Speed > 5 condition is replaced by the alarm conditions.
+    expect(evaluateLibraryRow(brake!, position({}, 60))).toBe(false);
+  });
+
   it("Excessive idle is ignition on and stationary for 10 minutes", () => {
     const idle = row("Excessive idle");
     expect(evaluateLibraryRow(idle, position({ ignition: true, motion: false }))).toBe(true);

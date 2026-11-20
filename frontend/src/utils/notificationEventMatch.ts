@@ -63,7 +63,10 @@ export const TRACCAR_ALARM_LIBRARY_LABELS: Record<string, string[]> = {
   jamming: ["GPS jamming", "Jamming Detect", "Possible GPS jamming"],
   gpsantennacut: ["GPS signal loss", "GPS antenna disconnected"],
   tow: ["Asset Towed"],
-  idle: ["Excessive idle", "Idle - excessive"]
+  idle: ["Excessive idle", "Idle - excessive"],
+  hardacceleration: ["Harsh acceleration", "Harsh Acceleration (excessive)"],
+  hardbraking: ["Harsh braking", "Harsh Braking (excessive)"],
+  hardcornering: ["Harsh Cornering", "Harsh cornering"]
 };
 
 const KNOTS_TO_KMH = 1.852;

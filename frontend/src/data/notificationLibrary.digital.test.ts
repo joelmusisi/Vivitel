@@ -60,7 +60,7 @@ describe("digital notification seed", () => {
       expect(row?.availability, name).toBe("Available");
     }
 
-    for (const name of ["Speed limit exceeded", "Harsh braking", "Engine Temperature", "Fuel Level Low", "Low Battery"]) {
+    for (const name of ["Speed limit exceeded", "Over revving", "Engine Temperature", "Fuel Level Low", "Low Battery"]) {
       const row = byName.get(name.toLowerCase());
       expect(row, name).toBeTruthy();
       expect(row?.availability, name).toBe("Unavailable");
