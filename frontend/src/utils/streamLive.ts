@@ -29,7 +29,7 @@ const TRACCAR_TYPE_TO_LABEL: Record<string, string> = {
   ignitionOff: "Ignition Off",
   deviceOverspeed: "Speed Limit Exceeded",
   fuelDrop: "Fuel drop",
-  fuelIncrease: "Fuel increase",
+  fuelIncrease: "Fuel raise",
   geofenceEnter: "Geofence Entered",
   geofenceExit: "Geofence Exited",
   alarm: "Alarm",
@@ -410,6 +410,12 @@ for (const label of ["Ignition Off", "Ignition off"]) {
   rememberEventAlias(label, "ignitionOff");
   rememberEventAlias(label, "Ignition Off");
   rememberEventAlias(label, "Ignition off");
+}
+// "Fuel increase" was renamed "Fuel raise": streams saved under either name keep matching.
+for (const label of ["Fuel raise", "Fuel increase"]) {
+  rememberEventAlias(label, "fuelIncrease");
+  rememberEventAlias(label, "Fuel raise");
+  rememberEventAlias(label, "Fuel increase");
 }
 for (const label of ["Geofence Entered", "Geofence entered"]) {
   rememberEventAlias(label, "geofenceEnter");

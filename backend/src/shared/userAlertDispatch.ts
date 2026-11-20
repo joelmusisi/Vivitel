@@ -37,6 +37,7 @@ import { buildScopedKvKey } from "./scopeIsolation";
 import { readRealtimeStateFromVps, resolveVpsOrigin, type VpsProxyEnv } from "./vpsOperationalProxy";
 import { isServerEvaluatedLibraryRow, type ServerLibraryRow } from "./serverAlertRules";
 import { bindingCoversSiteEvent, libraryNotificationIsAvailable, siteMonitorsNotification } from "./siteNotificationScope";
+import { withBuiltInDefaultNotifications } from "./builtInDefaultNotifications";
 
 export type ViviUserAlertActionDecision = "yes" | "no";
 
@@ -117,7 +118,7 @@ const TRACCAR_TYPE_TO_LABEL: Record<string, string> = {
   ignitionOff: "Ignition Off",
   deviceOverspeed: "Speed Limit Exceeded",
   fuelDrop: "Fuel drop",
-  fuelIncrease: "Fuel increase",
+  fuelIncrease: "Fuel raise",
   fuelSiphoning: "Fuel Siphoning",
   geofenceEnter: "Geofence Entered",
   geofenceExit: "Geofence Exited",
@@ -695,7 +696,8 @@ export async function loadSiteNotificationLibrary(
   if (!raw) return [];
   try {
     const parsed = JSON.parse(raw) as { items?: Array<{ description?: string; availability?: string }> };
-    return Array.isArray(parsed.items) ? parsed.items : [];
+    // Built-in defaults are always present and on, whatever the stored library says.
+    return Array.isArray(parsed.items) ? withBuiltInDefaultNotifications(parsed.items) : [];
   } catch {
     return [];
   }

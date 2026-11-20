@@ -227,4 +227,79 @@ describe("buzzer / relay actions from rules", () => {
     expect(sent).toEqual(["setdigout ?1", "setdigout ?0"]);
     vi.unstubAllGlobals();
   });
+
+  it("a built-in default (Power Disconnected) drives the buzzer and both relays and sends the alert", async () => {
+    const sent: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        sent.push(JSON.parse(String(init?.body ?? "{}"))?.attributes?.data);
+        return new Response("{}", { status: 200 });
+      })
+    );
+    // The stored row predates the default: unavailable, no conditions. Only the user's choices are kept.
+    const stored = {
+      description: "Power Disconnected",
+      type: "System",
+      availability: "Unavailable",
+      parameters: {
+        active: { enabled: true, userAlerts: { email: true, inApp: true } },
+        actions: {
+          buzzer: { enabled: true, duration: "Sound the buzzer for 5 seconds" },
+          relayOne: { enabled: true, duration: "Turn the relay drive on for 2 seconds" },
+          relayTwo: { enabled: true, delay: { hours: "0", minutes: "0", seconds: "30" }, duration: "Turn the relay drive on for 3 seconds" }
+        }
+      }
+    };
+    const rows: Record<string, unknown[]> = {
+      assets: [{ imei: IMEI, site: SITE, configGroup: "Trucks" }],
+      notifications: [{ site: SITE, monitoredEvents: ["Power Disconnected"], emailRecipients: [{ id: "u1", name: "Ops", email: "ops@example.com" }] }],
+      devices: [{ name: "FMB", site: SITE, advancedSettings: { buzzerEnabled: true, relayAlertsEnabled: true } }],
+      configuration_groups: [{ name: "Trucks", site: SITE, deviceBinding: "FMB" }]
+    };
+    const db = {
+      prepare: (sql: string) => {
+        let args: unknown[] = [];
+        const statement = {
+          bind: (...values: unknown[]) => {
+            args = values;
+            return statement;
+          },
+          all: async () => {
+            const key = /FROM assets/.test(sql) ? "assets" : /configuration_groups/.test(sql) ? "configuration_groups" : String(args[1]);
+            const list = rows[key] ?? [];
+            return { results: list.map((row) => (key === "assets" ? { tenantId: TENANT, data: JSON.stringify(row) } : { data: JSON.stringify(row) })) };
+          }
+        };
+        return statement;
+      }
+    } as unknown as D1Database;
+    const engine = new ServerAlertEngine(
+      {
+        ViviTEL: kvWith({ [buildScopedKvKey("libraries:notification", TENANT, SITE)]: JSON.stringify({ items: [stored] }) }),
+        VIVI_D1: db,
+        TRACCAR_BASE_URL: "https://traccar.test",
+        TRACCAR_TOKEN: "t"
+      } as any,
+      { routeStorage: false }
+    );
+    const device = { uniqueId: IMEI };
+    const fix = (second: number, attributes: Record<string, unknown>) => ({
+      deviceId: 7,
+      fixTime: new Date(BASE_MS + second * 1000).toISOString(),
+      speed: 0,
+      attributes
+    });
+    expect(await engine.onPosition(fix(0, { power: 13.6 }), device)).toBe(0);
+    expect(sent).toEqual([]);
+
+    // Supply drops: alert sent once, buzzer and relay 1 at once, relay 2 after its 30 s delay.
+    expect(await engine.onPosition(fix(10, { power: 0.2, alarm: "powerCut" }), device)).toBe(1);
+    expect(sent).toEqual(["setdigout ?1 0 5", "setdigout 1? 2"]);
+    await engine.onPosition(fix(45, { power: 0.2 }), device);
+    expect(sent).toEqual(["setdigout ?1 0 5", "setdigout 1? 2", "setdigout ?1 0 3"]);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatch.mock.calls[0]?.[1]).toMatchObject({ notificationName: "Power Disconnected" });
+    vi.unstubAllGlobals();
+  });
 });

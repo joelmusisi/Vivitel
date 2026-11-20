@@ -52,6 +52,7 @@ const NATIVE_EVENT_TYPE_BY_NAME: Record<string, string> = {
   "ignition off": "ignitionOff",
   "speed limit exceeded": "deviceOverspeed",
   "fuel drop": "fuelDrop",
+  "fuel raise": "fuelIncrease",
   "fuel increase": "fuelIncrease",
   "fuel siphoning": "fuelDrop",
   "fuel gradual drop": "fuelDrop",
@@ -152,7 +153,13 @@ export function resolveConditionValue(
     const channel = Number(io[1]);
     if (channel >= 1 && channel <= IO_MAX) return attrs[`io${channel}`] ?? attrs[`IO${channel}`];
   }
-  return attrs[name] ?? attrs[parameterToAttributeKey(name)];
+  const direct = attrs[name] ?? attrs[parameterToAttributeKey(name)];
+  if (direct !== undefined) return direct;
+  // Traccar attribute keys are camelCase ("power", "alarm", "rpm") while library fields are
+  // typed by people ("Power", "RPM"): fall back to a case-insensitive match.
+  const wanted = key(name);
+  const found = Object.keys(attrs).find((attrKey) => key(attrKey) === wanted);
+  return found ? attrs[found] : undefined;
 }
 
 const asBoolean = (value: unknown): boolean | undefined => {
@@ -181,6 +188,9 @@ export function evaluateCondition(actual: unknown, operator: string, expected: s
       equal = actualBool === (want.toLowerCase() === "true");
     } else if (numeric) {
       equal = actualNumber === wantNumber;
+    } else if (typeof actual === "string" && actual.includes(",") && !want.includes(",")) {
+      // Traccar lists several alarms on one position as "powerCut,jamming".
+      equal = actual.split(",").some((part) => key(part) === key(want));
     } else {
       equal = key(actual) === key(want);
     }

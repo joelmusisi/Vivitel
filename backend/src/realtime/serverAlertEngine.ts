@@ -12,6 +12,7 @@ import {
   type ServerLibraryRow
 } from "../shared/serverAlertRules";
 import { bindingCoversSiteEvent } from "../shared/siteNotificationScope";
+import { withBuiltInDefaultNotifications } from "../shared/builtInDefaultNotifications";
 import { resolveUserAlertDeliveryFromParameters } from "../shared/notificationAlertDelivery";
 import { bindingHasExplicitRecipients, readSiteNotificationLibraryRaw, type UserAlertDispatchEnv } from "../shared/userAlertDispatch";
 import { createVpsKvNamespace, routeOperationalD1ToVps } from "../shared/vpsWorkerStorage";
@@ -151,7 +152,10 @@ export class ServerAlertEngine {
       this.loadBindings(tenantId)
     ])
       .then(([libraryRaw, catalogRaw, bindings]) => {
-        const library = parseJson<{ items?: ServerLibraryRow[] }>(libraryRaw)?.items ?? [];
+        // Built-in defaults apply on every site, even when its stored library predates them.
+        const library = withBuiltInDefaultNotifications(
+          parseJson<{ items?: ServerLibraryRow[] }>(libraryRaw)?.items ?? []
+        );
         const catalog = parseJson<{ items?: ParameterCatalogRow[] }>(catalogRaw)?.items ?? [];
         const onSite = bindings.filter((binding) => siteScopesMatch(String(binding?.site ?? ""), site));
         const rows = library.filter((row) => {

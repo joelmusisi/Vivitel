@@ -23,6 +23,7 @@ const TRACCAR_EVENT_TYPE_BY_NAME: Record<string, string> = {
   "ignition off": "ignitionOff",
   "speed limit exceeded": "deviceOverspeed",
   "fuel drop": "fuelDrop",
+  "fuel raise": "fuelIncrease",
   "fuel increase": "fuelIncrease",
   "fuel siphoning": "fuelDrop",
   "fuel gradual drop": "fuelDrop",

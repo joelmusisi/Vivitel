@@ -40,7 +40,7 @@ export const TRACCAR_TYPE_LIBRARY_LABELS: Record<string, string[]> = {
   devicemoving: ["Device Moving", "Device moving"],
   devicestopped: ["Device Stopped", "Device stopped"],
   fueldrop: ["Fuel drop", "Fuel Siphoning", "Fuel siphoning (detected)"],
-  fuelincrease: ["Fuel increase", "Fuel refill (detected)"],
+  fuelincrease: ["Fuel raise", "Fuel increase", "Fuel refill (detected)"],
   harshacceleration: ["Harsh acceleration", "Harsh Acceleration (excessive)"],
   harshbraking: ["Harsh braking", "Harsh Braking (excessive)"],
   harshcornering: ["Harsh Cornering", "Harsh cornering"],
@@ -55,11 +55,15 @@ export const TRACCAR_ALARM_LIBRARY_LABELS: Record<string, string[]> = {
   overspeed: TRACCAR_TYPE_LIBRARY_LABELS.deviceoverspeed,
   powercut: ["Power Disconnected", "Power cut", "External Power Cut", "Main Power Supply Disconnected"],
   powerrestored: ["Power Reconnected", "Power restored", "Main Power Supply Connected"],
-  sos: ["SOS", "Panic", "Emergency"],
+  sos: ["Panic Alert", "SOS", "Panic", "Emergency"],
   vibration: ["Vibration", "Shock"],
   movement: ["Device Moving", "Movement"],
   lowbattery: ["Low Battery", "Battery Low"],
-  tampering: ["Tamper", "Tampering"]
+  tampering: ["Tamper detected", "Tamper", "Tampering"],
+  jamming: ["GPS jamming", "Jamming Detect", "Possible GPS jamming"],
+  gpsantennacut: ["GPS signal loss", "GPS antenna disconnected"],
+  tow: ["Asset Towed"],
+  idle: ["Excessive idle", "Idle - excessive"]
 };
 
 const KNOTS_TO_KMH = 1.852;

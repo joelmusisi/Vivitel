@@ -81,7 +81,9 @@ export const FUEL_LEVEL_COMPUTE_NOTIFICATION_DESCRIPTION = "Fuel level (computed
 /** Traccar native fuel events — active / record / video only (no parameter conditions). */
 export const FUEL_SIPHONING_NOTIFICATION_DESCRIPTION = "Fuel Siphoning";
 export const FUEL_DROP_NOTIFICATION_DESCRIPTION = "Fuel drop";
-export const FUEL_INCREASE_NOTIFICATION_DESCRIPTION = "Fuel increase";
+export const FUEL_INCREASE_NOTIFICATION_DESCRIPTION = "Fuel raise";
+/** Name of the fuel-raise event before the rename; stored libraries and bindings may still hold it. */
+export const FUEL_RAISE_LEGACY_DESCRIPTION = "Fuel increase";
 export const FUEL_GRADUAL_DROP_NOTIFICATION_DESCRIPTION = "Fuel Gradual drop";
 
 /** @deprecated Use FUEL_INCREASE_NOTIFICATION_DESCRIPTION */
@@ -109,6 +111,7 @@ export function isFuelLevelComputeDescription(description: string): boolean {
 
 export function isActiveOnlyFuelNotificationDescription(description: string): boolean {
   const key = fuelNotificationKey(description);
+  if (key === fuelNotificationKey(FUEL_RAISE_LEGACY_DESCRIPTION)) return true;
   return activeOnlyFuelNotificationDescriptions.some((name) => fuelNotificationKey(name) === key);
 }
 
@@ -118,6 +121,7 @@ export function isFuelRefillDescription(description: string): boolean {
   return (
     key === fuelNotificationKey(FUEL_REFILL_NOTIFICATION_DESCRIPTION)
     || key === fuelNotificationKey(FUEL_INCREASE_NOTIFICATION_DESCRIPTION)
+    || key === fuelNotificationKey(FUEL_RAISE_LEGACY_DESCRIPTION)
   );
 }
 
@@ -136,8 +140,8 @@ export function isDedicatedFuelNotificationDescription(description: string): boo
 
 export function activeOnlyFuelEventHelp(description: string): string {
   const key = fuelNotificationKey(description);
-  if (key === fuelNotificationKey(FUEL_INCREASE_NOTIFICATION_DESCRIPTION)) {
-    return "Fuel increase is counted only while the asset is parked/stationary. Changes of 2 L or more within 10 seconds while moving or in trip are ignored as sensor splash. Configure active message, record, and video below.";
+  if (key === fuelNotificationKey(FUEL_INCREASE_NOTIFICATION_DESCRIPTION) || key === fuelNotificationKey(FUEL_RAISE_LEGACY_DESCRIPTION)) {
+    return "Fuel raise is counted only while the asset is parked/stationary. Changes of 2 L or more within 10 seconds while moving or in trip are ignored as sensor splash. Configure active message, record, and video below.";
   }
   if (key === fuelNotificationKey(FUEL_GRADUAL_DROP_NOTIFICATION_DESCRIPTION)) {
     return "Gradual fuel loss is counted only while parked/stationary. Rapid 2 L / 10 s changes while moving are ignored. Configure active message, record, and video below.";
@@ -435,7 +439,7 @@ export function inferDefaultConditionsForDescription(description: string): NonNu
   if (key.includes("low battery")) {
     return [{ id: 1, field: "Battery", operator: "<", value: "12" }];
   }
-  if (key.includes("fuel refill") || key.includes("fuel increase") || key.includes("fuel drop") || key.includes("fuel siphoning") || key.includes("fuel syphon") || key.includes("fuel gradual")) {
+  if (key.includes("fuel refill") || key.includes("fuel increase") || key.includes("fuel raise") || key.includes("fuel drop") || key.includes("fuel siphoning") || key.includes("fuel syphon") || key.includes("fuel gradual")) {
     // Native Traccar fuelDrop / fuelIncrease — no attribute threshold conditions.
     // Tank litres come from KEY_FUEL / computed fuelLevel / analogue IO, not io239.
     return [];
@@ -612,7 +616,7 @@ export const traccarDefaultNotificationNames = [
   "Device stopped",
   "Ignition off",
   "Fuel drop",
-  "Fuel increase",
+  "Fuel raise",
   "Geofence entered",
   "Geofence exited",
   "Alarm",
@@ -648,12 +652,18 @@ export function isTraccarDefaultNotificationDescription(description: string): bo
   return traccarDefaultNotificationNames.some((name) => notificationKey(name) === key);
 }
 
+/** Traccar defaults that are always switched on (Traccar raises them itself; no thresholds to set). */
+const ALWAYS_ON_TRACCAR_DEFAULTS = new Set(["fuel drop", "fuel raise"]);
+
 /** Build Default rows for a site with notification IDs 1..N (site-local, independent). */
 export function buildTraccarDefaultNotificationRows(): NotificationRow[] {
   return traccarDefaultNotificationNames.map((name, index) => ({
     description: name,
     type: "Default",
-    availability: isDigitalNotificationDescription(name) ? "Available" : DEFAULT_NOTIFICATION_AVAILABILITY,
+    availability:
+      isDigitalNotificationDescription(name) || ALWAYS_ON_TRACCAR_DEFAULTS.has(notificationKey(name))
+        ? "Available"
+        : DEFAULT_NOTIFICATION_AVAILABILITY,
     eventId: String(index + 1)
   }));
 }
@@ -703,6 +713,115 @@ export function buildViviCameraAlarmNotificationRows(): NotificationRow[] {
   );
 }
 
+type BuiltInCondition = { field: string; operator: string; value: string; join?: "and" | "or" };
+
+/**
+ * VIVI defaults beyond Traccar's own event types: always in every site library, switched on,
+ * with fixed conditions and thresholds the user never sees or edits (type "Default" locks the
+ * parameters). Users can still choose the active message, recording, video, buzzer and relays.
+ * The backend keeps the same table (backend/src/shared/builtInDefaultNotifications.ts).
+ *
+ * `alarm` is the Traccar alarm the device itself raises; the other conditions cover devices that
+ * report the raw value instead.
+ */
+export const VIVI_BUILT_IN_DEFAULT_NOTIFICATIONS: ReadonlyArray<{
+  description: string;
+  conditions: BuiltInCondition[];
+  /** How long the conditions must hold before the event fires. */
+  delaySeconds: number;
+}> = [
+  {
+    description: "Power Disconnected",
+    conditions: [
+      { field: "alarm", operator: "is", value: "powerCut", join: "or" },
+      { field: "power", operator: "<", value: "5" }
+    ],
+    delaySeconds: 0
+  },
+  { description: "Power Reconnected", conditions: [{ field: "alarm", operator: "is", value: "powerRestored" }], delaySeconds: 0 },
+  {
+    description: "GPS signal loss",
+    conditions: [
+      { field: "alarm", operator: "is", value: "gpsAntennaCut", join: "or" },
+      { field: "Satellites", operator: "<", value: "3" }
+    ],
+    delaySeconds: 120
+  },
+  { description: "GPS jamming", conditions: [{ field: "alarm", operator: "is", value: "jamming" }], delaySeconds: 0 },
+  {
+    // Engine running and vehicle moving, but the CAN bus reports no engine speed.
+    description: "CAN loss detected",
+    conditions: [
+      { field: "ignition", operator: "is", value: "true", join: "and" },
+      { field: "Speed", operator: ">", value: "10", join: "and" },
+      { field: "rpm", operator: "=", value: "0" }
+    ],
+    delaySeconds: 60
+  },
+  { description: "Tamper detected", conditions: [{ field: "alarm", operator: "is", value: "tampering" }], delaySeconds: 0 },
+  { description: "Asset Towed", conditions: [{ field: "alarm", operator: "is", value: "tow" }], delaySeconds: 0 },
+  {
+    description: "Panic Alert",
+    conditions: [
+      { field: "alarm", operator: "is", value: "sos", join: "or" },
+      { field: "Panic Alert", operator: "is", value: "true" }
+    ],
+    delaySeconds: 0
+  },
+  {
+    description: "Excessive idle",
+    conditions: [
+      { field: "ignition", operator: "is", value: "true", join: "and" },
+      { field: "motion", operator: "is", value: "false" }
+    ],
+    delaySeconds: 600
+  },
+  {
+    // Moving with no ignition signal sensed: speed and distance are then taken from GPS alone.
+    description: "Diagnostic: GPS velocity as speed fallback",
+    conditions: [
+      { field: "ignition", operator: "is", value: "false", join: "and" },
+      { field: "Speed", operator: ">", value: "5" }
+    ],
+    delaySeconds: 60
+  }
+];
+
+export function isViviBuiltInDefaultNotification(description: string): boolean {
+  const key = notificationKey(description);
+  return VIVI_BUILT_IN_DEFAULT_NOTIFICATIONS.some((item) => notificationKey(item.description) === key);
+}
+
+const builtInDelay = (seconds: number) => ({
+  hours: "0",
+  minutes: String(Math.floor(seconds / 60)),
+  seconds: String(seconds % 60)
+});
+
+/** A built-in default with its fixed conditions; the user's message / record / video / action choices stay. */
+function applyViviBuiltInDefault(
+  def: (typeof VIVI_BUILT_IN_DEFAULT_NOTIFICATIONS)[number],
+  existing?: NotificationRow
+): NotificationRow {
+  const parameters = existing?.parameters ?? {};
+  return {
+    ...(existing ?? {}),
+    description: existing?.description || def.description,
+    type: "Default",
+    availability: "Available",
+    parameters: {
+      ...parameters,
+      conditions: def.conditions.map((condition, index) => ({ id: index + 1, ...condition })),
+      returnValue: { param: "No return value", mode: "Maximum" },
+      record: {
+        ...defaultDetailedEventRecord,
+        ...(parameters.record ?? {}),
+        delay: builtInDelay(def.delaySeconds)
+      }
+    }
+  };
+}
+
 /**
  * Ensure every site library includes Traccar defaults (IDs 1..N), without
  * importing overspeed / harsh braking. Existing custom/system rows keep their
@@ -721,9 +840,28 @@ export function ensureSiteTraccarDefaultNotifications(items: NotificationRow[]):
       changed = true;
       continue; // drop excluded defaults
     }
-    const key = notificationKey(row.description);
+    let key = notificationKey(row.description);
     if (!key) continue;
+    // "Fuel increase" was renamed "Fuel raise": the stored row keeps its ID and settings.
+    if (key === notificationKey(FUEL_RAISE_LEGACY_DESCRIPTION)) {
+      const renamedKey = notificationKey(FUEL_INCREASE_NOTIFICATION_DESCRIPTION);
+      changed = true;
+      if (byKey.has(renamedKey)) continue;
+      key = renamedKey;
+      byKey.set(key, { ...row, description: FUEL_INCREASE_NOTIFICATION_DESCRIPTION });
+      continue;
+    }
     byKey.set(key, row);
+  }
+
+  // VIVI built-in defaults: an existing row keeps its place and ID and becomes a locked default;
+  // a missing one is added after the site's other rows, so no existing ID moves.
+  for (const def of VIVI_BUILT_IN_DEFAULT_NOTIFICATIONS) {
+    const key = notificationKey(def.description);
+    const existing = byKey.get(key);
+    const next = applyViviBuiltInDefault(def, existing);
+    if (!existing || JSON.stringify(existing) !== JSON.stringify(next)) changed = true;
+    byKey.set(key, next);
   }
 
   for (const def of defaults) {
@@ -737,10 +875,12 @@ export function ensureSiteTraccarDefaultNotifications(items: NotificationRow[]):
     const nextId = String(def.eventId ?? "").trim();
     const curId = String(existing.eventId ?? "").trim();
     const nextType = "Default";
-    if (existing.type !== nextType || curId !== nextId) {
+    const nextAvailability = ALWAYS_ON_TRACCAR_DEFAULTS.has(key) ? "Available" : existing.availability;
+    if (existing.type !== nextType || curId !== nextId || existing.availability !== nextAvailability) {
       byKey.set(key, {
         ...existing,
         type: nextType,
+        availability: nextAvailability,
         eventId: nextId || curId,
         description: def.description
       });
@@ -1383,7 +1523,8 @@ const traccarDefaultNotificationAliasEntries: Array<[string, string]> = [
   ["Fuel level difference", "Fuel drop"],
   ["Fuel Syphoning", "Fuel Siphoning"],
   ["Fuel siphoning (detected)", "Fuel Siphoning"],
-  ["Fuel refill (detected)", "Fuel increase"],
+  ["Fuel increase", "Fuel raise"],
+  ["Fuel refill (detected)", "Fuel raise"],
   ["Entered NoGoZone - [Zone Name]", "Geofence entered"],
 ];
 

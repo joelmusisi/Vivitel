@@ -1,6 +1,15 @@
 import { siteScopesMatch } from "./scopeIsolation";
 
-const eventKey = (value: unknown) => String(value ?? "").trim().toLowerCase();
+/** Earlier names of an event: bindings and libraries saved under them keep matching. */
+const RENAMED_EVENTS: Record<string, string> = {
+  "fuel increase": "fuel raise",
+  "fuel refill (detected)": "fuel raise"
+};
+
+const eventKey = (value: unknown) => {
+  const key = String(value ?? "").trim().toLowerCase();
+  return RENAMED_EVENTS[key] ?? key;
+};
 
 /** A notification binding applies only when it is anchored to the asset's site and monitors that event. */
 export function bindingCoversSiteEvent(

@@ -14,6 +14,7 @@ import {
   isFuelTankComputationParameter,
   isFuelTankComputationNotificationDescription,
   isTraccarDefaultNotificationDescription,
+  isViviBuiltInDefaultNotification,
   notificationUsesFuelTankComputation,
   FUEL_TANK_COMPUTATION_PARAMETER,
   notificationRows,
@@ -2396,6 +2397,10 @@ export default function Libraries({
         : false,
     [editingNotification]
   );
+  const editingIsBuiltInDefault = useMemo(
+    () => (editingNotification ? isViviBuiltInDefaultNotification(editingNotification.description) : false),
+    [editingNotification]
+  );
   const lockDefaultNotificationIdentity = useMemo(
     () =>
       editingNotification
@@ -3628,7 +3633,11 @@ export default function Libraries({
                     Record event
                   </label>
                   <div className="libraries-event-record-grid">
-                    <div className="libraries-event-delay-group">
+                    {/* Built-in defaults have a fixed delay (part of their threshold): not shown or edited. */}
+                    <div
+                      className="libraries-event-delay-group"
+                      style={editingIsBuiltInDefault ? { display: "none" } : undefined}
+                    >
                       <div className="libraries-event-section-subtitle">Seconds after occurrence</div>
                       <div className="libraries-event-delay">
                         <select
