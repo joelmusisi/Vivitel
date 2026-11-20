@@ -1,0 +1,50 @@
+/**
+ * Which mobile device an asset's configuration group expects.
+ *
+ * Asset → configuration group → device binding → "Mobile device type". That device type decides
+ * how the asset is fitted: a tracker (identified by IMEI, with an optional camera beside it) or a
+ * standalone camera (identified by its camera serial / device ID).
+ */
+
+type GroupLike = { id?: unknown; name?: unknown; site?: unknown; deviceBinding?: unknown };
+type DeviceBindingLike = { id?: unknown; name?: unknown; site?: unknown; deviceType?: unknown };
+
+const text = (value: unknown) => String(value ?? "").trim();
+const key = (value: unknown) => text(value).toLowerCase();
+const siteKey = (value: unknown) => key(value).replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+
+/** Device types that are cameras with their own GPS (no separate tracker). */
+const STANDALONE_CAMERA_PATTERN = /standalone|\bcamera\b|\bdvr\b|mdvr|\bmr ?700\b|cms ?808|streamax|vivicam|vivi ?vision/i;
+
+export function isStandaloneCameraDeviceType(deviceType: unknown): boolean {
+  const name = text(deviceType);
+  return Boolean(name) && STANDALONE_CAMERA_PATTERN.test(name);
+}
+
+const matchesRef = (row: { id?: unknown; name?: unknown }, ref: string) =>
+  key(row.id) === ref || key(row.name) === ref;
+
+const sameSite = (rowSite: unknown, site: string) => !site || !text(rowSite) || siteKey(rowSite) === siteKey(site);
+
+/** The configuration group record for an asset's group reference (id or name), on the asset's site. */
+export function findConfigurationGroup<T extends GroupLike>(groups: T[], groupRef: unknown, site = ""): T | null {
+  const ref = key(groupRef);
+  if (!ref) return null;
+  const matches = groups.filter((group) => matchesRef(group, ref));
+  return matches.find((group) => sameSite(group.site, site)) ?? matches[0] ?? null;
+}
+
+/** "Mobile device type" of the device binding the configuration group points to ("" when none). */
+export function deviceTypeForConfigurationGroup(
+  groups: GroupLike[],
+  deviceBindings: DeviceBindingLike[],
+  groupRef: unknown,
+  site = ""
+): string {
+  const group = findConfigurationGroup(groups, groupRef, site);
+  const bindingRef = key(group?.deviceBinding);
+  if (!bindingRef) return "";
+  const matches = deviceBindings.filter((binding) => matchesRef(binding, bindingRef));
+  const binding = matches.find((row) => sameSite(row.site, site || text(group?.site))) ?? matches[0];
+  return text(binding?.deviceType);
+}

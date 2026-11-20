@@ -16,6 +16,7 @@ import {
   clearCachedAssets,
   importAssetsFromTraccarApi,
   getConfigurationGroups,
+  getBindings,
   getSiteTimeZoneSettings,
   SITE_TIME_ZONE_SETTINGS_UPDATED_EVENT,
   getApiBaseUrl,
@@ -91,6 +92,7 @@ import {
   mergeCatalogOption
 } from "../utils/libraryCatalog";
 import { showToast } from "../utils/toast";
+import { deviceTypeForConfigurationGroup, isStandaloneCameraDeviceType } from "../utils/assetDeviceBinding";
 import {
   beginSaving,
   endSavingDone,
@@ -3543,6 +3545,204 @@ export default function Assets() {
     }
   };
 
+  /* ---- Change mobile device / camera device popups ---- */
+
+  /** Configuration groups and device bindings: the group's device binding decides the device type. */
+  const [deviceBindingContext, setDeviceBindingContext] = useState<{ groups: any[]; bindings: any[] }>({
+    groups: [],
+    bindings: []
+  });
+  useEffect(() => {
+    if (activeAddTab !== "Mobile device settings") return;
+    let cancelled = false;
+    void Promise.all([
+      getConfigurationGroups<any>().catch(() => [] as any[]),
+      getBindings<any>("devices").catch(() => [] as any[])
+    ]).then(([groups, bindings]) => {
+      if (!cancelled) setDeviceBindingContext({ groups: groups ?? [], bindings: bindings ?? [] });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeAddTab, editingAssetId]);
+
+  const bindingDeviceTypeFor = (groupRef: unknown) =>
+    deviceTypeForConfigurationGroup(
+      deviceBindingContext.groups,
+      deviceBindingContext.bindings,
+      groupRef,
+      String(formValues.site ?? "").trim() || readActiveSiteName()
+    );
+
+  /** Groups offered in Change mobile device: this site's groups, plus the asset's current one. */
+  const changeDeviceGroupOptions = (() => {
+    const site = String(formValues.site ?? "").trim() || readActiveSiteName();
+    const fromBindings = filterForSiteScope(deviceBindingContext.groups, site).map((group: any) => ({
+      value: String(group?.id ?? group?.name ?? "").trim(),
+      label: String(group?.name ?? group?.id ?? "").trim()
+    }));
+    const options: Array<{ value: string; label: string }> = [];
+    const seen = new Set<string>();
+    const add = (value: string, label: string) => {
+      const key = value.trim().toLowerCase();
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      options.push({ value, label: label || value });
+    };
+    for (const option of configGroupOptions.length ? configGroupOptions : fromBindings) add(option.value, option.label);
+    const current = String(formValues.configurationGroup ?? "").trim();
+    if (current && ![...seen].some((key) => key === current.toLowerCase())) {
+      const match = fromBindings.find(
+        (option) => option.value.toLowerCase() === current.toLowerCase() || option.label.toLowerCase() === current.toLowerCase()
+      );
+      if (!options.some((option) => option.label.toLowerCase() === current.toLowerCase())) add(current, match?.label ?? current);
+    }
+    return options;
+  })();
+
+  type ChangeDeviceDraft = { deviceType: string; configGroup: string; identifier: string; error: string; busy: boolean };
+  const [changeDeviceDraft, setChangeDeviceDraft] = useState<ChangeDeviceDraft | null>(null);
+
+  const openChangeMobileDevice = () => {
+    const configGroup = String(formValues.configurationGroup ?? "").trim();
+    const current = String(mobileDeviceRows[0]?.device ?? "").trim();
+    setChangeDeviceDraft({
+      deviceType: bindingDeviceTypeFor(configGroup) || current,
+      configGroup,
+      identifier: "",
+      error: "",
+      busy: false
+    });
+  };
+
+  /** Puts the new device on the asset (saved with the asset's Save, like any other edit). */
+  const applyChangeMobileDevice = async () => {
+    const draft = changeDeviceDraft;
+    if (!draft || draft.busy) return;
+    const deviceType = draft.deviceType.trim();
+    const configGroup = draft.configGroup.trim();
+    const identifier = draft.identifier.trim();
+    if (!deviceType || !configGroup || !identifier) {
+      setChangeDeviceDraft({ ...draft, error: "Fill in every field marked *." });
+      return;
+    }
+    const standalone = isStandaloneCameraDeviceType(deviceType);
+    setChangeDeviceDraft({ ...draft, busy: true, error: "" });
+    // A standalone camera is identified by its serial / device ID, a tracker by its IMEI.
+    const conflicts = await checkGlobalDeviceIdentityConflicts(
+      identifier,
+      standalone ? identifier : "",
+      String(editingAssetId ?? "").trim()
+    );
+    if (conflicts.imei || conflicts.cameraSerial) {
+      setChangeDeviceDraft({ ...draft, busy: false, error: "This unique identifier is already used by another asset." });
+      return;
+    }
+    setMobileDeviceRows((current) => {
+      const first = current[0] ?? createEmptyMobileDeviceRow();
+      const next: MobileDeviceRow = standalone
+        ? {
+            ...first,
+            device: deviceType,
+            model: deviceType,
+            imei: identifier,
+            cameraSerial: identifier,
+            standaloneMode: "yes",
+            odometer: "",
+            firmware: ""
+          }
+        : {
+            ...first,
+            device: deviceType,
+            model: deviceType,
+            imei: identifier,
+            standaloneMode: "no",
+            firmware: String(first.device ?? "").trim() === deviceType ? first.firmware : ""
+          };
+      return [next, ...current.slice(1)];
+    });
+    if (configGroup !== String(formValues.configurationGroup ?? "").trim()) {
+      setFormValues((current) => ({ ...current, configurationGroup: configGroup }));
+    }
+    setDeviceIdentityErrors({});
+    setMissingRequiredFields((current) => {
+      if (!current.has("imei") && !current.has("cameraSerial")) return current;
+      const next = new Set(current);
+      next.delete("imei");
+      next.delete("cameraSerial");
+      return next;
+    });
+    setMobileConfigCompiled(false);
+    setMobileConfigStatus("Not commissioned");
+    markTabDirty("Mobile device settings");
+    setChangeDeviceDraft(null);
+    showToast("Mobile device changed. Click Save to apply it.", "info");
+  };
+
+  type ChangeCameraDraft = { camera: string; cameraModel: string; serial: string; error: string; busy: boolean };
+  const [changeCameraDraft, setChangeCameraDraft] = useState<ChangeCameraDraft | null>(null);
+
+  const openChangeCameraDevice = () => {
+    const row = mobileDeviceRows[0] ?? createEmptyMobileDeviceRow();
+    setChangeCameraDraft({
+      camera: String(row.camera ?? "").trim(),
+      cameraModel: String(row.cameraModel ?? "").trim(),
+      serial: "",
+      error: "",
+      busy: false
+    });
+  };
+
+  const applyChangeCameraDevice = async () => {
+    const draft = changeCameraDraft;
+    if (!draft || draft.busy) return;
+    const camera = draft.camera.trim();
+    const serial = draft.serial.trim();
+    if (!camera || !serial) {
+      setChangeCameraDraft({ ...draft, error: "Fill in every field marked *." });
+      return;
+    }
+    setChangeCameraDraft({ ...draft, busy: true, error: "" });
+    const conflicts = await checkGlobalDeviceIdentityConflicts("", serial, String(editingAssetId ?? "").trim());
+    if (conflicts.cameraSerial) {
+      setChangeCameraDraft({ ...draft, busy: false, error: "This camera serial number is already used by another asset." });
+      return;
+    }
+    setMobileDeviceRows((current) => {
+      const first = current[0] ?? createEmptyMobileDeviceRow();
+      return [
+        { ...first, camera, cameraModel: draft.cameraModel.trim(), cameraSerial: serial },
+        ...current.slice(1)
+      ];
+    });
+    setMobileConfigCompiled(false);
+    markTabDirty("Mobile device settings");
+    setChangeCameraDraft(null);
+    showToast("Camera changed. Click Save to apply it.", "info");
+  };
+
+  const removeCameraDevice = () => {
+    setMobileDeviceRows((current) => {
+      const first = current[0] ?? createEmptyMobileDeviceRow();
+      return [
+        {
+          ...first,
+          camera: "",
+          cameraModel: "",
+          cameraPositioningProtocol: "",
+          cameraVideoProtocol: "",
+          cameraComponents: "",
+          cameraSerial: "",
+          cameraStatus: "",
+          cameraFirmware: ""
+        },
+        ...current.slice(1)
+      ];
+    });
+    markTabDirty("Mobile device settings");
+    showToast("Camera removed. Click Save to apply it.", "info");
+  };
+
   /** Remove mobile device: a saved unit is decommissioned on the server; an unsaved one is just cleared. */
   const removeMobileDevice = () => {
     const savedImei = String(editingAssetRecord()?.imei ?? "").trim();
@@ -4508,10 +4708,8 @@ export default function Assets() {
     if (isSaving) return;
     const { error: requiredError, fields: missingFields } = validateMandatoryForTab(activeAddTab);
     if (requiredError) {
+      // The Mobile device tab shows a missing unique identifier on its own card.
       setMissingRequiredFields(new Set(missingFields));
-      if (activeAddTab === "Mobile device settings" && !(dataModalOpen && dataModalSection === "Mobile device settings")) {
-        openDataModal("Mobile device settings", 0);
-      }
       showToast(requiredError, "error");
       return;
     }
@@ -4537,9 +4735,6 @@ export default function Assets() {
     if (duplicateErrors.imei || duplicateErrors.cameraSerial) {
       setDeviceIdentityErrors(duplicateErrors);
       setActiveAddTab("Mobile device settings");
-      if (!(dataModalOpen && dataModalSection === "Mobile device settings")) {
-        openDataModal("Mobile device settings", 0);
-      }
       showToast("Device IMEI in use", "error");
       return;
     }
@@ -6338,19 +6533,33 @@ export default function Assets() {
 
                     {activeAddTab === "Mobile device settings" && (() => {
                       const row = mobileDeviceRows[0] ?? createEmptyMobileDeviceRow();
-                      const standalone = String(row.standaloneMode ?? "").trim().toLowerCase() === "yes";
-                      // Trackers are identified by IMEI; a standalone camera by its device / serial number.
+                      const bindingDeviceType = bindingDeviceTypeFor(formValues.configurationGroup);
+                      // The configuration group's device binding decides tracker vs standalone camera.
+                      const standalone =
+                        String(row.standaloneMode ?? "").trim().toLowerCase() === "yes" ||
+                        isStandaloneCameraDeviceType(bindingDeviceType);
+                      // A standalone camera is identified by its serial / device ID (kept in IMEI as well).
                       const identifierKey: "imei" | "cameraSerial" = standalone ? "cameraSerial" : "imei";
-                      const identifier = String(row[identifierKey] ?? "");
+                      const identifier = standalone
+                        ? String(row.cameraSerial || row.imei || "")
+                        : String(row.imei ?? "");
+                      const saved = editingAssetRecord();
+                      const savedIdentifier = standalone
+                        ? String(saved?.cameraSerial || saved?.imei || "").trim()
+                        : String(saved?.imei ?? "").trim();
+                      // Once saved, the identifier is changed only through "Change mobile device".
+                      const identifierLocked = Boolean(savedIdentifier) && savedIdentifier === identifier.trim();
                       const identifierError =
-                        deviceIdentityErrors[identifierKey] ?? (identifier.trim() ? "" : "This field is required");
+                        deviceIdentityErrors[identifierKey] ?? deviceIdentityErrors.imei ?? (identifier.trim() ? "" : "This field is required");
                       const model = resolveMobileRowDisplayModel(row);
                       const device = String(row.device ?? "").trim();
                       const deviceType =
-                        device && model && !model.toLowerCase().includes(device.toLowerCase())
-                          ? `${device} ${model}`
-                          : model || device;
-                      const hasDevice = Boolean(deviceType || identifier.trim());
+                        (device && model && !model.toLowerCase().includes(device.toLowerCase()) ? `${device} ${model}` : model || device) ||
+                        bindingDeviceType;
+                      const hasDevice = Boolean(device || model || identifier.trim());
+                      const cameraSerial = standalone ? identifier : String(row.cameraSerial ?? "");
+                      const cameraLabel = [row.camera, row.cameraModel].map((value) => String(value ?? "").trim()).filter(Boolean).join(" ");
+                      const hasCameraDevice = Boolean(cameraLabel || String(row.cameraSerial ?? "").trim());
                       return (
                         <div className="assets-mobile-device">
                           <section className="assets-mobile-card" aria-labelledby="assets-mobile-details-title">
@@ -6369,17 +6578,23 @@ export default function Assets() {
                                   type="text"
                                   inputMode={standalone ? "text" : "numeric"}
                                   value={identifier}
+                                  disabled={identifierLocked}
+                                  title={identifierLocked ? "Use Change mobile device to fit a different unit" : undefined}
                                   aria-required="true"
                                   aria-invalid={Boolean(identifierError)}
                                   className={identifierError ? "is-invalid" : undefined}
-                                  placeholder={standalone ? "Camera device ID" : "IMEI"}
+                                  placeholder={standalone ? "Camera serial / device ID" : "IMEI"}
                                   onChange={(event) => {
+                                    if (identifierLocked) return;
                                     const value = event.target.value.trim();
                                     setMobileDeviceRows((current) => {
                                       const first = current[0] ?? createEmptyMobileDeviceRow();
-                                      return [{ ...first, [identifierKey]: value }, ...current.slice(1)];
+                                      const next = standalone
+                                        ? { ...first, imei: value, cameraSerial: value, standaloneMode: "yes" }
+                                        : { ...first, imei: value };
+                                      return [next, ...current.slice(1)];
                                     });
-                                    setDeviceIdentityErrors((current) => ({ ...current, [identifierKey]: undefined }));
+                                    setDeviceIdentityErrors({});
                                     setMissingRequiredFields((current) => {
                                       if (!current.has("imei") && !current.has("cameraSerial")) return current;
                                       const next = new Set(current);
@@ -6395,11 +6610,19 @@ export default function Assets() {
                               </label>
                             </div>
                             <div className="assets-mobile-card__actions">
-                              <button type="button" onClick={() => openDataModal("Mobile device settings", 0)}>
+                              <button type="button" onClick={openChangeMobileDevice}>
                                 Change mobile device
                               </button>
                               <button type="button" onClick={removeMobileDevice} disabled={!hasDevice}>
                                 Remove mobile device
+                              </button>
+                              <button
+                                type="button"
+                                className="assets-mobile-card__link"
+                                onClick={() => openDataModal("Mobile device settings", 0)}
+                                title="Odometer, firmware, status and camera options"
+                              >
+                                More device settings
                               </button>
                             </div>
                           </section>
@@ -6452,6 +6675,221 @@ export default function Assets() {
                               </button>
                             </div>
                           </section>
+
+                          <section className="assets-mobile-card" aria-labelledby="assets-mobile-camera-title">
+                            <h3 id="assets-mobile-camera-title" className="assets-mobile-card__title">Camera details</h3>
+                            <p className="assets-mobile-card__hint">
+                              {standalone
+                                ? "Standalone camera: its serial number is the unique identifier above."
+                                : "A camera fitted alongside the mobile device, if any."}
+                            </p>
+                            <div className="assets-mobile-card__grid">
+                              <label className="assets-mobile-field">
+                                <span>Camera</span>
+                                <input type="text" value={standalone ? deviceType : cameraLabel} placeholder="No camera" readOnly disabled />
+                              </label>
+                              <label className="assets-mobile-field">
+                                <span>Camera serial number</span>
+                                <input type="text" value={cameraSerial} readOnly disabled />
+                              </label>
+                            </div>
+                            {standalone ? null : (
+                              <div className="assets-mobile-card__actions">
+                                <button type="button" onClick={openChangeCameraDevice}>
+                                  {hasCameraDevice ? "Change camera device" : "Add camera device"}
+                                </button>
+                                <button type="button" onClick={removeCameraDevice} disabled={!hasCameraDevice}>
+                                  Remove camera device
+                                </button>
+                              </div>
+                            )}
+                          </section>
+
+                          {changeDeviceDraft ? (
+                            <div
+                              className="assets-mini-modal-backdrop"
+                              role="presentation"
+                              onClick={(event) => {
+                                if (event.target === event.currentTarget && !changeDeviceDraft.busy) setChangeDeviceDraft(null);
+                              }}
+                            >
+                              <div className="assets-mini-modal" role="dialog" aria-modal="true" aria-labelledby="assets-change-device-title">
+                                <div className="assets-mini-modal__head">
+                                  <h3 id="assets-change-device-title">Change mobile device</h3>
+                                  <button type="button" aria-label="Close" onClick={() => setChangeDeviceDraft(null)} disabled={changeDeviceDraft.busy}>
+                                    ×
+                                  </button>
+                                </div>
+                                <div className="assets-mini-modal__body">
+                                  <label className="assets-mobile-field">
+                                    <span>
+                                      New mobile device type <em aria-hidden="true">*</em>
+                                    </span>
+                                    <select
+                                      value={changeDeviceDraft.deviceType}
+                                      onChange={(event) => setChangeDeviceDraft({ ...changeDeviceDraft, deviceType: event.target.value, error: "" })}
+                                    >
+                                      <option value="">Select device type</option>
+                                      {Array.from(
+                                        new Set(
+                                          [...deviceCatalog, changeDeviceDraft.deviceType, bindingDeviceTypeFor(changeDeviceDraft.configGroup)]
+                                            .map((value) => String(value ?? "").trim())
+                                            .filter(Boolean)
+                                        )
+                                      )
+                                        .sort((a, b) => a.localeCompare(b))
+                                        .map((name) => (
+                                          <option key={name} value={name}>
+                                            {name}
+                                          </option>
+                                        ))}
+                                    </select>
+                                  </label>
+                                  <label className="assets-mobile-field">
+                                    <span>
+                                      New configuration group <em aria-hidden="true">*</em>
+                                    </span>
+                                    <select
+                                      value={changeDeviceDraft.configGroup}
+                                      onChange={(event) => {
+                                        const configGroup = event.target.value;
+                                        // The group's device binding names the device type to fit.
+                                        const fromBinding = bindingDeviceTypeFor(configGroup);
+                                        setChangeDeviceDraft({
+                                          ...changeDeviceDraft,
+                                          configGroup,
+                                          deviceType: fromBinding || changeDeviceDraft.deviceType,
+                                          error: ""
+                                        });
+                                      }}
+                                    >
+                                      <option value="">Select configuration group</option>
+                                      {changeDeviceGroupOptions.map((option) => (
+                                        <option key={option.value} value={option.value}>
+                                          {option.label}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </label>
+                                  <label className="assets-mobile-field">
+                                    <span>
+                                      Unique identifier <em aria-hidden="true">*</em>
+                                    </span>
+                                    <input
+                                      type="text"
+                                      value={changeDeviceDraft.identifier}
+                                      placeholder={isStandaloneCameraDeviceType(changeDeviceDraft.deviceType) ? "Camera serial / device ID" : "IMEI"}
+                                      onChange={(event) => setChangeDeviceDraft({ ...changeDeviceDraft, identifier: event.target.value, error: "" })}
+                                      onKeyDown={(event) => {
+                                        if (event.key === "Enter") void applyChangeMobileDevice();
+                                      }}
+                                      autoFocus
+                                    />
+                                  </label>
+                                  {changeDeviceDraft.error ? <small className="assets-mobile-field__error">{changeDeviceDraft.error}</small> : null}
+                                </div>
+                                <div className="assets-mini-modal__foot">
+                                  <button type="button" onClick={() => setChangeDeviceDraft(null)} disabled={changeDeviceDraft.busy}>
+                                    Cancel
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="is-primary"
+                                    onClick={() => void applyChangeMobileDevice()}
+                                    disabled={
+                                      changeDeviceDraft.busy ||
+                                      !changeDeviceDraft.deviceType.trim() ||
+                                      !changeDeviceDraft.configGroup.trim() ||
+                                      !changeDeviceDraft.identifier.trim()
+                                    }
+                                  >
+                                    {changeDeviceDraft.busy ? "Checking…" : "Change"}
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          ) : null}
+
+                          {changeCameraDraft ? (
+                            <div
+                              className="assets-mini-modal-backdrop"
+                              role="presentation"
+                              onClick={(event) => {
+                                if (event.target === event.currentTarget && !changeCameraDraft.busy) setChangeCameraDraft(null);
+                              }}
+                            >
+                              <div className="assets-mini-modal" role="dialog" aria-modal="true" aria-labelledby="assets-change-camera-title">
+                                <div className="assets-mini-modal__head">
+                                  <h3 id="assets-change-camera-title">{hasCameraDevice ? "Change camera device" : "Add camera device"}</h3>
+                                  <button type="button" aria-label="Close" onClick={() => setChangeCameraDraft(null)} disabled={changeCameraDraft.busy}>
+                                    ×
+                                  </button>
+                                </div>
+                                <div className="assets-mini-modal__body">
+                                  <label className="assets-mobile-field">
+                                    <span>
+                                      Camera <em aria-hidden="true">*</em>
+                                    </span>
+                                    <select
+                                      value={changeCameraDraft.camera}
+                                      onChange={(event) =>
+                                        setChangeCameraDraft({ ...changeCameraDraft, camera: event.target.value, cameraModel: "", error: "" })
+                                      }
+                                    >
+                                      <option value="">Select camera</option>
+                                      {cameraCatalog.map((name) => (
+                                        <option key={name} value={name}>
+                                          {name}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </label>
+                                  <label className="assets-mobile-field">
+                                    <span>Camera model</span>
+                                    <select
+                                      value={changeCameraDraft.cameraModel}
+                                      onChange={(event) => setChangeCameraDraft({ ...changeCameraDraft, cameraModel: event.target.value })}
+                                      disabled={!changeCameraDraft.camera}
+                                    >
+                                      <option value="">Select model</option>
+                                      {(cameraModels[changeCameraDraft.camera] ?? []).map((name) => (
+                                        <option key={name} value={name}>
+                                          {name}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </label>
+                                  <label className="assets-mobile-field">
+                                    <span>
+                                      Camera serial number <em aria-hidden="true">*</em>
+                                    </span>
+                                    <input
+                                      type="text"
+                                      value={changeCameraDraft.serial}
+                                      onChange={(event) => setChangeCameraDraft({ ...changeCameraDraft, serial: event.target.value, error: "" })}
+                                      onKeyDown={(event) => {
+                                        if (event.key === "Enter") void applyChangeCameraDevice();
+                                      }}
+                                    />
+                                  </label>
+                                  {changeCameraDraft.error ? <small className="assets-mobile-field__error">{changeCameraDraft.error}</small> : null}
+                                </div>
+                                <div className="assets-mini-modal__foot">
+                                  <button type="button" onClick={() => setChangeCameraDraft(null)} disabled={changeCameraDraft.busy}>
+                                    Cancel
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="is-primary"
+                                    onClick={() => void applyChangeCameraDevice()}
+                                    disabled={changeCameraDraft.busy || !changeCameraDraft.camera.trim() || !changeCameraDraft.serial.trim()}
+                                  >
+                                    {changeCameraDraft.busy ? "Checking…" : hasCameraDevice ? "Change" : "Add"}
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          ) : null}
                         </div>
                       );
                     })()}
