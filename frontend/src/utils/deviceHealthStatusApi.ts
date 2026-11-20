@@ -4,6 +4,8 @@ import {
   fetchJson,
   getApiKey,
   getAssetsFromApi,
+  getAssetsFromApiForTenant,
+  getHierarchy,
   getTenantId,
   getTraccarDevices,
   getTraccarGroups,
@@ -19,6 +21,7 @@ import { NO_SITE_LABEL, normalizeImei, type RawEvent, type RawPosition } from ".
 import { resolveAssetSiteName } from "./selectionScope";
 import { cmsv6StandaloneBypassesTraccar } from "./cms808";
 import { standaloneCameraHealthRows, standaloneCameraId } from "./cmsv6DeviceHealth";
+import { isSyntheticTenantId } from "./hierarchyDisplay";
 
 /**
  * Data for Device Health Status (Admin / Own Support only). The IMEI list does not depend on
@@ -41,12 +44,48 @@ const asArray = <T>(body: unknown, ...keys: string[]): T[] => {
   return [];
 };
 
-/** Unique IMEIs on all of the tenant's assets, every site, with each one's site and asset record (Diagnostics columns). */
+/** Every database in the hierarchy this login can see, as dealer:org:database tenant ids. */
+async function hierarchyDatabaseTenantIds(): Promise<string[]> {
+  const hierarchy = await getHierarchy().catch(() => null);
+  const ids: string[] = [];
+  for (const dealer of hierarchy?.dealers ?? []) {
+    for (const org of dealer?.organisations ?? []) {
+      for (const db of org?.databases ?? []) {
+        const id = [dealer?.id, org?.id, db?.id].map((part) => String(part ?? "").trim()).filter(Boolean).join(":");
+        if (id.split(":").length === 3 && !isSyntheticTenantId(id) && !ids.includes(id)) ids.push(id);
+      }
+    }
+  }
+  return ids;
+}
+
+const DATABASE_FETCH_BATCH = 6;
+
+/**
+ * Assets from every database in the hierarchy (not only the one selected in the org ribbon), plus the
+ * selected database as before. Support checks devices across the whole platform from this page.
+ */
+async function loadAssetsFromAllDatabases(force?: boolean): Promise<Record<string, unknown>[]> {
+  const [current, tenantIds] = await Promise.all([
+    getAssetsFromApi<Record<string, unknown>>({ force }).catch(() => [] as Record<string, unknown>[]),
+    hierarchyDatabaseTenantIds()
+  ]);
+  const out: Record<string, unknown>[] = Array.isArray(current) ? [...current] : [];
+  for (let offset = 0; offset < tenantIds.length; offset += DATABASE_FETCH_BATCH) {
+    const batch = tenantIds.slice(offset, offset + DATABASE_FETCH_BATCH);
+    const groups = await Promise.all(
+      batch.map((id) => getAssetsFromApiForTenant<Record<string, unknown>>(id).catch(() => [] as Record<string, unknown>[]))
+    );
+    for (const rows of groups) if (Array.isArray(rows)) out.push(...rows);
+  }
+  return out;
+}
+
+/** Unique IMEIs on the assets of every database, every site, with each one's site and asset record (Diagnostics columns). */
 export async function loadAssetImeis(
   options?: { force?: boolean }
 ): Promise<{ imeis: string[]; siteByImei: Map<string, string>; cameraRows: FleetDeviceRow[]; assetByImei: Map<string, Record<string, unknown>> }> {
-  const assets = await getAssetsFromApi<Record<string, unknown>>({ force: options?.force }).catch(() => []);
-  const list = Array.isArray(assets) ? assets : [];
+  const list = await loadAssetsFromAllDatabases(options?.force);
   // Off ZA, standalone CMSV6 cameras are listed from CMSV6 (by device id), not the tracking server.
   const cameraRows: FleetDeviceRow[] = standaloneCameraHealthRows(list, (asset) => resolveAssetSiteName(asset) || NO_SITE_LABEL);
   const siteByImei = new Map<string, string>();

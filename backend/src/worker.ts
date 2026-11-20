@@ -4152,8 +4152,15 @@ async function resolveSupportDeskAgent(request: Request, env: Env): Promise<{ id
   if (await actorIsUnactivatedDemo(env, principal.userId)) return null;
   const roster = await readOwnSupportAgents(env);
   const me = roster.find((agent) => agent.id === principal.userId);
-  if (!me) return null;
-  return { id: me.id, name: me.name || me.email || "Support agent", email: me.email || "" };
+  if (me) return { id: me.id, name: me.name || me.email || "Support agent", email: me.email || "" };
+  // Not on the roster: fall back to the same role-name check the rest of the app uses (any database),
+  // so an Admin / Own Support login always gets tickets and live chat.
+  const assignments = await readRoleAssignmentsForUser(env, principal.userId);
+  if (!assignments.some((row) => isSupportDeskRoleKeyOrName("", row.roleName))) return null;
+  const user = (await readRbacUsersByIds(env.VIVI_D1, [principal.userId])).get(principal.userId);
+  if (user && String(user.status || "active").trim().toLowerCase() !== "active") return null;
+  const email = String(user?.email ?? "").trim();
+  return { id: principal.userId, name: String(user?.name ?? "").trim() || email || "Support agent", email };
 }
 
 /** Assigning a ticket: only to someone on the Own Support / Admin roster; the name comes from the roster, not the caller. */
@@ -8022,7 +8029,8 @@ async function readOwnSupportAgents(env: Env): Promise<Array<{ id: string; name:
   const byId = new Map<string, { id: string; name: string; email: string; category: string; isAdmin: boolean }>();
   for (const row of rows.results ?? []) {
     const id = String((row as any)?.id ?? "").trim();
-    const name = String((row as any)?.name ?? "").trim();
+    // A user without a display name is still staff: show their email rather than dropping them.
+    const name = String((row as any)?.name ?? "").trim() || String((row as any)?.email ?? "").trim();
     const standardRoleKey = String((row as any)?.standardRoleKey ?? "").trim();
     const roleName = String((row as any)?.roleName ?? "").trim();
     if (!id || !name || !isSupportDeskRoleKeyOrName(standardRoleKey, roleName)) continue;

@@ -5489,6 +5489,11 @@ export function getSupportDeskIdentity(): Promise<SupportDeskIdentity> {
     getTenantId()
   )
     .then((result): SupportDeskIdentity => {
+      // Server unreachable / errored (not a "no"): an Admin or Own Support login still gets the desk.
+      if (!result.ok && result.status !== 401 && result.status !== 403 && isOwnSupportPrincipal()) {
+        const me = readPrincipalIdentity();
+        return { staff: true, agent: me.isAdmin ? { id: "admin", name: "Administrator" } : me.userId ? { id: me.userId, name: me.name || me.email || me.userId } : null };
+      }
       if (!result.ok || !result.body?.staff) return NOT_STAFF;
       const id = String(result.body.agent?.id ?? "").trim();
       return { staff: true, agent: id ? { id, name: String(result.body.agent?.name ?? "").trim() || id } : null };
