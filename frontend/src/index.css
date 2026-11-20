@@ -28578,6 +28578,149 @@ label.vivi-required-missing select,
   cursor: pointer;
 }
 
+/* Mobile device tab: two cards that fill the editor width (no sideways scrolling). */
+.assets-mobile-device {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  min-width: 0;
+}
+
+.assets-mobile-card {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 18px 18px 16px;
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.06);
+  border-radius: 10px;
+}
+
+.assets-mobile-card__title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #d1d5db;
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.assets-mobile-card__refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border: none;
+  background: none;
+  color: #15803d;
+  cursor: pointer;
+}
+
+.assets-mobile-card__refresh:disabled {
+  color: #9ca3af;
+  cursor: default;
+}
+
+.assets-mobile-card__hint {
+  margin: 12px 0 0;
+  font-size: 0.82rem;
+  color: #4b5563;
+}
+
+.assets-mobile-card__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 40px;
+  padding: 12px 0 18px;
+  border-bottom: 1px solid #d1d5db;
+}
+
+.assets-mobile-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  font-size: 0.82rem;
+  color: #111827;
+}
+
+.assets-mobile-field em {
+  color: #dc2626;
+  font-style: normal;
+}
+
+.assets-mobile-field input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 4px 8px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  background: #ffffff;
+  font: inherit;
+  color: #111827;
+}
+
+.assets-mobile-field input:disabled {
+  background: #eeeeee;
+  color: #9ca3af;
+  border-color: #e5e7eb;
+}
+
+.assets-mobile-field input.is-invalid {
+  border-color: #dc2626;
+}
+
+.assets-mobile-field input:focus-visible {
+  outline: 2px solid #16a34a;
+  outline-offset: 1px;
+}
+
+.assets-mobile-field__error {
+  color: #dc2626;
+  font-size: 0.72rem;
+}
+
+.assets-mobile-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 14px;
+}
+
+.assets-mobile-card__actions button {
+  padding: 6px 12px;
+  border: none;
+  border-radius: 6px;
+  background: #e5e7eb;
+  color: #374151;
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.assets-mobile-card__actions button:hover:not(:disabled) {
+  background: #d1d5db;
+}
+
+.assets-mobile-card__actions button:disabled {
+  background: #f3f4f6;
+  color: #9ca3af;
+  cursor: default;
+}
+
+@media (max-width: 720px) {
+  .assets-mobile-card__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .assets-data-table--mobile-device {
   width: 100%;
   min-width: 0;
@@ -28720,15 +28863,25 @@ label.vivi-required-missing select,
   flex-direction: column;
   gap: 12px;
   padding-bottom: 12px;
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  /* 100vh is divided by the desktop scale (phones show the app scaled down), or the page fills
+     only part of a phone screen. */
+  height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
   min-height: 0;
   overflow: hidden;
 }
 
+/* Phone shell: the page sits between the fixed header and bottom navigation, so its last
+   controls (Compile / Upload, Save) are never hidden behind the navigation bar. */
+.app-shell--phone .assets-page,
+.app-shell--phone.app-shell--no-org-ribbon .assets-page {
+  height: calc(100dvh - var(--phone-header-height, 56px) - var(--phone-nav-height, 64px) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  max-height: calc(100dvh - var(--phone-header-height, 56px) - var(--phone-nav-height, 64px) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+}
+
 .app-shell--no-org-ribbon .assets-page {
-  height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
-  max-height: calc(100vh - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
+  max-height: calc(100vh / var(--vivi-desktop-scale, 1) - var(--topnav-height) - var(--org-ribbon-gap) - var(--page-status-height, 0px));
 }
 
 .assets-page .assets-toolbar {

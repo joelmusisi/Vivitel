@@ -3356,6 +3356,206 @@ export default function Assets() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [deleteConfirm, deleteInProgress]);
 
+  /* ---- Mobile device tab: Compile / Upload and configuration status ---- */
+
+  /** "Not commissioned", "Compiled – ready to upload", "Upload requested", "Commissioned – …". */
+  const [mobileConfigStatus, setMobileConfigStatus] = useState("Not commissioned");
+  const [mobileConfigCompiled, setMobileConfigCompiled] = useState(false);
+  const [mobileConfigBusy, setMobileConfigBusy] = useState(false);
+
+  const editingAssetRecord = () =>
+    assetsDataRef.current.find((asset) => String(asset.id ?? "").trim() === String(editingAssetId ?? "").trim()) ?? null;
+
+  /** Status from what the server already knows: accepted configuration, or a unit that reports. */
+  const deriveMobileConfigStatus = (asset: Asset | null) => {
+    if (!asset || !String(asset.imei ?? "").trim()) return "Not commissioned";
+    const accepted = resolveConfigUploadDate(asset);
+    if (accepted) return `Configurations accepted ${accepted}`;
+    const seen = String((asset as any).lastSeen ?? asset.lastPosition ?? "").trim();
+    return seen ? "Commissioned – reporting" : "Not commissioned";
+  };
+
+  useEffect(() => {
+    setMobileConfigCompiled(false);
+    setMobileConfigStatus(deriveMobileConfigStatus(editingAssetRecord()));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editingAssetId, assetSaved]);
+
+  /** The asset as it stands in the editor, ready to sync before a compile. */
+  const buildCommissionPayload = (imei: string, configGroup: string): Asset => {
+    const assetId = editingAssetId ?? `asset-${Date.now()}`;
+    const mobileRow = mobileDeviceRows[0] ?? createEmptyMobileDeviceRow();
+    const standaloneMode = String(mobileRow.standaloneMode ?? "").trim().toLowerCase() === "yes" ? "yes" : "no";
+    const hasCamera =
+      standaloneMode === "yes" ||
+      Boolean(
+        String(mobileRow.camera ?? "").trim() ||
+        String(mobileRow.cameraModel ?? "").trim() ||
+        String(mobileRow.cameraSerial ?? "").trim() ||
+        String(mobileRow.cameraStatus ?? "").trim() ||
+        String(mobileRow.cameraFirmware ?? "").trim()
+      );
+    const channels = buildSelectedCameraChannels(mobileRow.cameraComponents);
+    return {
+      id: assetId,
+      status: formValues.assetStatus === "Not available" ? "unavailable" : "available",
+      assetDescription: formValues.assetDescription || "",
+      fleetNumber: formValues.fleetNumber || "",
+      imei: imei || "",
+      site: formValues.site || "",
+      model: formValues.model || "",
+      lastPosition: formValues.lastPosition || "",
+      lastTrip: formValues.lastTrip || "",
+      registration: formValues.registration || "",
+      assetId: 0,
+      country: formValues.country || "",
+      assetType: formValues.assetType || "",
+      make: formValues.make || "",
+      year: formValues.year || "",
+      vin: formValues.vin || "",
+      mobileDevice:
+        String(formValues.additionalMobileDevice ?? "").trim() ||
+        String(mobileRow.device ?? "").trim() ||
+        "",
+      engineHours: formValues.engineHours || "",
+      lastLocation: formValues.lastLocation || "",
+      configUploadDate: formValues.configUploadDate || "",
+      configGroup: configGroup || "",
+      database: String(activeDatabaseLabel ?? "").trim() || "",
+      organisation: String(activeOrganisationLabel ?? "").trim() || undefined,
+      dealer: String(activeDealerLabel ?? "").trim() || undefined,
+      hierarchyNamingVersion: "2",
+      imsi: formValues.imsi || "",
+      msisdn: formValues.msisdn || "",
+      device: String(mobileRow.device ?? "").trim(),
+      mobileModel: String(mobileRow.model ?? "").trim(),
+      odometer: String(mobileRow.odometer ?? "").trim(),
+      firmware: String(mobileRow.firmware ?? "").trim(),
+      standaloneMode,
+      hasCamera,
+      camera: String(mobileRow.camera ?? "").trim(),
+      cameraModel: String(mobileRow.cameraModel ?? "").trim(),
+      cameraComponents: parseAdditionalCameraComponents(mobileRow.cameraComponents).join(", "),
+      cameraChannelsSelected: channels,
+      selectedChannels: channels,
+      selectedChannelsCount: channels.length,
+      channelCount: channels.length,
+      cameraSerial: String(mobileRow.cameraSerial ?? formValues.cameraSerial ?? "").trim(),
+      cameraStatus: String(mobileRow.cameraStatus ?? "").trim(),
+      cameraFirmware: String(mobileRow.cameraFirmware ?? "").trim(),
+      faults: formValues.faults || ""
+    };
+  };
+
+  /** Compile: sync the asset, register the unit on the VIVI server and queue its settings. */
+  const compileMobileDevice = async () => {
+    if (mobileConfigBusy) return;
+    if (!assetSaved) {
+      showToast("Save the asset before compiling.", "error");
+      return;
+    }
+    const imei = String(mobileDeviceRows[0]?.imei ?? "").trim();
+    if (!imei || isDashPlaceholder(imei)) {
+      setMissingRequiredFields((current) => new Set([...current, "imei"]));
+      showToast("Enter the unique identifier before compiling.", "error");
+      return;
+    }
+    const configGroup = String(formValues.configurationGroup ?? "").trim();
+    if (!configGroup || isDashPlaceholder(configGroup)) {
+      showToast("Select a configuration group before compiling.", "error");
+      return;
+    }
+    setMobileConfigBusy(true);
+    beginSaving("Compiling");
+    try {
+      const sync = await syncAssetForCommission(buildCommissionPayload(imei, configGroup), imei);
+      if (!sync.ok) {
+        endSavingError(String(sync.error ?? "Cannot compile this asset."));
+        return;
+      }
+      setAssetSaved(true);
+      const push = await pushDeviceSettings(imei);
+      if (!push.queued) {
+        endSavingError(`Compile failed: ${push.error ?? "settings were not queued"}`);
+        return;
+      }
+      // An unregistered unit is rejected by the VIVI server, so it can never report.
+      if (push.traccarError) {
+        endSavingError(`Device could not be registered on the VIVI server: ${push.traccarError}`);
+        return;
+      }
+      setMobileConfigCompiled(true);
+      setMobileConfigStatus("Compiled – ready to upload");
+      showSaveDone();
+    } finally {
+      setMobileConfigBusy(false);
+    }
+  };
+
+  /** Upload: prompt the unit to fetch its queued settings, then wait for it to report. */
+  const uploadMobileDevice = async () => {
+    if (mobileConfigBusy || !mobileConfigCompiled) return;
+    const imei = String(mobileDeviceRows[0]?.imei ?? "").trim();
+    if (!imei) return;
+    setMobileConfigBusy(true);
+    beginSaving("Uploading");
+    try {
+      const kick = await kickAvlSocket(imei);
+      const kickMessage = String(kick.error ?? "").trim().toLowerCase();
+      const ignorable =
+        !kickMessage ||
+        kickMessage.includes("not found") ||
+        kickMessage.includes("not configured") ||
+        kickMessage.includes("503");
+      if (!kick.queued && !ignorable) showToast(`Telemetry wake-up not sent: ${kick.error}`, "info");
+      setMobileConfigStatus("Upload requested");
+      showSaveDone();
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const telemetry = await confirmTelemetryForImei(imei);
+        if (telemetry.ok && telemetry.received) {
+          const at = telemetry.lastAt ? formatTimestampForSite(telemetry.lastAt, formValues.site, siteTimeZones) : "";
+          setMobileConfigStatus(`Commissioned – reporting${at ? ` (last report ${at})` : ""}`);
+          return;
+        }
+        if (attempt < 4) await new Promise((resolve) => window.setTimeout(resolve, 6000));
+      }
+      showToast("Telemetry not received yet—device should report shortly.", "info");
+    } finally {
+      setMobileConfigBusy(false);
+    }
+  };
+
+  /** Configuration details refresh: ask the server whether the unit has reported. */
+  const refreshMobileConfigStatus = async () => {
+    const imei = String(mobileDeviceRows[0]?.imei ?? "").trim();
+    if (!imei || mobileConfigBusy) return;
+    setMobileConfigBusy(true);
+    try {
+      const telemetry = await confirmTelemetryForImei(imei);
+      if (telemetry.ok && telemetry.received) {
+        const at = telemetry.lastAt ? formatTimestampForSite(telemetry.lastAt, formValues.site, siteTimeZones) : "";
+        setMobileConfigStatus(`Commissioned – reporting${at ? ` (last report ${at})` : ""}`);
+      } else if (!mobileConfigCompiled) {
+        setMobileConfigStatus(deriveMobileConfigStatus(editingAssetRecord()));
+      }
+    } finally {
+      setMobileConfigBusy(false);
+    }
+  };
+
+  /** Remove mobile device: a saved unit is decommissioned on the server; an unsaved one is just cleared. */
+  const removeMobileDevice = () => {
+    const savedImei = String(editingAssetRecord()?.imei ?? "").trim();
+    if (assetSaved && savedImei) {
+      openDecommissionConfirm();
+      return;
+    }
+    setMobileDeviceRows([createEmptyMobileDeviceRow()]);
+    setMobileConfigCompiled(false);
+    setMobileConfigStatus("Not commissioned");
+    markTabDirty("Mobile device settings");
+  };
+
   const openDecommissionConfirm = () => {
     if (!assetSaved) {
       showToast("Save the asset before decommissioning.", "error");
@@ -6136,288 +6336,125 @@ export default function Assets() {
                       </div>
                     )}
 
-                    {activeAddTab === "Mobile device settings" && (
-                      <div className="assets-data-card assets-data-card--wide">
-                        <div className="assets-data-toolbar">
-                          <small>Hardware and SIM details tied to the asset.</small>
-                          <div className="assets-data-actions">
-                            <button
-                              type="button"
-                              onClick={() => openDataModal("Mobile device settings", null)}
-                              disabled={mobileDeviceRows.length > 0}
-                              title={
-                                mobileDeviceRows.length > 0
-                                  ? "Only one row is allowed per asset"
-                                  : "Add mobile device settings"
-                              }
-                            >
-                              Add
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const selected = selectedRowBySection["Mobile device settings"];
-                                if (selected === null) {
-                                  showToast("Select a row first.", "error");
-                                  return;
-                                }
-                                openDataModal("Mobile device settings", selected);
-                              }}
-                            >
-                              Edit
-                            </button>
-                            <button type="button" onClick={() => deleteSelectedRow("Mobile device settings")}>Delete</button>
-                            <button
-                              type="button"
-                              className="assets-data-download"
-                              onClick={() =>
-                                downloadCsv(
-                                  "mobile-device-settings.csv",
-                                  [
-                                    "Device",
-                                    "Model",
-                                    "IMEI",
-                                    "Odometer (KMs)",
-                                    "Status",
-                                    "Firmware",
-                                    "Camera",
-                                    "Camera model",
-                                    "Additional components",
-                                    "Camera serial",
-                                    "Camera status",
-                                    "Camera firmware"
-                                  ],
-                                  mobileDeviceRows.map((row) => [
-                                    row.device,
-                                    resolveMobileRowDisplayModel(row),
-                                    row.imei,
-                                    row.odometer,
-                                    row.status,
-                                    row.firmware,
-                                    row.camera,
-                                    row.cameraModel,
-                                    row.cameraComponents,
-                                    row.cameraSerial,
-                                    row.cameraStatus,
-                                    row.cameraFirmware
-                                  ])
-                                )
-                              }
-                            >
-                              Download
-                            </button>
+                    {activeAddTab === "Mobile device settings" && (() => {
+                      const row = mobileDeviceRows[0] ?? createEmptyMobileDeviceRow();
+                      const standalone = String(row.standaloneMode ?? "").trim().toLowerCase() === "yes";
+                      // Trackers are identified by IMEI; a standalone camera by its device / serial number.
+                      const identifierKey: "imei" | "cameraSerial" = standalone ? "cameraSerial" : "imei";
+                      const identifier = String(row[identifierKey] ?? "");
+                      const identifierError =
+                        deviceIdentityErrors[identifierKey] ?? (identifier.trim() ? "" : "This field is required");
+                      const model = resolveMobileRowDisplayModel(row);
+                      const device = String(row.device ?? "").trim();
+                      const deviceType =
+                        device && model && !model.toLowerCase().includes(device.toLowerCase())
+                          ? `${device} ${model}`
+                          : model || device;
+                      const hasDevice = Boolean(deviceType || identifier.trim());
+                      return (
+                        <div className="assets-mobile-device">
+                          <section className="assets-mobile-card" aria-labelledby="assets-mobile-details-title">
+                            <h3 id="assets-mobile-details-title" className="assets-mobile-card__title">Mobile device details</h3>
+                            <p className="assets-mobile-card__hint">Details of the Mobile device installed in the asset</p>
+                            <div className="assets-mobile-card__grid">
+                              <label className="assets-mobile-field">
+                                <span>Device type</span>
+                                <input type="text" value={deviceType} placeholder="No device selected" readOnly disabled />
+                              </label>
+                              <label className="assets-mobile-field">
+                                <span>
+                                  Unique identifier <em aria-hidden="true">*</em>
+                                </span>
+                                <input
+                                  type="text"
+                                  inputMode={standalone ? "text" : "numeric"}
+                                  value={identifier}
+                                  aria-required="true"
+                                  aria-invalid={Boolean(identifierError)}
+                                  className={identifierError ? "is-invalid" : undefined}
+                                  placeholder={standalone ? "Camera device ID" : "IMEI"}
+                                  onChange={(event) => {
+                                    const value = event.target.value.trim();
+                                    setMobileDeviceRows((current) => {
+                                      const first = current[0] ?? createEmptyMobileDeviceRow();
+                                      return [{ ...first, [identifierKey]: value }, ...current.slice(1)];
+                                    });
+                                    setDeviceIdentityErrors((current) => ({ ...current, [identifierKey]: undefined }));
+                                    setMissingRequiredFields((current) => {
+                                      if (!current.has("imei") && !current.has("cameraSerial")) return current;
+                                      const next = new Set(current);
+                                      next.delete("imei");
+                                      next.delete("cameraSerial");
+                                      return next;
+                                    });
+                                    setMobileConfigCompiled(false);
+                                    markTabDirty("Mobile device settings");
+                                  }}
+                                />
+                                {identifierError ? <small className="assets-mobile-field__error">{identifierError}</small> : null}
+                              </label>
+                            </div>
+                            <div className="assets-mobile-card__actions">
+                              <button type="button" onClick={() => openDataModal("Mobile device settings", 0)}>
+                                Change mobile device
+                              </button>
+                              <button type="button" onClick={removeMobileDevice} disabled={!hasDevice}>
+                                Remove mobile device
+                              </button>
+                            </div>
+                          </section>
 
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (!assetSaved) {
-                                  showToast("Save the asset before commissioning.", "error");
-                                  return;
-                                }
-                                const imei = String(mobileDeviceRows[0]?.imei ?? "").trim();
-                                if (!imei || isDashPlaceholder(imei)) {
-                                  showToast("Enter an IMEI in Mobile device settings before commissioning.", "error");
-                                  return;
-                                }
-
-                                const configGroup = String(formValues.configurationGroup ?? "").trim();
-                                if (!configGroup || isDashPlaceholder(configGroup)) {
-                                  showToast("Select a configuration group before commissioning.", "error");
-                                  return;
-                                }
-
-                                beginSaving("Commissioning");
-                                (async () => {
-                                  const assetId = editingAssetId ?? `asset-${Date.now()}`;
-                                  const mobileRow = mobileDeviceRows[0] ?? createEmptyMobileDeviceRow();
-                                  const standaloneMode = String(mobileRow.standaloneMode ?? "").trim().toLowerCase() === "yes" ? "yes" : "no";
-                                  const hasCamera =
-                                    standaloneMode === "yes" ||
-                                    Boolean(
-                                      String(mobileRow.camera ?? "").trim() ||
-                                      String(mobileRow.cameraModel ?? "").trim() ||
-                                      String(mobileRow.cameraSerial ?? "").trim() ||
-                                      String(mobileRow.cameraStatus ?? "").trim() ||
-                                      String(mobileRow.cameraFirmware ?? "").trim()
-                                    );
-                                  const payload: Asset = {
-                                    id: assetId,
-                                    status: formValues.assetStatus === "Not available" ? "unavailable" : "available",
-                                    assetDescription: formValues.assetDescription || "",
-                                    fleetNumber: formValues.fleetNumber || "",
-                                    imei: imei || "",
-                                    site: formValues.site || "",
-                                    model: formValues.model || "",
-                                    lastPosition: formValues.lastPosition || "",
-                                    lastTrip: formValues.lastTrip || "",
-                                    registration: formValues.registration || "",
-                                    assetId: 0,
-                                    country: formValues.country || "",
-                                    assetType: formValues.assetType || "",
-                                    make: formValues.make || "",
-                                    year: formValues.year || "",
-                                    vin: formValues.vin || "",
-                                    mobileDevice:
-                                      String(formValues.additionalMobileDevice ?? "").trim() ||
-                                      String(mobileRow.device ?? "").trim() ||
-                                      "",
-                                    engineHours: formValues.engineHours || "",
-                                    lastLocation: formValues.lastLocation || "",
-                                    configUploadDate: formValues.configUploadDate || "",
-                                    configGroup: configGroup || "",
-                                    database: String(activeDatabaseLabel ?? "").trim() || "",
-                                    organisation: String(activeOrganisationLabel ?? "").trim() || undefined,
-                                    dealer: String(activeDealerLabel ?? "").trim() || undefined,
-                                    hierarchyNamingVersion: "2",
-                                    imsi: formValues.imsi || "",
-                                    msisdn: formValues.msisdn || "",
-                                    device: String(mobileRow.device ?? "").trim(),
-                                    mobileModel: String(mobileRow.model ?? "").trim(),
-                                    odometer: String(mobileRow.odometer ?? "").trim(),
-                                    firmware: String(mobileRow.firmware ?? "").trim(),
-                                    standaloneMode,
-                                    hasCamera,
-                                    camera: String(mobileRow.camera ?? "").trim(),
-                                    cameraModel: String(mobileRow.cameraModel ?? "").trim(),
-                                    cameraComponents: parseAdditionalCameraComponents(mobileRow.cameraComponents).join(", "),
-                                    cameraChannelsSelected: buildSelectedCameraChannels(mobileRow.cameraComponents),
-                                    selectedChannels: buildSelectedCameraChannels(mobileRow.cameraComponents),
-                                    selectedChannelsCount: buildSelectedCameraChannels(mobileRow.cameraComponents).length,
-                                    channelCount: buildSelectedCameraChannels(mobileRow.cameraComponents).length,
-                                    cameraSerial: String(mobileRow.cameraSerial ?? formValues.cameraSerial ?? "").trim(),
-                                    cameraStatus: String(mobileRow.cameraStatus ?? "").trim(),
-                                    cameraFirmware: String(mobileRow.cameraFirmware ?? "").trim(),
-                                    faults: formValues.faults || ""
-                                  };
-
-                                  const syncResult = await syncAssetForCommission(payload, imei);
-                                  if (!syncResult.ok) {
-                                    endSavingError(String(syncResult.error ?? "Cannot commission this asset."));
-                                    return;
-                                  }
-
-                                  setAssetSaved(true);
-
-                                  beginSaving("Compiling");
-                                  const result = await commissionDeviceDetailed(imei);
-                                  if (!result.queued) {
-                                    endSavingError(`Asset commissioning failed: ${result.error ?? "Unknown error"}`);
-                                    return;
-                                  }
-                                  showSaveDone();
-                                  if (result.kickError) {
-                                    const kickMessage = String(result.kickError).trim().toLowerCase();
-                                    const ignorableKickError =
-                                      kickMessage.includes("not found") ||
-                                      kickMessage.includes("not configured") ||
-                                      kickMessage.includes("auth not configured") ||
-                                      kickMessage.includes("503");
-                                    if (!ignorableKickError) {
-                                      showToast(`Telemetry wake-up not sent: ${result.kickError}`, "info");
-                                    }
-                                  }
-
-                                  let telemetryConfirmed = false;
-                                  for (let attempt = 0; attempt < 5; attempt += 1) {
-                                    const telemetry = await confirmTelemetryForImei(imei);
-                                    if (telemetry.ok && telemetry.received) {
-                                      telemetryConfirmed = true;
-                                      break;
-                                    }
-                                    if (attempt < 4) {
-                                      await new Promise((resolve) => window.setTimeout(resolve, 6000));
-                                    }
-                                  }
-
-                                  if (!telemetryConfirmed) {
-                                    showToast(
-                                      "Telemetry not received yet—device should report shortly.",
-                                      "info"
-                                    );
-                                  }
-                                })();
-                              }}
-                              title="Compile and queue settings for this IMEI, then prompt the device to communicate"
-                            >
-                              Commission
-                            </button>
-                            <button
-                              type="button"
-                              className="assets-data-decommission"
-                              onClick={openDecommissionConfirm}
-                              title="Remove this IMEI from the system; asset history stays in Backblaze"
-                            >
-                              Decommission
-                            </button>
-                          </div>
-                        </div>
-                        <div className="assets-data-table assets-data-table--mobile-device">
-                          <div className="assets-data-row assets-data-head">
-                            <div className="assets-data-cell">Device</div>
-                            <div className="assets-data-cell">Model</div>
-                            <div className="assets-data-cell">IMEI</div>
-                            <div className="assets-data-cell">Odometer (KMs)</div>
-                            <div className="assets-data-cell">Status</div>
-                            <div className="assets-data-cell">Firmware</div>
-                            <div className="assets-data-cell">Camera</div>
-                            <div className="assets-data-cell">Camera model</div>
-                            <div className="assets-data-cell">Additional components</div>
-                            <div className="assets-data-cell">Camera serial</div>
-                            <div className="assets-data-cell">Camera status</div>
-                            <div className="assets-data-cell">Camera firmware</div>
-                            <div className="assets-data-cell actions">Actions</div>
-                          </div>
-                          {mobileDeviceRows.length === 0 ? (
-                            <div className="assets-data-empty">No items to display</div>
-                          ) : (
-                            mobileDeviceRows.map((row, index) => (
-                              <div
-                                key={`${row.device}-${row.imei}`}
-                                className={`assets-data-row${selectedRowBySection["Mobile device settings"] === index ? " selected" : ""}`}
-                                onClick={() =>
-                                  setSelectedRowBySection((current) => ({ ...current, "Mobile device settings": index }))
-                                }
+                          <section className="assets-mobile-card" aria-labelledby="assets-mobile-config-title">
+                            <h3 id="assets-mobile-config-title" className="assets-mobile-card__title">
+                              Configuration details
+                              <button
+                                type="button"
+                                className="assets-mobile-card__refresh"
+                                onClick={() => void refreshMobileConfigStatus()}
+                                disabled={mobileConfigBusy || !identifier.trim()}
+                                aria-label="Refresh configuration status"
+                                title="Refresh configuration status"
                               >
-                                <div className="assets-data-cell">{row.device}</div>
-                                <div className="assets-data-cell">{resolveMobileRowDisplayModel(row)}</div>
-                                <div className="assets-data-cell">{row.imei}</div>
-                                <div className="assets-data-cell">{row.odometer}</div>
-                                <div className="assets-data-cell">{row.status}</div>
-                                <div className="assets-data-cell">{row.firmware}</div>
-                                <div className="assets-data-cell">{row.camera}</div>
-                                <div className="assets-data-cell">{row.cameraModel}</div>
-                                <div className="assets-data-cell">{row.cameraComponents}</div>
-                                <div className="assets-data-cell">{row.cameraSerial}</div>
-                                <div className="assets-data-cell">{row.cameraStatus}</div>
-                                <div className="assets-data-cell">{row.cameraFirmware}</div>
-                                <div className="assets-data-cell actions">
-                                  <button
-                                    type="button"
-                                    onClick={(event) => {
-                                      event.stopPropagation();
-                                      openDataModal("Mobile device settings", index);
-                                    }}
-                                  >
-                                    Edit
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={(event) => {
-                                      event.stopPropagation();
-                                      setSelectedRowBySection((current) => ({ ...current, "Mobile device settings": index }));
-                                      deleteSelectedRow("Mobile device settings");
-                                    }}
-                                  >
-                                    Delete
-                                  </button>
-                                </div>
-                              </div>
-                            ))
-                          )}
+                                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                                  <path
+                                    d="M20 11a8 8 0 0 0-14.3-4.9L4 8M4 4v4h4M4 13a8 8 0 0 0 14.3 4.9L20 16m0 4v-4h-4"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    strokeWidth="2"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                  />
+                                </svg>
+                              </button>
+                            </h3>
+                            <div className="assets-mobile-card__grid">
+                              <label className="assets-mobile-field">
+                                <span>Configuration status</span>
+                                <input type="text" value={mobileConfigStatus} readOnly disabled />
+                              </label>
+                            </div>
+                            <div className="assets-mobile-card__actions">
+                              <button
+                                type="button"
+                                onClick={() => void compileMobileDevice()}
+                                disabled={mobileConfigBusy}
+                                title="Register the unit on the VIVI server and queue its configuration"
+                              >
+                                Compile
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void uploadMobileDevice()}
+                                disabled={mobileConfigBusy || !mobileConfigCompiled}
+                                title={mobileConfigCompiled ? "Prompt the unit to fetch its configuration" : "Compile first"}
+                              >
+                                Upload
+                              </button>
+                            </div>
+                          </section>
                         </div>
-                      </div>
-                    )}
-
+                      );
+                    })()}
                     {activeAddTab === "Required driver certificates" && (
                       <div className="assets-data-card">
                         <div className="assets-data-toolbar">
