@@ -173,6 +173,7 @@ import {
 import { databasesFromHierarchy } from "./shared/gpsiot/clients";
 import { handleGpsIotRequest } from "./shared/gpsiot/handleRequest";
 import { buildDevicePlatformReport, deviceTypeForAsset } from "./shared/devicePlatformReport";
+import { createLeasePool } from "./shared/leasePool";
 import { isDeviceRoutingEnabled, isOnTraccar, routedPlatformForType, type RoutedPlatform } from "./shared/deviceRouting";
 import { commissionStreamaxDevice, findStreamaxDevice, readStreamaxChannels, releaseStreamaxDevice, siteGroupTitle } from "./shared/trackerax/commission";
 import { applyNotificationBinding } from "./shared/trackerax/alerts";
@@ -1622,47 +1623,15 @@ function thinRoutePointsServer(points: any[], maxPoints: number): any[] {
   return [...kept].sort((a, b) => a - b).map((i) => points[i]);
 }
 
-type TraccarSlotPool = {
-  max: number;
-  inflight: number;
-  waiters: Array<() => void>;
-  queueTimeoutMs: number;
+// Slow report calls get their own pool so they cannot starve normal reads/writes. A lease is longer than a call
+// may take with its retries; it only matters for calls that were cancelled.
+const traccarSlotPools = {
+  default: createLeasePool({ max: 6, leaseMs: 30_000, waitMs: 20_000 }),
+  reports: createLeasePool({ max: 4, leaseMs: 75_000, waitMs: 30_000 })
 };
 
-// Slow report calls get their own pool so they cannot starve normal reads/writes.
-const traccarSlotPools: Record<"default" | "reports", TraccarSlotPool> = {
-  default: { max: 6, inflight: 0, waiters: [], queueTimeoutMs: 20_000 },
-  reports: { max: 4, inflight: 0, waiters: [], queueTimeoutMs: 30_000 }
-};
-
-const traccarPoolFor = (pathnameWithQuery: string): TraccarSlotPool =>
+const traccarPoolFor = (pathnameWithQuery: string) =>
   /\/reports\//i.test(pathnameWithQuery) ? traccarSlotPools.reports : traccarSlotPools.default;
-
-async function acquireTraccarFetchSlot(pool: TraccarSlotPool) {
-  if (pool.inflight < pool.max) {
-    pool.inflight += 1;
-    return;
-  }
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      const idx = pool.waiters.indexOf(wake);
-      if (idx >= 0) pool.waiters.splice(idx, 1);
-      reject(new Error("Traccar request queue timed out"));
-    }, pool.queueTimeoutMs);
-    const wake = () => {
-      clearTimeout(timer);
-      resolve();
-    };
-    pool.waiters.push(wake);
-  });
-  pool.inflight += 1;
-}
-
-function releaseTraccarFetchSlot(pool: TraccarSlotPool) {
-  pool.inflight = Math.max(0, pool.inflight - 1);
-  const next = pool.waiters.shift();
-  if (next) next();
-}
 
 /** Short TTL for GET /devices?all=true — avoids N× full-fleet scans under Assets refreshLive. */
 const TRACCAR_DEVICES_ALL_CACHE_TTL_MS = 15_000;
@@ -1696,11 +1665,9 @@ async function traccarFetch(env: Env, pathnameWithQuery: string, init: RequestIn
     }
   }
 
-  const pool = traccarPoolFor(pathnameWithQuery);
-  let acquired = false;
+  let release: (() => void) | null = null;
   try {
-    await acquireTraccarFetchSlot(pool);
-    acquired = true;
+    release = await traccarPoolFor(pathnameWithQuery).acquire();
     return await traccarFetchUnlocked(env, pathnameWithQuery, init, base);
   } catch (err: any) {
     return {
@@ -1712,7 +1679,7 @@ async function traccarFetch(env: Env, pathnameWithQuery: string, init: RequestIn
       }
     };
   } finally {
-    if (acquired) releaseTraccarFetchSlot(pool);
+    release?.();
   }
 }
 
