@@ -172,6 +172,9 @@ import {
 } from "./shared/regionServers";
 import { databasesFromHierarchy } from "./shared/gpsiot/clients";
 import { handleGpsIotRequest } from "./shared/gpsiot/handleRequest";
+import { buildDevicePlatformReport } from "./shared/devicePlatformReport";
+import { handleTrackeraxRequest } from "./shared/trackerax/handleRequest";
+import { isTrackeraxEnabled } from "./shared/trackerax/secrets";
 import { readZaGpsIotSecrets } from "./shared/gpsiot/secrets";
 import { deleteSiteGpsIotClient, ensureSiteGpsIotClient, renameSiteGpsIotClient } from "./shared/gpsiot/siteClient";
 import { sanitizeRbacUserRowForTenant } from "./shared/rbacTenantIsolation";
@@ -331,6 +334,10 @@ export interface Env {
   GPSIOT_BASE_URL?: string;
   GPSIOT_WEB_API_KEY?: string;
   GPSIOT_WEB_SECRET_KEY?: string;
+  /** TrackeraX (Streamax devices), on every server. Off unless TRACKERAX_ENABLED is "true". */
+  TRACKERAX_ENABLED?: string;
+  TRACKERAX_BASE_URL?: string;
+  TRACKERAX_API_HASH?: string;
   /** Bearer token GPS IoT Data Forwarding providers must send to /ingest/gpsiot. */
   GPSIOT_FORWARD_TOKEN?: string;
 
@@ -8973,6 +8980,49 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
               await kvPutWithVpsFallback(env, key, value, tenantId);
             }
           }
+        });
+        return json(result.body, { status: result.status });
+      }
+
+      // Show-only: where each asset's device binding says it belongs, next to where it is today.
+      if (url.pathname === "/api/device-platforms") {
+        const auth = await requireApiKey(request, env);
+        if (auth) return auth;
+        if ((await getPrincipal(request, env)).kind !== "admin") return forbidden();
+        if (request.method !== "GET") return badRequest("Use GET.", 405);
+        const tenantId = getTenantId(request, url);
+        if (!tenantId) return badRequest("tenant is required (x-tenant-id or ?tenant=)");
+        const [assets, groups, deviceBindings] = await Promise.all([
+          listEntitiesFromVps(env, "assets", tenantId),
+          listEntitiesFromVps(env, "configuration_groups", tenantId),
+          listBindingsFromVps(env, tenantId, "devices")
+        ]);
+        if (!assets || !groups || !deviceBindings) {
+          return json({ error: "Assets or bindings could not be read. Try again." }, { status: 502 });
+        }
+        return json(
+          buildDevicePlatformReport({
+            region,
+            assets,
+            groups,
+            deviceBindings,
+            resolveBinding: (rows, ref, site) => resolveBindingByRef(rows as any, ref, site) as Record<string, unknown> | null
+          })
+        );
+      }
+
+      if (url.pathname.startsWith("/api/streamax/")) {
+        if (!isTrackeraxEnabled(env)) return notFound();
+        const auth = await requireApiKey(request, env);
+        if (auth) return auth;
+        // One TrackeraX account holds every customer's devices: administrators only, until each
+        // device is tied to its asset and site.
+        if ((await getPrincipal(request, env)).kind !== "admin") return forbidden();
+        const result = await handleTrackeraxRequest({
+          method: request.method,
+          pathname: url.pathname.replace(/[/]+$/, ""),
+          query: Object.fromEntries(url.searchParams),
+          env
         });
         return json(result.body, { status: result.status });
       }
