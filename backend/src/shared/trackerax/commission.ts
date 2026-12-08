@@ -57,11 +57,18 @@ export async function findStreamaxDevice(config: TrackeraxConfig, imei: string, 
   return found.devices.find((device) => device.platformImei.toLowerCase() === imei.toLowerCase())?.platformDeviceId ?? "";
 }
 
+/** Documented as [1, 2]; also accepted as text ("[1,2]" or "1,2"), which is how the platform sends its other numbers. */
+export const channelNumbers = (value: unknown): number[] =>
+  (Array.isArray(value) ? value : typeof value === "string" ? value.split(/[^0-9]+/) : [])
+    .map(Number)
+    .filter((n) => Number.isInteger(n) && n >= 1 && n <= 8);
+
 /** Camera channels set on the device, so Vivi shows a button for each. 0 when the platform does not say. */
 export async function readStreamaxChannels(config: TrackeraxConfig, deviceId: string, options?: TrackeraxCallOptions): Promise<number> {
   try {
-    const item = (await trackeraxGet(config, "/edit_device_data", { device_id: deviceId }, options)).item as Record<string, unknown> | undefined;
-    const channels = (Array.isArray(item?.camera_channels) ? item.camera_channels : []).map(Number).filter((n) => n >= 1 && n <= 8);
+    const body = await trackeraxGet(config, "/edit_device_data", { device_id: deviceId }, options);
+    const item = body.item as Record<string, unknown> | undefined;
+    const channels = channelNumbers(item?.camera_channels ?? body.camera_channels);
     return channels.length ? Math.max(...channels) : 0;
   } catch {
     return 0;

@@ -279,7 +279,7 @@ import {
 } from "./shared/gpsiot/forwarding";
 import { gpsIotLiveToTraccarLiveRow, type GpsIotLiveDevice } from "./shared/gpsiot/fleet";
 import { READ_SERVER_IP_ACTION_PATH, buildServerConfigCommand } from "./shared/deviceServerConfig";
-import { databaseTenantAliases, resolveRightsTenantId } from "./shared/rightsTenant";
+import { databaseTenantAliases, keepsOwnSupport, resolveRightsTenantId } from "./shared/rightsTenant";
 import { findSimilarAccounts } from "./shared/similarAccounts";
 import { normalizeGeocodePoints, resolveGeocodePoints } from "./shared/reverseGeocodeBatch";
 import {
@@ -5274,10 +5274,13 @@ async function readEffectivePermissionsForUser(env: Env, tenantId: string, userI
         .filter(Boolean)
     )
   );
-  if (!roleIds.length) return [];
+  return readPermissionsForRoles(env, tenantId, roleIds);
+}
 
+async function readPermissionsForRoles(env: Env, tenantId: string, roleIds: string[]): Promise<RbacPermissionRow[]> {
+  if (!roleIds.length) return [];
   const placeholders = roleIds.map(() => "?").join(",");
-  const stmt = db.prepare(
+  const stmt = env.VIVI_D1.prepare(
     `
     SELECT p.role_id AS roleId,
            p.page_path AS pagePath,
@@ -5346,16 +5349,11 @@ async function readDirectRolesForUser(
     .filter((row) => Boolean(row.roleId));
 }
 
-/**
- * Roles assigned on this database, directly and through security groups.
- * A role on another database is not added here.
- */
-async function readDatabaseRolesForUser(
-  env: Env,
-  tenantId: string,
-  userId: string
-): Promise<Array<{ roleId: string; roleName: string; roleLevel: number }>> {
-  const merged = new Map<string, { roleId: string; roleName: string; roleLevel: number }>();
+type DatabaseRole = { roleId: string; roleName: string; roleLevel: number };
+
+/** Roles assigned on this database, directly and through security groups. */
+async function readAssignedDatabaseRoles(env: Env, tenantId: string, userId: string): Promise<DatabaseRole[]> {
+  const merged = new Map<string, DatabaseRole>();
   for (const scope of databaseTenantAliases(tenantId)) {
     const roles = await readDirectRolesForUser(env, scope, userId);
     for (const role of roles) {
@@ -5364,6 +5362,40 @@ async function readDatabaseRolesForUser(
     }
   }
   return Array.from(merged.values());
+}
+
+/** Real databases where the user was made Own Support. The shared demo and a trial's own database do not count. */
+async function readOwnSupportTenants(env: Env, userId: string): Promise<string[]> {
+  const tenants = (await readRoleAssignmentsForUser(env, userId))
+    .filter((row) => isOwnSupportLikeRoleName(row.roleName) && row.tenantId && !isSharedDemoDatabaseTenant(row.tenantId))
+    .map((row) => row.tenantId);
+  const real: string[] = [];
+  for (const tenantId of new Set(tenants)) {
+    if (!String((await kvGetSafe(env, demoPersonalTenantKey(tenantId))) ?? "").trim()) real.push(tenantId);
+  }
+  return real;
+}
+
+/** This database's own "Own Support" role, for staff who were given the database without it. See keepsOwnSupport. */
+async function readKeptOwnSupportRole(env: Env, tenantId: string, userId: string): Promise<DatabaseRole | null> {
+  if (!tenantId || isSharedDemoDatabaseTenant(tenantId)) return null;
+  const ownSupportTenants = await readOwnSupportTenants(env, userId);
+  if (!ownSupportTenants.length) return null;
+  const grantedTenants = await readAllowedTenantIdsForUser(env, userId);
+  if (!keepsOwnSupport({ tenantId, hasRoleHere: false, grantedTenants, ownSupportTenants })) return null;
+  const row = await env.VIVI_D1
+    .prepare(`SELECT id AS roleId, name AS roleName, COALESCE(role_level, 100) AS roleLevel FROM rbac_roles WHERE tenant_id = ?1 AND lower(name) = 'own support' LIMIT 1`)
+    .bind(tenantId)
+    .first<DatabaseRole>();
+  return row?.roleId ? { roleId: String(row.roleId), roleName: String(row.roleName), roleLevel: Number(row.roleLevel) } : null;
+}
+
+/** Roles that apply on this database: the assigned ones, or the Own Support role staff keep on a given database. */
+async function readDatabaseRolesForUser(env: Env, tenantId: string, userId: string): Promise<DatabaseRole[]> {
+  const assigned = await readAssignedDatabaseRoles(env, tenantId, userId);
+  if (assigned.length) return assigned;
+  const kept = await readKeptOwnSupportRole(env, tenantId, userId);
+  return kept ? [kept] : [];
 }
 
 async function readRoleAssignmentsForUser(
@@ -5403,7 +5435,9 @@ async function readRoleAssignmentsForUser(
  * Page rights for the signed-in account on the active database.
  * The result is the union of checked pages on roles assigned directly and on
  * roles attached to security groups the user belongs to. A role name, another
- * database, or the standard-role catalogue does not add pages.
+ * database, or the standard-role catalogue does not add pages. The one exception is
+ * Own Support on a database that was given without a role (keepsOwnSupport): it uses
+ * the pages checked on that database's own Own Support role.
  */
 async function readPermissionsForSession(env: Env, tenantId: string, userId: string): Promise<RbacPermissionRow[]> {
   const merged = new Map<string, RbacPermissionRow>();
@@ -5418,6 +5452,10 @@ async function readPermissionsForSession(env: Env, tenantId: string, userId: str
       current.delete = Boolean(current.delete || row.delete);
       merged.set(pagePath, current);
     }
+  }
+  if (!merged.size && tenantId && !(await readAssignedDatabaseRoles(env, tenantId, userId)).length) {
+    const kept = await readKeptOwnSupportRole(env, tenantId, userId);
+    if (kept) for (const row of await readPermissionsForRoles(env, tenantId, [kept.roleId])) merged.set(row.pagePath, row);
   }
   const rows = Array.from(merged.values()).filter((row) => row.view || row.edit || row.delete);
   const demoRecord = await loadDemoRecord(demoKv(env), userId);
@@ -10786,6 +10824,8 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         // browser hint, so real sign-in and impersonation land on the same rights.
         const roleTenantIds = (await readRoleAssignmentsForUser(env, principal.userId)).map((row) => row.tenantId);
         if (demoSync?.shared?.tenantId) roleTenantIds.push(demoSync.shared.tenantId);
+        // Own Support may stay on any database they were given, instead of being moved to one holding the role.
+        if ((await readOwnSupportTenants(env, principal.userId)).length) roleTenantIds.push(...allowedTenants);
         tenantId = resolveRightsTenantId({
           requestedTenantId: tenantId,
           allowedTenants,

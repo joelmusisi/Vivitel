@@ -30,6 +30,10 @@ export type WorkerRunOptions = {
   storageDown?: boolean;
   /** Answers for hosts other than storage (TrackeraX). */
   upstream?: (url: URL, call: OutgoingCall) => Response | Promise<Response> | undefined;
+  /** Answers SQL from a test database; undefined keeps the built-in answers. */
+  sqlRows?: (sql: string, params: unknown[]) => unknown[] | undefined;
+  /** Stored values the Worker finds at the start, for example a signed-in session. */
+  storedValues?: Record<string, string>;
   /** Runs the scheduled job instead of a request. */
   scheduled?: boolean;
 };
@@ -40,13 +44,15 @@ const jsonResponse = (body: unknown, status = 200) =>
 export async function runWorker(worker: any, options: WorkerRunOptions) {
   const calls: OutgoingCall[] = [];
   const bridge: string[] = [];
-  const kv = new Map<string, string>();
+  const kv = new Map<string, string>(Object.entries(options.storedValues ?? {}));
   const imeiTenants = options.imeiTenants ?? [];
 
   const assets = options.assets ?? [];
 
   const sqlResult = (statement: any) => {
     const sql = String(statement?.sql ?? "");
+    const own = options.sqlRows?.(sql, statement?.params ?? []);
+    if (own) return { success: true, meta: { changes: 0 }, results: own };
     const results = /SELECT DISTINCT tenant_id AS tenantId FROM assets WHERE data LIKE '%"platformSync":"pending"%'/i.test(sql)
       ? assets.some((asset) => asset.platformSync === "pending") ? [{ tenantId: "a:b:c" }] : []
       : /SELECT DISTINCT tenant_id AS tenantId FROM assets WHERE data LIKE '%"devicePlatform"/i.test(sql)

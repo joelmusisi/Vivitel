@@ -23,6 +23,27 @@ export function roleTenantCovers(roleTenantId: string, tenantId: string): boolea
 }
 
 /**
+ * Own Support staff look after every database they were given. The role itself is stored per database and is left
+ * behind when a database is moved, renamed or added later, so they kept the database but lost its pages, sites and
+ * settings. On a database that was given to them and where they hold no role, they keep the Own Support role.
+ * It never opens a database that was not given, and any role held on the database itself decides instead.
+ */
+export function keepsOwnSupport(input: {
+  tenantId: string;
+  hasRoleHere: boolean;
+  grantedTenants: string[];
+  /** Real databases (no demo, no trial) where the user was made Own Support. */
+  ownSupportTenants: string[];
+}): boolean {
+  const target = String(input.tenantId ?? "").trim();
+  if (!target || input.hasRoleHere || !input.ownSupportTenants.length) return false;
+  return input.grantedTenants.some((raw) => {
+    const granted = String(raw ?? "").trim();
+    return Boolean(granted) && (granted === target || target.startsWith(`${granted}:`));
+  });
+}
+
+/**
  * The database whose rights /auth/me reports for a user session.
  *
  * The browser's tenant hint can be stale: a saved hierarchy restored at sign-in, or the
