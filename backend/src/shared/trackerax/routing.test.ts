@@ -17,7 +17,8 @@ const bindings = [
   { id: "b-streamax", name: "b-streamax", site: "Depot", deviceType: "Streamax AD Plus" },
   { id: "b-808", name: "b-808", site: "Depot", deviceType: "VIVI Vision A1" },
   { id: "b-tracker", name: "b-tracker", site: "Depot", deviceType: "FMB130" },
-  { id: "n", name: "n", site: "Depot" }
+  { id: "n", name: "n", site: "Depot", monitoredEvents: [] },
+  { id: "n", name: "n", site: "Harbour", monitoredEvents: ["Ai: Driver smoking"] }
 ];
 const asset = (kind: string, extra = {}) => ({
   id: "truck-1", registration: "ABC 123", imei: ID, site: "Depot", configGroup: `g-${kind}`, dealer: "Dealer", organisation: "Org", database: "Base", hierarchyNamingVersion: "2", ...extra
@@ -26,7 +27,7 @@ const asset = (kind: string, extra = {}) => ({
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
 /** Simulated Traccar and TrackeraX. */
-const servers = (state: { onTraccar?: boolean; onPlatform?: boolean; addStatus?: number; groups?: Record<string, unknown> } = {}) =>
+const servers = (state: { alerts?: unknown; onTraccar?: boolean; onPlatform?: boolean; addStatus?: number; groups?: Record<string, unknown> } = {}) =>
   (url: URL, call: OutgoingCall) => {
     if (url.origin === TRACCAR_ORIGIN) {
       if (call.method !== "GET") return json({ id: 77, uniqueId: ID });
@@ -35,6 +36,8 @@ const servers = (state: { onTraccar?: boolean; onPlatform?: boolean; addStatus?:
     if (url.origin !== PLATFORM) return undefined;
     const path = url.pathname.replace("/api", "");
     if (path === "/get_devices_light") return json({ data: state.onPlatform ? [{ id: 9, imei: ID, name: "ABC 123" }] : [], pagination: {} });
+    if (path === "/get_alerts") return json({ status: 1, items: { alerts: state.alerts === undefined ? [] : state.alerts } });
+    if (path === "/add_alert" || path === "/change_active_alert") return json({ status: 1 });
     if (path === "/devices_groups") return json(state.groups ?? { pagination: { last_page: 1 } });
     if (path === "/devices_groups/store") return json({ status: 1, id: 5 });
     if (path === "/add_device") return json(state.addStatus ? { status: 0, errors: {} } : { status: 1, id: 42 }, state.addStatus ?? 200);
@@ -106,7 +109,7 @@ describe("commissioning", () => {
 
   it("does nothing more when the device is already linked", async () => {
     const result = await commission("streamax", {}, { devicePlatform: "streamax", platformDeviceId: "42", platformImei: ID });
-    expect(to(result.calls, PLATFORM)).toEqual([]);
+    expect(writes(result.calls, PLATFORM)).toEqual([]);
     expect(result.body.traccarRegistered).toBe(true);
   });
 
@@ -181,6 +184,53 @@ describe("commissioning", () => {
     expect(routed.body).toMatchObject({ queued: false, skipped: true });
     expect(to(routed.calls, TRACCAR_ORIGIN)).toEqual([]);
     expect(writes((await wake({})).calls, TRACCAR_ORIGIN).length).toBeGreaterThan(0);
+  });
+});
+
+describe("compiling a notification binding", () => {
+  const linked = { devicePlatform: "streamax", platformDeviceId: "42", platformImei: ID };
+  const compile = (events: string[], state: { alerts?: unknown } = {}, options: Partial<WorkerRunOptions> = {}, kind = "streamax") =>
+    commission(kind, { bindings: bindings.map((row) => (row.id === "n" && row.site === "Depot" ? { ...row, monitoredEvents: events } : row)), upstream: servers(state), ...options }, kind === "streamax" ? linked : {});
+  const changes = (calls: OutgoingCall[]) => writes(calls, PLATFORM).map((call) => [new URL(call.url).pathname.replace("/api/", ""), JSON.parse(call.body)]);
+
+  it("adds one alert per event, for this device only, and lets Vivi do the telling", async () => {
+    const result = await compile(["Ai: Driver fatigue - eye closing", "Ai: Driver fatigue - yawning", "Mobile phone use"]);
+    expect(result.status).toBe(200);
+    expect(changes(result.calls)).toEqual([
+      ["add_alert", { name: "VIVI:42:dms_drowsy", type: "dms_drowsy", active: 1, devices: [42] }],
+      ["add_alert", { name: "VIVI:42:dms_phone", type: "dms_phone", active: 1, devices: [42] }]
+    ]);
+  });
+
+  it("switches off what was removed, back on what returned, and leaves everything else alone", async () => {
+    const alerts = [
+      { id: 1, name: "VIVI:42:dms_phone", active: 1 },
+      { id: 2, name: "VIVI:42:dms_smoking", active: 1 },
+      { id: 3, name: "VIVI:42:sos", active: 0 },
+      { id: 4, name: "VIVI:421:dms_smoking", active: 1 },
+      { id: 5, name: "Made by hand", active: 1 }
+    ];
+    const result = await compile(["Mobile phone use", "Alarm: Panic Pressed"], { alerts });
+    expect(changes(result.calls)).toEqual([["change_active_alert", { id: 2, active: 0 }], ["change_active_alert", { id: 3, active: 1 }]]);
+    expect(changes((await compile(["Mobile phone use"], { alerts: [alerts[0]] })).calls)).toEqual([]);
+  });
+
+  it("names the events this platform cannot raise instead of guessing a limit", async () => {
+    const result = await compile(["Over Speeding (excessive)", "Excessive idle", "* Panic Alert Cancelled", "Ai: Lens covered"]);
+    expect(result.body.notificationsNotApplied).toEqual(["Over Speeding (excessive)", "Excessive idle", "* Panic Alert Cancelled"]);
+    expect(changes(result.calls).map(([, alert]) => alert.type)).toEqual(["video_occlusion"]);
+  });
+
+  it("fails the compile when the alerts cannot be read or written", async () => {
+    const unreadable = await compile(["Mobile phone use"], { alerts: "broken" });
+    expect([unreadable.status, changes(unreadable.calls)]).toEqual([502, []]);
+    expect(unreadable.raw).not.toMatch(/trackerax/i);
+  });
+
+  it("touches nothing for other devices or while switched off", async () => {
+    for (const result of [await compile(["Mobile phone use"], {}, {}, "tracker"), await compile(["Mobile phone use"], {}, { env: OFF })]) {
+      expect([result.status, to(result.calls, PLATFORM)]).toEqual([200, []]);
+    }
   });
 });
 

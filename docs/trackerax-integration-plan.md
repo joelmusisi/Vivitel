@@ -25,13 +25,40 @@ VIVI Vision has its own category and uses 808. Streamax is checked first, so "St
 
 **GPS IoT on ZA is only partly set up.** The live code creates a GPS IoT client for each ZA site, but the GPS IoT pages and data calls answer on `uk` only. ZA trackers cannot be moved to GPS IoT until that is built.
 
-## Built now (branch `trackerax-server`, not deployed)
+## Built now (branch `trackerax-server`, not deployed, everything switched off)
 
-- The rule above, in `backend/src/shared/devicePlatform.ts`. Only the show-only list below uses it, so commissioning is unchanged.
-- A show-only list at `/api/device-platforms`, for administrators. For each asset in a database it gives the device type, the platform by the rule, the platform used today, and whether they differ. It moves nothing.
-- A read-only connection to TrackeraX under `/api/streamax/*`, switched off. When on, it is for administrators only.
-- Tests that record how the existing forwarding endpoints in the main backend answer, so any later change to them shows up.
-- A test that fails if the name TrackeraX appears in the website or in an answer sent to the browser.
+Two switches: `TRACKERAX_ENABLED` (read, positions, live video) and `DEVICE_ROUTING_ENABLED` (save, commission, notifications).
+
+- **Show-only list** at `/api/device-platforms`: each asset's category, its connection today and the one its device type belongs to.
+- **New devices by type.** A new Streamax device is created on its platform in its site's group. A new 808 or VIVI Vision device is registered on 808. A device already on Traccar stays there. A failure is reported and never falls back to Traccar.
+- **Positions** of linked Streamax devices, every two minutes.
+- **Live video**, relayed by Vivi through a signed address for one device and one channel. The account key and the platform's name never reach the browser.
+- **Notification bindings.** Compiling a configuration group applies its binding to each Streamax device: one alert per device and event. An event removed from the binding is switched off. Speed and idle events are not applied, because they need a limit. They are returned as "not applied".
+- **Immobilizer** requests for Streamax devices are refused, because nothing would reach the vehicle.
+
+Not built: sending Streamax alerts on to people (email, SMS, app), recordings, trip history and reports for Streamax, all of this on `uk` (it saves assets through GPS IoT), and GPS IoT on `za`.
+
+## Separation
+
+- TrackeraX holds all customers in one account, so Vivi alone decides who sees what. A user needs the asset's database, and its site when limited to some sites.
+- Each site has its own device group, and each alert covers one device.
+- A position is accepted only for the linked device with the same identifier.
+
+## Storage
+
+Nothing new is written to Cloudflare D1 or KV. The site group ID, asset links and positions go to the VPS, like other operational data. Live video stores nothing. The tests run with D1 and KV unavailable.
+
+## Our own server name in the devices
+
+Use a Vivi name, for example `cam.vivitelematics.ca`, in the device instead of `gps.trackerax.com`. The port stays the same.
+
+- `gps.trackerax.com` points straight to one address (66.94.113.203), and its Streamax ports 6402 and 7402 answer from outside.
+- Create a CNAME from the Vivi name to `gps.trackerax.com`, set to **DNS only** in Cloudflare (grey cloud). The orange cloud passes web traffic only and would cut the devices off.
+- Change one test device first, both the main and the backup server, and confirm it connects before changing others.
+- The name in the device is then ours, so a later move to another server is one DNS change with no visit to the vehicle.
+- It hides the name, not the address. Someone who looks the name up can still see where it points. The platform also tells a camera where to send live video, so video may go to its address directly.
+- Full ownership needs our own server for the device's protocol. Vivi's VPS already understands JT/T 808 positions. It has no JT/T 1078 video server and no Streamax N9M support.
+- Check which protocol the device uses. The settings page with Register, Authentic and Logout looks like JT/T 808 (factory port 6015), while N9M uses 6402 and 7402.
 
 ## Hierarchy
 
@@ -52,14 +79,11 @@ Vivi stays the only place where the hierarchy is managed. TrackeraX groups have 
 
 ## Next steps
 
-Each one is a separate release and waits for your go-ahead.
-
-1. **Done: starting version.** v2.56.25 is live and is the base of this branch. The unreleased Device Binding screens on `release-candidate` are not included and will need merging separately.
-2. **Built, not released: show only.** Release it, run it on each database, and correct wrong matches before anything is routed.
-3. **New Streamax devices.** Create them in TrackeraX when commissioned, and keep them off Traccar and 808.
-4. **New 808 devices,** on every regional server.
-5. **Pages.** Live tracking, history, events and video read from the asset's platform instead of the server's.
-6. **Existing devices,** only if you choose, one site at a time. A device keeps reporting to the address programmed into it, so changing Vivi alone would make it disappear.
+1. Release the show-only list and run it on each database.
+2. Bring one Streamax unit online. Test commissioning, position, live video and a compiled notification with a real account key.
+3. Build alert delivery to people, then recordings, trips and reports.
+4. Build Streamax and 808 on `uk`, and GPS IoT on `za`.
+5. Existing devices, only if you choose, one site at a time.
 
 ## Decisions needed
 
@@ -71,7 +95,7 @@ Each one is a separate release and waits for your go-ahead.
 ## Safety rules kept
 
 - No change to existing forwarding addresses, secrets or formats.
-- Only two TrackeraX addresses can be called. TrackeraX deletes things with ordinary GET calls, so a fixed list is needed.
+- Only a fixed list of TrackeraX addresses can be called. TrackeraX deletes things with ordinary GET calls, so a fixed list is needed.
 - One vehicle stays one asset. A second asset with the same IMEI makes some forwarding endpoints refuse its data.
 - The Telemetry API is not used. It sends positions into TrackeraX, which would copy your fleet there.
 

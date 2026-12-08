@@ -75,7 +75,10 @@ export async function runWorker(worker: any, options: WorkerRunOptions) {
     if (url.pathname === "/d1/configuration-groups") {
       return jsonResponse({ groups: options.groups ?? [] });
     }
-    if (url.pathname === "/d1/bindings") return jsonResponse({ bindings: options.bindings ?? [] });
+    if (url.pathname === "/d1/bindings") {
+      const notifications = url.searchParams.get("type") === "notifications";
+      return jsonResponse({ bindings: (options.bindings ?? []).filter((binding) => Array.isArray(binding.monitoredEvents) === notifications) });
+    }
     if (url.pathname.startsWith("/d1/")) return jsonResponse({ assets });
     if (url.pathname === "/operational/realtime/state") return jsonResponse(body ? { stored: true } : { value: null });
     if (url.pathname === "/device/push-settings") return jsonResponse({ queued: true, id: "queue-1" });

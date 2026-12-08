@@ -175,6 +175,7 @@ import { handleGpsIotRequest } from "./shared/gpsiot/handleRequest";
 import { buildDevicePlatformReport, deviceTypeForAsset } from "./shared/devicePlatformReport";
 import { isDeviceRoutingEnabled, isOnTraccar, routedPlatformForAsset, routedPlatformForType, type RoutedPlatform } from "./shared/deviceRouting";
 import { commissionStreamaxDevice, siteGroupTitle } from "./shared/trackerax/commission";
+import { applyNotificationBinding } from "./shared/trackerax/alerts";
 import { TrackeraxError } from "./shared/trackerax/client";
 import { loadTrackeraxPositions } from "./shared/trackerax/devices";
 import { openStreamaxLive, readLiveTicket, relayLiveMedia, signLiveTicket } from "./shared/trackerax/live";
@@ -2568,7 +2569,7 @@ async function ensureTraccarDeviceForCommission(
   return { registered: true, ...(traccarDeviceId > 0 ? { traccarDeviceId } : {}) };
 }
 
-type RoutedRegistration = { registered: boolean; error?: string };
+type RoutedRegistration = { registered: boolean; error?: string; streamaxDeviceId?: string; notApplied?: string[] };
 
 const errorText = (error: unknown, fallback: string) => String((error as Error)?.message ?? "").trim() || fallback;
 
@@ -2638,7 +2639,7 @@ async function registerRoutedDevice(
       if (!saved.ok) return { registered: false, error: saved.message };
     } else {
       const linked = asset.devicePlatform === STREAMAX_PLATFORM && asset.platformImei === imei && asset.platformDeviceId;
-      if (linked) return { registered: true };
+      if (linked) return { registered: true, streamaxDeviceId: String(asset.platformDeviceId) };
       const config = readTrackeraxConfig(env);
       if (!config) return { registered: false, error: "The Streamax server is not set up." };
       const hierarchy = resolveViviHierarchyFromAsset(asset as any);
@@ -2662,6 +2663,8 @@ async function registerRoutedDevice(
         platformImei: imei
       });
       if (!saved.ok) return { registered: false, error: saved.message };
+      await invalidateAssetsListCache(env, tenantId);
+      return { registered: true, streamaxDeviceId: link.platformDeviceId };
     }
     await invalidateAssetsListCache(env, tenantId);
     return { registered: true };
@@ -2698,7 +2701,7 @@ async function routeCommissionRequest(
   if (!assets || !groups || !deviceBindings) return badRequest("The device binding could not be read. Try again.", 502);
   const asset = assets.find((row) => String(row.imei ?? "").trim() === imei);
   if (!asset) return null;
-  const { deviceType } = deviceTypeForAsset({
+  const { deviceType, group } = deviceTypeForAsset({
     asset,
     groups,
     deviceBindings,
@@ -2714,6 +2717,23 @@ async function routeCommissionRequest(
   // Queued settings never reach a Streamax unit: do not report an immobilizer action as sent.
   const onStreamax = asset.devicePlatform === STREAMAX_PLATFORM || (platform === "trackerax" && registration !== null);
   if (immobilizer && onStreamax) return badRequest("The immobilizer is not available for Streamax devices.");
+
+  // Compiling a configuration group sends this request for each of its assets: apply the group's
+  // notification binding to the device now. A failure fails the compile, so it is never silent.
+  const config = readTrackeraxConfig(env);
+  const bindingRef = String(group?.notificationBinding ?? "").trim();
+  if (registration?.streamaxDeviceId && config && bindingRef) {
+    const site = String(group?.site ?? "").trim() || String(asset.site ?? "").trim();
+    const bindings = await listBindingsFromVps(env, tenantId, "notifications");
+    const binding = bindings ? resolveBindingByRef(bindings as any, bindingRef, site) : null;
+    if (!binding) return badRequest("The notification binding could not be read. Compile again.", 502);
+    try {
+      const events = (binding as { monitoredEvents?: unknown[] }).monitoredEvents ?? [];
+      registration.notApplied = (await applyNotificationBinding(config, registration.streamaxDeviceId, events)).notApplied;
+    } catch (error) {
+      return badRequest(`The notifications were not applied to this device. ${errorText(error, "Compile again.")}`, 502);
+    }
+  }
   return registration;
 }
 
@@ -9765,7 +9785,12 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           if (proxied && routed && proxied.ok) {
             const queued = (await proxied.json().catch(() => ({}))) as Record<string, unknown>;
             // The app already reads these two fields from a commission answer.
-            return json({ ...queued, traccarRegistered: routed.registered, ...(routed.error ? { traccarError: routed.error } : {}) });
+            return json({
+              ...queued,
+              traccarRegistered: routed.registered,
+              ...(routed.error ? { traccarError: routed.error } : {}),
+              ...(routed.notApplied?.length ? { notificationsNotApplied: routed.notApplied } : {})
+            });
           }
           if (proxied) return proxied;
         } catch (err: any) {

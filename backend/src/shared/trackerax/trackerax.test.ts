@@ -29,7 +29,7 @@ describe("settings", () => {
 describe("client", () => {
   it("only knows read calls and refuses anything else", async () => {
     expect(TRACKERAX_READ_PATHS.every((path) => path.startsWith("/get_") || path === "/devices_groups")).toBe(true);
-    expect(TRACKERAX_WRITE_PATHS).toEqual(["/add_device", "/devices_groups/store"]);
+    expect(TRACKERAX_WRITE_PATHS).toEqual(["/add_device", "/devices_groups/store", "/add_alert", "/change_active_alert"]);
     let called = false;
     const fetchImpl: TrackeraxFetch = async () => {
       called = true;
