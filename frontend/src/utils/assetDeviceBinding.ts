@@ -14,11 +14,12 @@ const key = (value: unknown) => text(value).toLowerCase();
 const siteKey = (value: unknown) => key(value).replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
 
 /** Device types that are cameras with their own GPS (no separate tracker). */
-const STANDALONE_CAMERA_PATTERN = /standalone|\bcamera\b|\bdvr\b|mdvr|\bmr ?700\b|cms ?808|streamax|vivicam|vivi ?vision/i;
+const STANDALONE_CAMERA_PATTERN = /standalone|\bcamera\b|\bdvr\b|mdvr|\bmr ?700\b|cms ?808|vivicam|vivi ?vision/i;
 
 export function isStandaloneCameraDeviceType(deviceType: unknown): boolean {
   const name = text(deviceType);
-  return Boolean(name) && STANDALONE_CAMERA_PATTERN.test(name);
+  // "Standalone" makes Vivi read an asset from 808. Streamax cameras have their own platform.
+  return Boolean(name) && !/streamax/i.test(name) && STANDALONE_CAMERA_PATTERN.test(name);
 }
 
 const matchesRef = (row: { id?: unknown; name?: unknown }, ref: string) =>

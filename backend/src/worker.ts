@@ -2648,6 +2648,8 @@ async function planAssetChange(request: Request, env: Env, url: URL, region: Reg
     // Another device was fitted: the old link must not stay on the asset.
     for (const field of PLATFORM_FIELDS) body[field] = "";
   }
+  // "Standalone" means an 808 camera: positions and video would be read from the wrong platform.
+  if (streamax) body.standaloneMode = "no";
   if (!streamax && !linked) return passOn(platform && !onTraccar ? withoutDeviceSync(search) : search);
 
   return passOn(streamax || (platform && !onTraccar) ? withoutDeviceSync(search) : search, async (response) => {
@@ -2787,11 +2789,12 @@ async function registerRoutedDevice(
       if (linked && asset.platformSync !== PENDING) return { registered: true, streamaxDeviceId: String(asset.platformDeviceId) };
       const config = readTrackeraxConfig(env);
       if (!config) return { registered: false, error: "The Streamax server is not set up." };
-      // Live video lists an asset by its camera and channels. A count set in Vivi is kept.
-      const cameraFields = async () => {
-        if (Number(asset.channelCount) > 0) return { hasCamera: "yes" };
-        return { hasCamera: "yes", channelCount: (await readStreamaxChannels(config, link.platformDeviceId)) || 1 };
-      };
+      // Live video lists an asset by its camera and channels. The platform knows which channels the camera has;
+      // the asset form always sends its own default.
+      const cameraFields = async () => ({
+        hasCamera: "yes",
+        channelCount: (await readStreamaxChannels(config, link.platformDeviceId)) || Number(asset.channelCount) || 1
+      });
       const hierarchy = resolveViviHierarchyFromAsset(asset as any);
       const groupKey = `platform:streamax:tenant:${tenantId}:site:${site.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`;
       const link = await commissionStreamaxDevice(config, {

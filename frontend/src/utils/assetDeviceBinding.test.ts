@@ -38,9 +38,13 @@ describe("deviceTypeForConfigurationGroup", () => {
 
 describe("isStandaloneCameraDeviceType", () => {
   it("recognises camera device types", () => {
-    for (const name of ["Streamax Standalone", "MR700", "CMS 808", "AI-MDVR", "ViviCam VC-400", "Dash camera"]) {
+    for (const name of ["MR700", "CMS 808", "AI-MDVR", "ViviCam VC-400", "Dash camera"]) {
       expect(isStandaloneCameraDeviceType(name), name).toBe(true);
     }
+  });
+
+  it("keeps Streamax cameras off 808", () => {
+    for (const name of ["Streamax", "Streamax AD Plus", "Streamax camera"]) expect(isStandaloneCameraDeviceType(name), name).toBe(false);
   });
 
   it("treats trackers as trackers", () => {

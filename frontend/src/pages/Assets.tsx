@@ -6576,14 +6576,14 @@ export default function Assets() {
                                 </span>
                                 <input
                                   type="text"
-                                  inputMode={standalone ? "text" : "numeric"}
+                                  inputMode={standalone || /streamax/i.test(bindingDeviceType) ? "text" : "numeric"}
                                   value={identifier}
                                   disabled={identifierLocked}
                                   title={identifierLocked ? "Use Change mobile device to fit a different unit" : undefined}
                                   aria-required="true"
                                   aria-invalid={Boolean(identifierError)}
                                   className={identifierError ? "is-invalid" : undefined}
-                                  placeholder={standalone ? "Camera serial / device ID" : "IMEI"}
+                                  placeholder={standalone ? "Camera serial / device ID" : /streamax/i.test(bindingDeviceType) ? "Device serial number" : "IMEI"}
                                   onChange={(event) => {
                                     if (identifierLocked) return;
                                     const value = event.target.value.trim();

@@ -74,11 +74,11 @@ describe("saving", () => {
   it("links the device that is already on the platform and brings its name and group up to date", async () => {
     const server = platform([{ id: 9, imei: ID, name: "Trial 2" }, { id: 10, imei: "865800000000001", name: "Other" }]);
     const assets: Record<string, unknown>[] = [];
-    await save(server, assets, fresh);
+    await save(server, assets, { ...fresh, channelCount: 3, standaloneMode: "yes", hasCamera: false });
     expect(server.devices).toHaveLength(2);
     expect(server.devices[0]).toMatchObject({ id: 9, name: "ABC 123", plate_number: "ABC 123", group_id: 5 });
     expect(server.devices[1]).toEqual({ id: 10, imei: "865800000000001", name: "Other" });
-    expect(assets[0]).toMatchObject({ platformDeviceId: "9", hasCamera: "yes", channelCount: 2 });
+    expect(assets[0]).toMatchObject({ platformDeviceId: "9", hasCamera: "yes", channelCount: 2, standaloneMode: "no" });
   });
 
   it("sends an edited name and site, also when the asset has no Streamax group any more", async () => {
