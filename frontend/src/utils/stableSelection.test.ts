@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cms808DisplayTime } from "./cms808";
 import { formatTimestampForSite, getAssetsFromApi, getSiteTimeZoneSettings, resolveTimeZoneForSite, timeZoneShortName } from "./api";
-import { heldRowId, savedSiteIsMissing } from "./hierarchySelection";
+import { heldRowId, keepShownTree, savedSiteIsMissing } from "./hierarchySelection";
 import { PUBLISHED_MMULU_TENANT_ID } from "./hierarchyDisplay";
 import { forgetSiteTimeZonesForTests } from "./siteTimeZoneMemory";
 import { localWallClockToZone, zonedParts } from "./zonedClock";
@@ -87,6 +87,20 @@ describe("hierarchy selection stays still", () => {
     expect(heldRowId([rows[0]], "south")).toBe("south");
     expect(heldRowId([], "south")).toBe("south");
     expect(heldRowId(rows, "")).toBe("east");
+  });
+
+  it("keeps the tree on screen when a reload comes back without the chosen site", () => {
+    const branch = (id: string) => ({ id, organisations: [{ id: `${id}-org`, databases: [{ id: `${id}-db`, sites: [{ id: `${id}-1` }, { id: `${id}-2` }] }] }] });
+    const shown = [branch("east"), branch("south")];
+    const partial = [branch("east")];
+    const ids = { dealerId: "south", orgId: "south-org", dbId: "south-db", siteId: "south-2" };
+    const base = { shown, loaded: partial, ids, popupOpen: true, misses: 50 };
+    expect(keepShownTree(base)).toBe(true);
+    expect([0, 1, 2, 3].map((misses) => keepShownTree({ ...base, popupOpen: false, misses }))).toEqual([true, true, true, false]);
+    expect(keepShownTree({ ...base, loaded: [branch("south")] })).toBe(false);
+    expect(keepShownTree({ ...base, shown: partial })).toBe(false);
+    expect(keepShownTree({ ...base, ids: { dealerId: "south", orgId: "", dbId: "", siteId: "" }, loaded: [] })).toBe(true);
+    expect(keepShownTree({ ...base, ids: { dealerId: "", orgId: "", dbId: "", siteId: "" } })).toBe(false);
   });
 
   it("notices when another site would replace the saved one", () => {

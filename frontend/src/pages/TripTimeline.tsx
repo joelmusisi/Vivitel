@@ -44,9 +44,9 @@ import {
   cms808TripSourceAvailable,
   CMS808_KNOWN_VEHICLE,
   cmsv6StandaloneBypassesTraccar,
-  buildCms808TripPlaybackUrl,
   loadCms808TimelineTripsForDevice,
   loadCms808MileageDetail,
+  type Cms808TimelineTrip,
   mapCms808MileageRowsToTimelineTrips,
   resolveCms808DeviceId
 } from "../utils/cms808";
@@ -80,9 +80,6 @@ type TimelineTrip = {
   fuelUsed: string;
   /** Ignition-on span is the trip; `moving` legs inside it carry their own distance. */
   segments: { start: string; end: string; type: "moving" | "idle"; distanceKm?: number }[];
-  /** CMSV6 camera trips: device / plate for whole-trip video playback. */
-  cmsDevice?: string;
-  cmsPlate?: string;
 };
 
 type NotificationEvent = {
@@ -1731,7 +1728,7 @@ export default function TripTimeline() {
               })
           : Promise.resolve([] as any[]);
 
-        const resolveTimelineDevice = async (): Promise<number | null> => {
+        const resolveTimelineDevice = async (): Promise<() => Promise<number | null>> => {
           const assets = await getAssetsFromApi<any>();
           const selection = readStoredSelectionScope();
           const scopedAssets = (Array.isArray(assets) ? assets : []).filter((asset) => {
@@ -1769,20 +1766,25 @@ export default function TripTimeline() {
 
           timelineAsset = match && typeof match === "object" ? (match as Record<string, unknown>) : null;
           // Standalone CMSV6 cameras (off ZA) have no Traccar device; trips load from CMSV6 below.
-          if (cmsv6StandaloneBypassesTraccar(timelineAsset)) return null;
+          if (cmsv6StandaloneBypassesTraccar(timelineAsset)) return async () => null;
 
           const directDeviceId = Number(match?.traccarDeviceId ?? match?.deviceId);
-          if (Number.isFinite(directDeviceId) && directDeviceId > 0) return directDeviceId;
+          if (Number.isFinite(directDeviceId) && directDeviceId > 0) return async () => directDeviceId;
 
           const lookupImei = toImei(match?.imei ?? match?.uniqueId ?? imei ?? selectedRegistration ?? "");
-          if (!lookupImei) return null;
+          if (!lookupImei) return async () => null;
 
-          const devices = await getTraccarDevices({ uniqueId: lookupImei });
-          const lookedUpDeviceId = Number(devices[0]?.id);
-          return Number.isFinite(lookedUpDeviceId) && lookedUpDeviceId > 0 ? lookedUpDeviceId : null;
+          return async () => {
+            const devices = await getTraccarDevices({ uniqueId: lookupImei });
+            const lookedUpDeviceId = Number(devices[0]?.id);
+            return Number.isFinite(lookedUpDeviceId) && lookedUpDeviceId > 0 ? lookedUpDeviceId : null;
+          };
         };
 
-        const resolvedDeviceId = await resolveTimelineDevice();
+        const lookUpDevice = await resolveTimelineDevice();
+        // Looked up while camera trips load, so it does not hold them back.
+        const devicePromise = lookUpDevice();
+        devicePromise.catch(() => undefined);
 
         // CMS 808 / Karongo: tracks first, then Trip Detailed report (same source as the vendor preview).
         const plateLooksKnown = /ubp-?119h/i.test(
@@ -1812,18 +1814,53 @@ export default function TripTimeline() {
             const fromDate = new Date(windowStartMs - padMs);
             const toDate = new Date(windowEndMs + padMs);
             const plateOrKnown = plate || (karongoFallback ? String(CMS808_KNOWN_VEHICLE.vehiIdno || "") : "");
+            const toTimelineTrips = (rows: Cms808TimelineTrip[]): TimelineTrip[] =>
+              rows
+                .map((trip) => ({
+                  driver: labelDriver(),
+                  registration: registrationLabel,
+                  start: trip.start,
+                  end: trip.end,
+                  duration: formatDurationFromMs(trip.durationMs),
+                  distance: `${trip.distanceKm.toFixed(2)} km`,
+                  maxSpeed: `${trip.maxSpeedKph.toFixed(0)} km/h`,
+                  fuelUsed: "N/A",
+                  segments: trip.segments
+                }))
+                .sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+            // Report rows only (one fast request); the single day found is then loaded in full.
+            let earlierRows: ReturnType<typeof loadCms808MileageDetail> | null = null;
+            const loadEarlierRows = () => {
+              earlierRows ??= loadCms808MileageDetail(
+                plateOrKnown || devIdno,
+                new Date(windowEndMs - 40 * 24 * 60 * 60 * 1000),
+                toDate,
+                devIdno
+              ).catch(() => []);
+              return earlierRows;
+            };
             let { trips: cmsTrips, trail } = await loadCms808TimelineTripsForDevice(
               devIdno,
               fromDate,
               toDate,
-              plateOrKnown
+              plateOrKnown,
+              (reported) => {
+                if (controller.signal.aborted) return;
+                if (reported.length === 0) {
+                  void loadEarlierRows();
+                  return;
+                }
+                // Show the trips now; the GPS track refines them when it arrives.
+                const alreadyShown = tripsRef.current.some((trip) => Date.parse(trip.end) > windowStartMs && Date.parse(trip.start) < windowEndMs);
+                if (!alreadyShown) setTrips(toTimelineTrips(reported));
+                setTimelineLoading(false);
+              }
             ).catch(() => ({ trips: [], trail: [] }));
+            if (controller.signal.aborted) return;
 
             // Selected day empty but the Trip Detailed report has earlier trips — open that day.
             if (cmsTrips.length === 0) {
-              const lookbackFrom = new Date(windowEndMs - 40 * 24 * 60 * 60 * 1000);
-              // Report rows only (one fast request); the single day found is then loaded in full.
-              const lookbackRows = await loadCms808MileageDetail(plateOrKnown || devIdno, lookbackFrom, toDate, devIdno).catch(() => []);
+              const lookbackRows = await loadEarlierRows();
               const lookback = { trips: mapCms808MileageRowsToTimelineTrips(lookbackRows), trail: [] as typeof trail };
               if (lookback.trips.length > 0) {
                 const latest = lookback.trips.reduce((best, trip) =>
@@ -1847,22 +1884,10 @@ export default function TripTimeline() {
             }
 
             if (cmsTrips.length > 0 || trail.length > 0) {
-              const derivedTrips: TimelineTrip[] = cmsTrips.map((trip) => ({
-                driver: labelDriver(),
-                registration: registrationLabel,
-                start: trip.start,
-                end: trip.end,
-                duration: formatDurationFromMs(trip.durationMs),
-                distance: `${trip.distanceKm.toFixed(2)} km`,
-                maxSpeed: `${trip.maxSpeedKph.toFixed(0)} km/h`,
-                fuelUsed: "N/A",
-                segments: trip.segments,
-                cmsDevice: devIdno,
-                cmsPlate: plateOrKnown
-              }));
+              const sortedTrips = toTimelineTrips(cmsTrips);
               if (controller.signal.aborted) return;
-              const sortedTrips = derivedTrips.sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
               setTrips(sortedTrips);
+              setTimelineLoading(false);
               setTachoPoints(
                 buildTachoPoints(
                   trail.map((point) => ({
@@ -1876,9 +1901,11 @@ export default function TripTimeline() {
               );
               resetFuelTrend();
               // US Traccar notifications still come from /reports/events when a device id exists.
-              if (resolvedDeviceId) {
+              const cameraDeviceId = await devicePromise.catch(() => null);
+              if (controller.signal.aborted) return;
+              if (cameraDeviceId) {
                 const eventReport = await getTraccarEvents({
-                  deviceId: resolvedDeviceId,
+                  deviceId: cameraDeviceId,
                   from: fromIso,
                   to: toIso
                 }).catch(() => [] as TraccarEvent[]);
@@ -1904,6 +1931,8 @@ export default function TripTimeline() {
           }
         }
 
+        const resolvedDeviceId = await devicePromise;
+        if (controller.signal.aborted) return;
         if (resolvedDeviceId) {
           // Traccar's route report is slow; it is only asked for when the VPS store cannot answer.
           let traccarRoutePromise: ReturnType<typeof getTraccarRoute> | null = null;
@@ -2004,7 +2033,7 @@ export default function TripTimeline() {
           setTachoPoints([]);
           resetFuelTrend();
           // A Standalone camera has no tracker IMEI to resolve; it just had no trips here.
-          if (standaloneAsset) {
+          if (standaloneAsset || karongoFallback) {
             setTimelineError("No trips found for this camera in this period.");
             if (!controller.signal.aborted) endSavingDone("Loaded");
             return;
@@ -4416,7 +4445,6 @@ function TripBlock({
   const blockRef = React.useRef<HTMLSpanElement | null>(null);
   const popupRef = React.useRef<HTMLDivElement | null>(null);
   const [popupStyle, setPopupStyle] = React.useState<React.CSSProperties>({});
-  const [playbackBusy, setPlaybackBusy] = React.useState(false);
 
   React.useEffect(() => {
     if (!isOpen || !blockRef.current) return;
@@ -4463,21 +4491,6 @@ function TripBlock({
 
   const hasDriver = tripHasDriver(trip.driver);
 
-  // One continuous video for the whole ignition-on trip (the CMSV6 player joins the camera's files).
-  const playWholeTrip = () => {
-    const device = String(trip.cmsDevice ?? "").trim();
-    if (!device || playbackBusy) return;
-    const opened = window.open("", "_blank");
-    setPlaybackBusy(true);
-    void buildCms808TripPlaybackUrl(device, String(trip.cmsPlate ?? ""), trip)
-      .then((url) => {
-        if (url && opened) opened.location.href = url;
-        else opened?.close();
-      })
-      .catch(() => opened?.close())
-      .finally(() => setPlaybackBusy(false));
-  };
-
   const popup = isOpen ? ReactDOM.createPortal(
     <div ref={popupRef} className="trip-tooltip-rich" style={popupStyle}>
       <div className="trip-tooltip-driver">{normalizeDriverName(trip.driver)}</div>
@@ -4485,16 +4498,6 @@ function TripBlock({
       <div><span className="trip-tooltip-label">End date:</span>{formatZoned(trip.end)}</div>
       <div><span className="trip-tooltip-label">Duration:</span>{trip.duration}</div>
       <div><span className="trip-tooltip-label">Distance:</span>{trip.distance}</div>
-      {trip.cmsDevice ? (
-        <button
-          type="button"
-          style={{ pointerEvents: "auto", marginTop: 8, width: "100%", cursor: playbackBusy ? "wait" : "pointer" }}
-          disabled={playbackBusy}
-          onClick={playWholeTrip}
-        >
-          {playbackBusy ? "Opening video…" : "▶ Play whole trip video"}
-        </button>
-      ) : null}
     </div>,
     document.body
   ) : null;

@@ -26,6 +26,21 @@ export const readSiteNameFromSelectedPath = (): string => {
 };
 
 /**
+ * Site name to send with a request. `vivi.activeSite` is empty for a moment while the hierarchy loads, although
+ * the ribbon already shows the site; a path shortened for site-only users ends with the site.
+ */
+export const siteNameForRequest = (): string => {
+  if (typeof window === "undefined") return "";
+  const active = String(window.localStorage.getItem("vivi.activeSite") ?? "").trim();
+  if (active) return active;
+  const fromPath = readSiteNameFromSelectedPath();
+  if (fromPath) return fromPath;
+  const scope = String(window.localStorage.getItem("vivi.selectedScope") ?? "").trim().toLowerCase();
+  const parts = String(window.localStorage.getItem("vivi.selectedPath") ?? "").split("/").map((part) => part.trim()).filter(Boolean);
+  return scope === "site" ? parts[parts.length - 1] ?? "" : "";
+};
+
+/**
  * Resolve the active site label even if `vivi.activeSite` was briefly cleared
  * during a site/database switch. Prefers the explicit site key, then the path.
  */

@@ -4,7 +4,6 @@ import {
   cms808HierarchyActive,
   cms808KarongoHierarchyActive,
   cms808SeedVehicles,
-  cms808TripPlaybackWindow,
   cmsv6ImportableVehicles,
   planCmsv6Import,
   cmsv6StandaloneAssetFromVehicle,
@@ -125,18 +124,6 @@ describe("CMSV6 server presets", () => {
   });
 });
 
-describe("Whole-trip playback window", () => {
-  it("covers the ignition-on trip in one range, in the platform clock", () => {
-    expect(
-      cms808TripPlaybackWindow({ start: "2026-11-03T05:00:00.000Z", end: "2026-11-03T07:45:00.000Z" })
-    ).toEqual({ begintime: "2026-11-03 07:59:30", endtime: "2026-11-03 10:45:30" });
-  });
-
-  it("rejects missing or reversed trips", () => {
-    expect(cms808TripPlaybackWindow({ start: "", end: "" })).toBeNull();
-    expect(cms808TripPlaybackWindow({ start: "2026-11-03T07:00:00Z", end: "2026-11-03T06:00:00Z" })).toBeNull();
-  });
-});
 
 describe("Riham Demo: CMSV6 vehicles become standalone assets of that site only", () => {
   const naming = { dealer: "AFRICA", organisation: "VIVITECH", database: "RIHAM UGANDA", site: "Riham Demo" };

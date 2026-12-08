@@ -1,3 +1,6 @@
+import { createBriefCache, keepMsForPeriod } from "./briefCache";
+import { isCms808Server } from "./regionServers";
+import { siteNameForRequest } from "./selectionScope";
 import { knownSiteTimeZones, rememberSiteTimeZones } from "./siteTimeZoneMemory";
 import {
   activateTenantContext,
@@ -1402,7 +1405,9 @@ export async function login(
     return { ok: true };
   } catch (err: any) {
     const message = String(err?.message ?? err ?? "").trim();
-    return { ok: false, error: message || "Could not reach the login service. Please try again." };
+    // The browser's own text ("Failed to fetch") reads like a rejected password. Nothing was checked.
+    const unreachable = err instanceof TypeError || !message;
+    return { ok: false, error: unreachable ? "Vivi could not be reached, so your password was not checked. Check your connection and try again." : message };
   }
 }
 
@@ -4958,15 +4963,18 @@ export async function getCmsv6Catalog() {
   return fetchJson<{ ok: boolean; groups: string[]; endpoints: Array<Record<string, unknown>> }>("/cmsv6/catalog");
 }
 
+/** Without a site every 808 request is refused (400). The South Africa server has one 808 site. */
+const cmsv6RequestSite = () => siteNameForRequest() || (isCms808Server() ? "Karongo" : "");
+
 export async function getCmsv6Vehicles() {
-  const site = readActiveSiteName();
+  const site = cmsv6RequestSite();
   const path = site ? `/cmsv6/vehicles?site=${encodeURIComponent(site)}` : "/cmsv6/vehicles";
   return fetchJson<{ ok: boolean; vehicles?: Cmsv6Vehicle[]; count?: number; message?: string }>(path);
 }
 
 export async function callCmsv6<T = Record<string, unknown>>(path: string, init?: RequestInit) {
   const method = String(init?.method ?? "GET").toUpperCase();
-  const site = readActiveSiteName();
+  const site = cmsv6RequestSite();
   const separator = path.includes("?") ? "&" : "?";
   const withSite = site && !/[?&]site=/.test(path) ? `${path}${separator}site=${encodeURIComponent(site)}` : path;
   if (method === "GET" || method === "HEAD") {
@@ -6950,6 +6958,8 @@ function collectTripDeviceIds(params: { deviceId?: number | string; deviceIds?: 
   return Array.from(new Set(ids));
 }
 
+const gpsIotTripCache = createBriefCache<{ trips: TraccarTrip[]; stops: TraccarStop[] }>(200);
+
 /** One /gpsiot/trips call per device. Segments already include parked rows, so stops do not need a second fetch. */
 async function loadGpsIotTripWindows(uniqueIds: string[], from: string, to: string): Promise<Array<{ trips: TraccarTrip[]; stops: TraccarStop[] }>> {
   const devices = await loadGpsIotLiveDevices();
@@ -6957,38 +6967,41 @@ async function loadGpsIotTripWindows(uniqueIds: string[], from: string, to: stri
     const match = devices.find((device) => device.imei === id || String(gpsIotDeviceId(device.imei)) === id);
     const imei = match?.imei || (/^\d{10,20}$/.test(id) ? id : "");
     if (!imei) return { trips: [] as TraccarTrip[], stops: [] as TraccarStop[] };
-    try {
-      const result = await fetchJson<{ trips?: TraccarTrip[]; segments?: Array<TraccarTrip & { isStoppage?: boolean }> }>("/gpsiot/trips", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          imei,
-          deviceId: match ? gpsIotDeviceId(match.imei) : id,
-          deviceName: match?.name,
-          startTime: from,
-          endTime: to
-        })
-      });
-      const trips = Array.isArray(result?.trips) ? result.trips : [];
-      const stops = (Array.isArray(result?.segments) ? result.segments : [])
-        .filter((row) => row.isStoppage)
-        .map((row) => ({
-          deviceId: row.deviceId,
-          deviceName: row.deviceName,
-          duration: Number(row.duration ?? 0),
-          startTime: row.startTime,
-          startAddress: row.startAddress,
-          startLat: row.startLat,
-          startLon: row.startLon,
-          endTime: row.endTime,
-          endAddress: row.endAddress,
-          endLat: row.endLat,
-          endLon: row.endLon
-        }));
-      return { trips, stops };
-    } catch {
-      return { trips: [] as TraccarTrip[], stops: [] as TraccarStop[] };
-    }
+    const key = [getApiKey(), getTenantId(), imei, match?.name ?? "", from, to].join("|");
+    return gpsIotTripCache(key, keepMsForPeriod(Date.parse(to)), async () => {
+      try {
+        const result = await fetchJson<{ trips?: TraccarTrip[]; segments?: Array<TraccarTrip & { isStoppage?: boolean }> }>("/gpsiot/trips", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            imei,
+            deviceId: match ? gpsIotDeviceId(match.imei) : id,
+            deviceName: match?.name,
+            startTime: from,
+            endTime: to
+          })
+        });
+        const trips = Array.isArray(result?.trips) ? result.trips : [];
+        const stops = (Array.isArray(result?.segments) ? result.segments : [])
+          .filter((row) => row.isStoppage)
+          .map((row) => ({
+            deviceId: row.deviceId,
+            deviceName: row.deviceName,
+            duration: Number(row.duration ?? 0),
+            startTime: row.startTime,
+            startAddress: row.startAddress,
+            startLat: row.startLat,
+            startLon: row.startLon,
+            endTime: row.endTime,
+            endAddress: row.endAddress,
+            endLat: row.endLat,
+            endLon: row.endLon
+          }));
+        return { value: { trips, stops }, keep: Boolean(result) };
+      } catch {
+        return { value: { trips: [] as TraccarTrip[], stops: [] as TraccarStop[] }, keep: false };
+      }
+    });
   });
 }
 

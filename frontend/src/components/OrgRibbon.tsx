@@ -26,7 +26,7 @@ import {
   isOwnSupportPrincipal
 } from "../utils/api";
 import { canManageHierarchyLevel, filterDealerRowsForActorScope, resolveRoleScopeRulesFromPrincipal, type HierarchyAction, type HierarchySegment } from "../utils/roleScopeRules";
-import { heldRowId, savedSiteIsMissing } from "../utils/hierarchySelection";
+import { heldRowId, keepShownTree, savedSiteIsMissing } from "../utils/hierarchySelection";
 import { activateSiteContext, activateTenantContext, readActiveTenantId, readUserScopedJson } from "../utils/tenantContext";
 import {
   formatAssetDescription,
@@ -752,6 +752,7 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
   const orgModalOpenRef = useRef(false);
   orgModalOpenRef.current = orgModalOpen;
   const savedSiteMissesRef = useRef(0);
+  const treeMissesRef = useRef(0);
   const [orgModalSearch, setOrgModalSearch] = useState("");
   const [orgModalBrowseMode, setOrgModalBrowseMode] = useState<OrgModalBrowseMode>(() => {
     if (typeof window === "undefined") return "group";
@@ -953,6 +954,21 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
     };
   };
 
+  const shownTreeRef = useRef({ rows: dealerRows, ids: { dealerId: activeDealerId, orgId: activeOrgId, dbId: activeDbId, siteId: activeSiteId } });
+  shownTreeRef.current = { rows: dealerRows, ids: { dealerId: activeDealerId, orgId: activeOrgId, dbId: activeDbId, siteId: activeSiteId } };
+  const keepsShownTree = (loaded: Dealer[]) => {
+    const { rows, ids } = shownTreeRef.current;
+    const popupOpen = orgModalOpenRef.current;
+    // Before the first server answer the rows are only a cached copy, possibly from another sign-in.
+    const keep = hierarchyHydratedRef.current && keepShownTree({ shown: rows, loaded, ids, popupOpen, misses: treeMissesRef.current });
+    if (!keep) treeMissesRef.current = 0;
+    else if (!popupOpen) {
+      treeMissesRef.current += 1;
+      window.setTimeout(() => setAuthStamp((value) => value + 1), 5000);
+    }
+    return keep;
+  };
+
   useEffect(() => {
     let cancelled = false;
     const hydrateHierarchy = async (opts?: { fromModal?: boolean }) => {
@@ -994,6 +1010,7 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
           const refreshedRaw = mapHierarchyToDealers(usable);
           const refreshedFiltered = filterDealerRowsForCurrentAccess(refreshedRaw);
           displayRows = refreshedFiltered;
+          if (keepsShownTree(displayRows)) return;
           if (displayRows.length > 0 || readActiveRegion() !== "za") {
             hierarchyHydratedRef.current = true;
             setDealerRows(displayRows);
@@ -1006,6 +1023,8 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
               setLastAction("Synced local organisations/databases to the shared tree.");
             }
           }
+        } else if (keepsShownTree(serverRows)) {
+          return;
         } else if (serverRows.length > 0 || readActiveRegion() !== "za") {
           hierarchyHydratedRef.current = true;
           setDealerRows(serverRows);
@@ -1097,6 +1116,7 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
         const refreshedRaw = mapHierarchyToDealers(usable);
         const refreshedFiltered = filterDealerRowsForCurrentAccess(refreshedRaw);
         const displayRows = refreshedFiltered;
+        if (keepsShownTree(displayRows)) return;
         if (canHealSharedTree) {
           if (displayRows.length > 0 || readActiveRegion() !== "za") {
             hierarchyHydratedRef.current = true;
@@ -1611,6 +1631,8 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
     // Only judge the saved path against the real server tree: before it loads
     // (empty or cached rows) this used to wipe the path on every refresh/login.
     if (!hierarchyHydratedRef.current || dealerRows.length === 0) return;
+    // The popup is open, or the saved site is being asked for once more: keep the path.
+    if (orgModalOpen || savedSiteMissesRef.current > 0) return;
     const [leadName] = selectedPath
       .split("/")
       .map((part) => part.trim())
@@ -1636,7 +1658,7 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
         // ignore storage errors
       }
     }
-  }, [dealerRows, selectedPath]);
+  }, [dealerRows, orgModalOpen, selectedPath]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import ViviLogo from "../components/ViviLogo";
 import { canForPath, getApiKey, login, registerDemoAccount, requestPasswordReset } from "../utils/api";
@@ -74,36 +74,6 @@ function AndroidLogoIcon() {
   );
 }
 
-function MourningRibbon() {
-  return (
-    <svg className="auth-showcase__ribbon" viewBox="0 0 200 420" aria-hidden="true">
-      <defs>
-        <linearGradient id="auth-ribbon-back" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#2a2b30" />
-          <stop offset="1" stopColor="#060607" />
-        </linearGradient>
-        <linearGradient id="auth-ribbon-front" x1="1" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#0a0a0c" />
-          <stop offset="0.45" stopColor="#4a4b52" />
-          <stop offset="0.6" stopColor="#1b1c20" />
-          <stop offset="1" stopColor="#050506" />
-        </linearGradient>
-        <linearGradient id="auth-ribbon-loop" x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0" stopColor="#3b3c42" />
-          <stop offset="0.5" stopColor="#0c0c0e" />
-          <stop offset="1" stopColor="#2c2d32" />
-        </linearGradient>
-      </defs>
-      <path d="M76 148 L104 120 L190 318 L162 400 Z" fill="url(#auth-ribbon-back)" />
-      <path
-        d="M100 14 C58 14 30 46 38 86 C42 110 58 130 76 148 L104 120 C90 104 78 92 76 78 C74 60 86 48 100 48 C114 48 126 60 124 78 C122 92 110 104 96 120 L124 148 C142 130 158 110 162 86 C170 46 142 14 100 14 Z"
-        fill="url(#auth-ribbon-loop)"
-      />
-      <path d="M124 148 L96 120 L10 318 L38 400 Z" fill="url(#auth-ribbon-front)" />
-    </svg>
-  );
-}
-
 type BackdropDot = { x: number; y: number; r: number; o: number };
 
 /**
@@ -175,6 +145,9 @@ const BOTTOM_DOTS = radialDots({
   width: 460,
   height: 460
 });
+
+/** Loaded after the form, so signing in never waits for the map. */
+const LoginMap = lazy(() => import("../components/LoginMap").catch(() => ({ default: () => <></> })));
 
 const ANDROID_APP_URL ="https://vivitel-mobile-app.s3.ca-east-006.backblazeb2.com/mobile-app/vivitel-mobile-direct.apk";
 
@@ -363,6 +336,11 @@ export default function Login() {
   return (
     <div className={`auth-page auth-page--hero${phoneLayout ? " auth-page--phone" : ""}`}>
       <div className="auth-backdrop" aria-hidden="true">
+        {!phoneLayout && (
+          <Suspense fallback={null}>
+            <LoginMap />
+          </Suspense>
+        )}
         <svg className="auth-backdrop__dots auth-backdrop__dots--top" viewBox="0 0 620 520">
           {TOP_DOTS.map((dot, i) => (
             <circle key={i} cx={dot.x} cy={dot.y} r={dot.r} fill="#ffffff" opacity={dot.o} />
@@ -412,7 +390,6 @@ export default function Login() {
               "Intelligent fleet management, vehicle tracking, video telematics, asset monitoring and connectivity solutions — all in one platform."
             )}
           </p>
-          <MourningRibbon />
         </section>
 
         <section className="auth-card" aria-label={t("Sign in")}>

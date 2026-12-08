@@ -2,6 +2,7 @@ import {
   callCmsv6,
   connectCmsv6Sso,
   formatTimestampForSite,
+  getApiKey,
   getAssetsFromApi,
   getCmsv6Config,
   getCmsv6Vehicles,
@@ -10,6 +11,7 @@ import {
   type SiteTimeZoneSettings
 } from "./api";
 import { movementFromSpeedKph } from "./assetTelemetryFields";
+import { createBriefCache, keepMsForPeriod } from "./briefCache";
 import { isCms808Server, isTraccarOnlyServer } from "./regionServers";
 import { allMappedCmsv6ArmTypes, cmsv6AlarmDisplayName } from "./cmsv6AlarmTypes";
 import { siteScopesMatch } from "./scopeIsolation";
@@ -828,9 +830,28 @@ export function flattenCms808TrackRows(payload: unknown, into: Record<string, un
   return into;
 }
 
+const cms808TrackCache = createBriefCache<Record<string, unknown>[]>();
+const cms808MileageDetailCache = createBriefCache<Cms808MileageRow[]>();
+
+/** Answers are only reused for the same sign-in, database, site, vehicle and period. */
+const cms808PeriodKey = (device: string, plate: string, from: Date, to: Date) =>
+  [getApiKey(), readActiveTenantId(), readActiveSiteName(), device, plate, from.getTime(), to.getTime()].join("|");
+
 export async function loadCms808Track(devIdno: string, from: Date, to: Date, vehiIdno = ""): Promise<Record<string, unknown>[]> {
   const device = text(devIdno);
   if (!device) return [];
+  return cms808TrackCache(cms808PeriodKey(device, text(vehiIdno), from, to), keepMsForPeriod(to.getTime()), () =>
+    requestCms808Track(device, from, to, vehiIdno)
+  );
+}
+
+async function requestCms808Track(
+  device: string,
+  from: Date,
+  to: Date,
+  vehiIdno: string
+): Promise<{ value: Record<string, unknown>[]; keep: boolean }> {
+  let complete = true;
   const collected: Record<string, unknown>[] = [];
   const pageSize = 500;
   const plate = text(vehiIdno);
@@ -849,10 +870,10 @@ export async function loadCms808Track(devIdno: string, from: Date, to: Date, veh
     });
   const first = await fetchPage(1);
   const firstRows = flattenCms808TrackRows(first?.tracks ?? first);
-  if (!firstRows.length) return collected;
+  if (!firstRows.length) return { value: collected, keep: Boolean(first) };
   collected.push(...firstRows);
   const totalPages = cms808TrackPageCount(first, pageSize);
-  if (firstRows.length < pageSize || totalPages <= 1) return collected;
+  if (firstRows.length < pageSize || totalPages <= 1) return { value: collected, keep: true };
   const pages = Array.from({ length: Math.min(totalPages, 20) - 1 }, (_, index) => index + 2);
   const results: Record<string, unknown>[][] = new Array(pages.length);
   let nextPage = 0;
@@ -862,6 +883,7 @@ export async function loadCms808Track(devIdno: string, from: Date, to: Date, veh
         const slot = nextPage;
         nextPage += 1;
         const result = await fetchPage(pages[slot]).catch(() => null);
+        if (!result) complete = false;
         results[slot] = flattenCms808TrackRows(result?.tracks ?? result);
       }
     })
@@ -869,9 +891,10 @@ export async function loadCms808Track(devIdno: string, from: Date, to: Date, veh
   results.forEach((rows) => rows && collected.push(...rows));
   if (totalPages > 20) {
     const last = await loadCms808TrackPage(device, from, to, totalPages, pageSize, plate);
+    if (!last) complete = false;
     collected.push(...flattenCms808TrackRows(last?.tracks ?? last));
   }
-  return collected;
+  return { value: collected, keep: complete };
 }
 
 /** Walk one calendar day at a time — multi-day track queries are often rejected. */
@@ -886,7 +909,8 @@ export async function loadCms808TrackRange(devIdno: string, from: Date, to: Date
     const dayEnd = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate(), 23, 59, 59);
     const fromAt = dayStart < from ? from : dayStart;
     const toAt = dayEnd > to ? to : dayEnd;
-    if (toAt > fromAt) days.push({ fromAt, toAt });
+    // A day that has not started yet has no track; asking for it only costs time.
+    if (toAt > fromAt && fromAt.getTime() < Date.now() + 60 * 60_000) days.push({ fromAt, toAt });
     cursor.setDate(cursor.getDate() + 1);
   }
   const batches: Record<string, unknown>[][] = new Array(days.length);
@@ -1027,37 +1051,6 @@ export async function buildCms808PlaybackPlayerUrl(
   if (Number.isFinite(Number(opts.channel))) query.set("channel", String(Math.max(0, Math.floor(Number(opts.channel)))));
   const opened = await callCmsv6<{ url?: string; ok?: boolean }>(`/cmsv6/open-url?${query.toString()}`).catch(() => null);
   return text(opened?.url);
-}
-
-/**
- * Playback window for one ignition-on trip. The camera stores video in short files; the
- * CMSV6 player plays across them when given the whole begin/end range, so the trip plays
- * as one continuous video. Times are in the platform clock like every other 808 range.
- */
-export function cms808TripPlaybackWindow(
-  trip: { start?: unknown; end?: unknown },
-  paddingMs = 30_000
-): { begintime: string; endtime: string } | null {
-  const startMs = parseCms808TimeMs(trip.start);
-  const endMs = parseCms808TimeMs(trip.end);
-  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return null;
-  const pad = Math.max(0, paddingMs);
-  return {
-    begintime: cms808FormatDateTime(new Date(startMs - pad)),
-    endtime: cms808FormatDateTime(new Date(endMs + pad))
-  };
-}
-
-/** Player URL for a whole trip (continuous, across the camera's recording files). */
-export async function buildCms808TripPlaybackUrl(
-  devIdno: string,
-  vehiIdno: string,
-  trip: { start?: unknown; end?: unknown },
-  channel?: number
-): Promise<string> {
-  const window = cms808TripPlaybackWindow(trip);
-  if (!window) return "";
-  return buildCms808PlaybackPlayerUrl(devIdno, vehiIdno, { ...window, channel });
 }
 
 export async function loadCms808PlaybackTrail(devIdno: string, from: Date, to: Date, vehiIdno = "") {
@@ -1980,6 +1973,18 @@ export async function loadCms808MileageDetail(vehiIdno: string, from: Date, to: 
   const plate = text(vehiIdno);
   const device = text(devIdno);
   if (!plate && !device) return [];
+  return cms808MileageDetailCache(cms808PeriodKey(device, plate, from, to), keepMsForPeriod(to.getTime()), () =>
+    requestCms808MileageDetail(plate, device, from, to)
+  );
+}
+
+async function requestCms808MileageDetail(
+  plate: string,
+  device: string,
+  from: Date,
+  to: Date
+): Promise<{ value: Cms808MileageRow[]; keep: boolean }> {
+  let complete = true;
   const collected: Cms808MileageRow[] = [];
   const pageSize = 100;
   for (let page = 1; page <= 20; page += 1) {
@@ -1998,6 +2003,7 @@ export async function loadCms808MileageDetail(vehiIdno: string, from: Date, to: 
         pageRecords: pageSize
       })
     });
+    if (!result) complete = false;
     const rows = cms808Rows(result?.detail ?? result).map((row) => mapCms808MileageRow(row, plate));
     if (!rows.length) break;
     collected.push(...rows);
@@ -2007,7 +2013,7 @@ export async function loadCms808MileageDetail(vehiIdno: string, from: Date, to: 
     );
     if (rows.length < pageSize || page >= totalPages) break;
   }
-  return collected;
+  return { value: collected, keep: complete };
 }
 
 export function mapCms808MileageRowsToTimelineTrips(rows: Cms808MileageRow[]): Cms808TimelineTrip[] {
@@ -2111,12 +2117,21 @@ export async function loadCms808TimelineTripsForDevice(
   devIdno: string,
   from: Date,
   to: Date,
-  vehiIdno = ""
+  vehiIdno = "",
+  /** Called with the trip report as soon as it arrives; the GPS track takes several times longer. */
+  onReport?: (trips: Cms808TimelineTrip[]) => void
 ): Promise<{ trips: Cms808TimelineTrip[]; trail: Cms808TrailPoint[] }> {
   const plate = text(vehiIdno) || text(devIdno);
+  let trackArrived = false;
   const [tracks, mileage] = await Promise.all([
-    loadCms808TrackRange(devIdno, from, to, vehiIdno).catch(() => []),
-    loadCms808MileageDetail(plate, from, to, devIdno).catch(() => [])
+    loadCms808TrackRange(devIdno, from, to, vehiIdno).catch(() => []).then((rows) => {
+      trackArrived = true;
+      return rows;
+    }),
+    loadCms808MileageDetail(plate, from, to, devIdno).catch(() => []).then((rows) => {
+      if (!trackArrived) onReport?.(mapCms808MileageRowsToTimelineTrips(rows));
+      return rows;
+    })
   ]);
   let trail = mapCms808TracksToTrailPoints(tracks);
   let trips = trail.length >= 2 ? buildCms808TimelineTrips(trail) : [];

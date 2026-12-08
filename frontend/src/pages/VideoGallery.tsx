@@ -1,3 +1,4 @@
+import { showToast } from "../utils/toast";
 import { notificationDisplayName } from "../utils/notificationDisplayName";
 import { notificationToken, useTrackedNotifications } from "../utils/trackedNotifications";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -129,6 +130,9 @@ type VideoGalleryProps = {
   embed?: boolean;
 };
 
+/** Camera players run inside Vivi: they may not open new tabs or replace the page. */
+const PLAYER_SANDBOX = "allow-scripts allow-same-origin allow-forms allow-presentation";
+
 export default function VideoGallery({ embed = false }: VideoGalleryProps) {
   const navigate = useNavigate();
   const [startDateObj, setStartDateObj] = useState(() => {
@@ -217,12 +221,8 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
       link.click();
       URL.revokeObjectURL(href);
     } catch {
-      const link = document.createElement("a");
-      link.href = clip.url;
-      link.download = name;
-      link.target = "_blank";
-      link.rel = "noreferrer";
-      link.click();
+      // Opening the clip's own address would take the user to the camera server.
+      showToast("This clip could not be downloaded. Try again in a moment.", "error");
     }
   };  const [showAssetsModal, setShowAssetsModal] = useState(false);
   const [showDriversModal, setShowDriversModal] = useState(false);
@@ -871,7 +871,7 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
                 ) : playerItem.mediaKind === "image" ? (
                   <img src={playerItem.url} alt={playerItem.alarmType || "Photo"} style={{ width: "100%", borderRadius: 6 }} />
                 ) : isCms808PlayerUrl(playerItem.url) ? (
-                  <iframe title="Playback" src={playerItem.url} style={{ width: "100%", height: "100%", minHeight: 420, border: 0 }} allow="autoplay; fullscreen" />
+                  <iframe title="Playback" src={playerItem.url} style={{ width: "100%", height: "100%", minHeight: 420, border: 0 }} allow="autoplay; fullscreen" referrerPolicy="no-referrer" sandbox={PLAYER_SANDBOX} />
                 ) : null}
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "12px 14px", borderTop: "1px solid #e2e8f0", background: "#fff" }}>
