@@ -155,7 +155,7 @@ export default function DeviceHealthStatus() {
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [lastLoadedAt, setLastLoadedAt] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now());
-  const [timeZone, setTimeZone] = useState("Africa/Nairobi");
+  const [timeZone, setTimeZone] = useState(() => resolveTimeZoneForSite(readActiveSiteName(), null));
   const [serverReachable, setServerReachable] = useState(true);
 
   const [rangeFromInput, setRangeFromInput] = useState(() => toLocalInput(Date.now() - 24 * 3600_000));

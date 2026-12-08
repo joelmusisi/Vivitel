@@ -3,7 +3,7 @@ import { notificationToken, useTrackedNotifications } from "../utils/trackedNoti
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import ScheduleDateTimePicker from "../components/ScheduleDateTimePicker";
-import { getAssetsFromApi, getDriversFromApi, getSiteTimeZoneSettings, type SiteTimeZoneSettings } from "../utils/api";
+import { getAssetsFromApi, getDriversFromApi, getSiteTimeZoneSettings, resolveTimeZoneForSite, timeZoneShortName, type SiteTimeZoneSettings } from "../utils/api";
 import {
   loadNotificationPickerEventsForSite,
   NOTIFICATION_LIBRARY_UPDATED_EVENT,
@@ -526,8 +526,9 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
     else if (raw) ms = Date.parse(raw);
     if (!Number.isFinite(ms) || !ms) ms = Number(item.atMs) || 0;
     if (!ms) return raw ? cms808DisplayTime(raw, item.site, siteTimeZones) : "";
+    const zone = resolveTimeZoneForSite(item.site, siteTimeZones);
     const parts = new Intl.DateTimeFormat("en-GB", {
-      timeZone: "Africa/Nairobi",
+      timeZone: zone,
       day: "2-digit",
       month: "short",
       year: "numeric",
@@ -536,7 +537,7 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
       second: "2-digit",
       hour12: false,
     }).format(new Date(ms));
-    return `${parts.replace(" ", " ").replace(/,?\s(\d{2}:)/, ", $1")} EAT`;
+    return `${parts.replace(" ", " ").replace(/,?\s(\d{2}:)/, ", $1")} ${timeZoneShortName(zone, new Date(ms))}`;
   };
 
   const evidenceByDate = useMemo(() => {

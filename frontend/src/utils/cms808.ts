@@ -445,14 +445,18 @@ export function cms808GpsTime(gps: Record<string, unknown> | null | undefined): 
 export function cms808DisplayTime(value: unknown, site?: unknown, settings?: SiteTimeZoneSettings | null): string {
   const raw = text(value).replace(/(\d{2}:\d{2}:\d{2})\.\d+/, "$1");
   if (!raw) return "";
-  if (/^\d{2}\/\d{2}\/\d{4}/.test(raw)) {
-    return /\s[A-Z]{2,5}$/.test(raw) ? raw : `${raw} EAT`;
-  }
+  // The platform clock is EAT. Show it in the site's zone like every other time, or rows would
+  // switch between EAT and the site's zone depending on which source answered last.
+  const shown = raw.match(/^(\d{2})\/(\d{2})\/(\d{4}) (\d{2}):(\d{2})(?::(\d{2}))?(?: EAT)?$/);
   const naive = raw.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/);
-  if (naive) {
-    return `${naive[3]}/${naive[2]}/${naive[1]} ${naive[4]}:${naive[5]}:${(naive[6] || "00").padStart(2, "0")} EAT`;
-  }
-  return formatTimestampForSite(raw, site || CMS808_HIERARCHY_NAME, settings) || raw;
+  const iso = shown
+    ? `${shown[3]}-${shown[2]}-${shown[1]}T${shown[4]}:${shown[5]}:${shown[6] || "00"}+03:00`
+    : naive
+      ? `${naive[1]}-${naive[2]}-${naive[3]}T${naive[4]}:${naive[5]}:${naive[6] || "00"}+03:00`
+      : "";
+  // Already formatted in another zone.
+  if (!iso && /^\d{2}\/\d{2}\/\d{4}/.test(raw)) return raw;
+  return formatTimestampForSite(iso || raw, site, settings) || raw;
 }
 
 /** Runs one job per item, a few at a time, so a large site cannot flood the platform. */

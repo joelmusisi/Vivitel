@@ -1,3 +1,4 @@
+import { knownSiteTimeZones, rememberSiteTimeZones } from "./siteTimeZoneMemory";
 import {
   activateTenantContext,
   adoptServerTenant,
@@ -1666,7 +1667,14 @@ const siteTimeZoneSettingsKey = () => `settings:siteTimeZones`;
 const normalizeSiteKey = (value: unknown) => String(value ?? "").trim().toLowerCase();
 
 export async function getSiteTimeZoneSettings(): Promise<SiteTimeZoneSettings | null> {
-  return loadFromApi<SiteTimeZoneSettings>(siteTimeZoneSettingsKey());
+  // Read before the request: the user may switch database while it is on its way.
+  const tenantId = getTenantId();
+  const loaded = await loadFromApi<SiteTimeZoneSettings>(siteTimeZoneSettingsKey());
+  if (loaded && typeof loaded === "object") {
+    rememberSiteTimeZones(tenantId, loaded);
+    return loaded;
+  }
+  return knownSiteTimeZones(tenantId);
 }
 
 export async function saveSiteTimeZoneSettings(settings: SiteTimeZoneSettings): Promise<boolean> {
@@ -1675,14 +1683,18 @@ export async function saveSiteTimeZoneSettings(settings: SiteTimeZoneSettings): 
     sites: settings?.sites ?? {},
     updatedAt: new Date().toISOString()
   };
+  const tenantId = getTenantId();
   const ok = await saveToApi(siteTimeZoneSettingsKey(), next);
+  if (ok) rememberSiteTimeZones(tenantId, next);
   if (ok && typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent(SITE_TIME_ZONE_SETTINGS_UPDATED_EVENT, { detail: next }));
   }
   return ok;
 }
 
-export function resolveTimeZoneForSite(site: unknown, settings: SiteTimeZoneSettings | null | undefined): string {
+export function resolveTimeZoneForSite(site: unknown, loaded: SiteTimeZoneSettings | null | undefined): string {
+  // Not loaded yet (or a failed refresh): use the last confirmed settings, not the EAT default.
+  const settings = loaded ?? (typeof window === "undefined" ? null : knownSiteTimeZones(getTenantId()));
   const fallback = String(settings?.defaultTimeZone ?? "").trim() || "Africa/Dar_es_Salaam";
   const sites = settings?.sites ?? {};
   const needle = normalizeSiteKey(site) || (
@@ -1731,6 +1743,17 @@ const TIME_ZONE_ABBR_BY_IANA: Record<string, string> = {
   "Asia/Tokyo": "JST"
 };
 
+/** Short name shown after a time, for example "CAT". */
+export function timeZoneShortName(timeZone: string, at: Date = new Date()): string {
+  const mapped = TIME_ZONE_ABBR_BY_IANA[timeZone];
+  if (mapped) return mapped;
+  try {
+    return new Intl.DateTimeFormat("en-GB", { timeZone, timeZoneName: "short" }).formatToParts(at).find((part) => part.type === "timeZoneName")?.value || timeZone;
+  } catch {
+    return timeZone;
+  }
+}
+
 /**
  * Format an absolute timestamp in the configured site time zone.
  * Site settings come from Org Ribbon → Set Timezone (per site).
@@ -1763,12 +1786,8 @@ export function formatTimestampForSite(
       .join("")
       .replace(",", "")
       .trim();
-    const tzRaw = String(formatted.find((part) => part.type === "timeZoneName")?.value ?? "").trim();
-    const mapped = TIME_ZONE_ABBR_BY_IANA[timeZone];
-    // Browsers often emit GMT+3 / UTC+02:00 for African zones — never show those offsets.
-    const isOffsetLabel = /(?:gmt|utc)\s*[+-]/i.test(tzRaw) || /^[+-]\d/.test(tzRaw);
-    const tzLabel = mapped || (!isOffsetLabel && tzRaw ? tzRaw : "") || "EAT";
-    return `${dt} ${tzLabel}`;
+    // A zone without a known short name shows its offset (GMT+5:30). It used to be labelled EAT, which was wrong.
+    return `${dt} ${timeZoneShortName(timeZone, new Date(parsed))}`;
   } catch {
     const dt = new Date(parsed)
       .toLocaleString("en-GB", {
@@ -1782,7 +1801,7 @@ export function formatTimestampForSite(
         hour12: false
       })
       .replace(",", "");
-    return `${dt} ${TIME_ZONE_ABBR_BY_IANA[timeZone] || "EAT"}`;
+    return `${dt} ${timeZoneShortName(timeZone, new Date(parsed))}`;
   }
 }
 
@@ -2201,7 +2220,12 @@ function readSiteNeedleForAssets(): { siteNeedle: string; pathNames: string[] } 
   return { siteNeedle: siteName || pathNames[pathNames.length - 1] || "", pathNames };
 }
 
+/** The recovery database may only fill in for a missing or made-up one, never replace a database the user chose. */
+const isChosenDatabase = (tenantId: string) =>
+  isDatabaseTenant(tenantId) && !isSyntheticTenantId(tenantId) && !isLegacyFlatTenantId(tenantId);
+
 function peekPublishedTenantAssets<T>(currentTenantId: string): T[] {
+  if (isChosenDatabase(currentTenantId)) return [];
   const { siteNeedle, pathNames } = readSiteNeedleForAssets();
   const publishedId = publishedTenantIdForSite(siteNeedle, pathNames);
   if (!publishedId || publishedId === currentTenantId) return [];
@@ -2214,6 +2238,7 @@ function peekPublishedTenantAssets<T>(currentTenantId: string): T[] {
 }
 
 async function adoptPublishedTenantAssets<T>(currentTenantId: string): Promise<T[]> {
+  if (isChosenDatabase(currentTenantId)) return [];
   const peeked = peekPublishedTenantAssets<T>(currentTenantId);
   if (peeked.length) return peeked;
   const { siteNeedle, pathNames } = readSiteNeedleForAssets();

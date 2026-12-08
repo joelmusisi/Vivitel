@@ -197,28 +197,6 @@ export function buildVisibleTimelineRows(
   ];
 }
 
-/** The trip timeline is labelled EAT (UTC+3) for every viewer, whatever the browser's zone. */
-const EAT_OFFSET_MINUTES = 180;
-
-/** A time picked as local wall-clock (date picker / Date math) re-read as the same wall-clock in EAT. */
-export function localWallClockToEat(ms: number): number {
-  const localOffsetMinutes = -new Date(ms).getTimezoneOffset();
-  return ms + (localOffsetMinutes - EAT_OFFSET_MINUTES) * 60_000;
-}
-
-/** EAT wall-clock parts of an instant. */
-export function eatParts(ms: number): { year: number; month: number; day: number; hour: number; minute: number; second: number } {
-  const d = new Date(ms + EAT_OFFSET_MINUTES * 60_000);
-  return {
-    year: d.getUTCFullYear(),
-    month: d.getUTCMonth() + 1,
-    day: d.getUTCDate(),
-    hour: d.getUTCHours(),
-    minute: d.getUTCMinutes(),
-    second: d.getUTCSeconds()
-  };
-}
-
 /**
  * Group header for a notification row ("* Panic Alert", "* Ignition", …), so the
  * timeline lists notifications under named groups like the reference layout.

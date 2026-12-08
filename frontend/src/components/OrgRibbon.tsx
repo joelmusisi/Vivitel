@@ -26,6 +26,7 @@ import {
   isOwnSupportPrincipal
 } from "../utils/api";
 import { canManageHierarchyLevel, filterDealerRowsForActorScope, resolveRoleScopeRulesFromPrincipal, type HierarchyAction, type HierarchySegment } from "../utils/roleScopeRules";
+import { heldRowId, savedSiteIsMissing } from "../utils/hierarchySelection";
 import { activateSiteContext, activateTenantContext, readActiveTenantId, readUserScopedJson } from "../utils/tenantContext";
 import {
   formatAssetDescription,
@@ -747,6 +748,10 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
     }
   };
   const [orgModalOpen, setOrgModalOpen] = useState(false);
+  // Background reloads read this: while the popup is open the highlighted rows belong to the user.
+  const orgModalOpenRef = useRef(false);
+  orgModalOpenRef.current = orgModalOpen;
+  const savedSiteMissesRef = useRef(0);
   const [orgModalSearch, setOrgModalSearch] = useState("");
   const [orgModalBrowseMode, setOrgModalBrowseMode] = useState<OrgModalBrowseMode>(() => {
     if (typeof window === "undefined") return "group";
@@ -1017,13 +1022,15 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
 
         const source = displayRows.length > 0 ? displayRows : dealerRows;
         if (source.length === 0) return;
-        const resolved = resolveStoredSelection(source);
-        setActiveScope(resolved.scope);
-        setActiveDealerId(resolved.dealer?.id ?? "");
-        setActiveOrgId(resolved.org?.id ?? "");
-        setActiveDbId(resolved.db?.id ?? "");
-        setActiveSiteId(resolved.site?.id ?? "");
-        setActiveAsset(resolved.asset);
+        if (!orgModalOpenRef.current) {
+          const resolved = resolveStoredSelection(source);
+          setActiveScope(resolved.scope);
+          setActiveDealerId(resolved.dealer?.id ?? "");
+          setActiveOrgId(resolved.org?.id ?? "");
+          setActiveDbId(resolved.db?.id ?? "");
+          setActiveSiteId(resolved.site?.id ?? "");
+          setActiveAsset(resolved.asset);
+        }
 
         const missingGroup = (hierarchy?.dealers ?? []).some((dealer: any) =>
           (dealer?.organisations ?? []).some((org: any) =>
@@ -1125,21 +1132,16 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
 
   useEffect(() => {
     if (!orgModalOpen || dealerRows.length === 0) return;
-    const dealer = dealerRows.find((row) => row.id === activeDealerId) ?? dealerRows[0];
-    if (!dealer) return;
-    if (dealer.id !== activeDealerId) setActiveDealerId(dealer.id);
-    const orgs = dealer.organisations ?? [];
-    if (!orgs.length) return;
-    const org = orgs.find((row) => row.id === activeOrgId) ?? orgs[0];
-    if (org.id !== activeOrgId) setActiveOrgId(org.id);
-    const dbs = org.databases ?? [];
-    if (!dbs.length) return;
-    const db = dbs.find((row) => row.id === activeDbId) ?? dbs[0];
-    if (db.id !== activeDbId) setActiveDbId(db.id);
-    const siteRows = db.sites ?? [];
-    if (!siteRows.length) return;
-    const site = siteRows.find((row) => row.id === activeSiteId) ?? siteRows[0];
-    if (site.id !== activeSiteId) setActiveSiteId(site.id);
+    const dealerId = heldRowId(dealerRows, activeDealerId);
+    if (dealerId !== activeDealerId) setActiveDealerId(dealerId);
+    const orgs = dealerRows.find((row) => row.id === dealerId)?.organisations ?? [];
+    const orgId = heldRowId(orgs, activeOrgId);
+    if (orgId !== activeOrgId) setActiveOrgId(orgId);
+    const dbs = orgs.find((row) => row.id === orgId)?.databases ?? [];
+    const dbId = heldRowId(dbs, activeDbId);
+    if (dbId !== activeDbId) setActiveDbId(dbId);
+    const siteId = heldRowId(dbs.find((row) => row.id === dbId)?.sites ?? [], activeSiteId);
+    if (siteId !== activeSiteId) setActiveSiteId(siteId);
   }, [activeDealerId, activeOrgId, activeDbId, activeSiteId, dealerRows, orgModalOpen]);
 
   const activeDealer = useMemo(
@@ -1483,6 +1485,19 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
       setActiveAsset(resolved.asset);
       return;
     }
+    const savedSite = {
+      siteId: String(window.localStorage.getItem("vivi.activeSiteId") ?? "").trim(),
+      siteName: String(window.localStorage.getItem("vivi.activeSite") ?? "").trim()
+    };
+    if (readActiveRegion() !== "za" && savedSiteIsMissing(savedSite, resolved.site)) {
+      savedSiteMissesRef.current += 1;
+      if (savedSiteMissesRef.current < 2) {
+        // Keep the user's site and ask once more before believing it is gone.
+        const retry = window.setTimeout(() => setAuthStamp((value) => value + 1), 3000);
+        return () => window.clearTimeout(retry);
+      }
+    }
+    savedSiteMissesRef.current = 0;
     const storedTenant = String(window.localStorage.getItem("vivi.tenantId") ?? "").trim();
     if (storedTenant === PUBLISHED_MMULU_TENANT_ID && resolved.tenant !== storedTenant) {
       // Fill the MMULU path only into an empty slot; never overwrite a saved or restored pick.
@@ -1649,9 +1664,9 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
   const canSelect = useMemo(() => {
     // Pages load one site only, so a dealer/org/database pick cannot be applied on its own.
     if (activeScope === "dealer" || activeScope === "org" || activeScope === "db") return false;
-    if (activeScope === "site") return Boolean(activeSiteId);
-    return Boolean(activeAsset);
-  }, [activeDealerId, activeOrgId, activeDbId, activeSiteId, activeAsset, activeScope]);
+    if (!activeDealer || !activeOrg || !activeDb || !activeSite) return false;
+    return activeScope === "site" || Boolean(activeAsset);
+  }, [activeDealer, activeOrg, activeDb, activeSite, activeAsset, activeScope]);
 
   const updateDealers = (updater: (rows: Dealer[]) => Dealer[]) => {
     setDealerRows((current) => updater(current));

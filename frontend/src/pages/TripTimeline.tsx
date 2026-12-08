@@ -1,3 +1,6 @@
+import { useSiteTimeZone } from "../hooks/useSiteTimeZone";
+import { timeZoneShortName } from "../utils/api";
+import { localWallClockToZone, zonedParts } from "../utils/zonedClock";
 import { notificationDisplayName } from "../utils/notificationDisplayName";
 import { notificationToken, useTrackedNotifications } from "../utils/trackedNotifications";
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -56,9 +59,7 @@ import {
   resolveTraccarNotificationEvent
 } from "../utils/notificationEventMatch";
 import {
-  eatParts,
   groupTimelineRows,
-  localWallClockToEat,
   rangeToMilliseconds as rangeMs,
   timelineRowDisplayLabel,
   timelineWindowFromAnchor as windowFromAnchor
@@ -424,13 +425,13 @@ const buildContinuousSpans = (
     .filter((span): span is TimelineEventSpan => span !== null && span.widthPct > 0.02);
 };
 
-/** Same EAT clock as the axis and trip panel, whatever time zone the browser is in. */
-const formatEventDateTime = (value: string) => {
+/** Same site clock as the axis and trip panel, whatever time zone the browser is in. */
+const formatEventDateTime = (value: string, timeZone: string) => {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   const parts = Object.fromEntries(
     new Intl.DateTimeFormat("en-GB", {
-      timeZone: "Africa/Nairobi",
+      timeZone,
       day: "2-digit",
       month: "2-digit",
       year: "numeric",
@@ -514,9 +515,9 @@ const ZOOM_PRESETS = ["5m", "10m", "15m", "30m", "1h", "3h", "6h", "12h", "24h"]
 
 const pad2 = (value: number) => String(value).padStart(2, "0");
 
-/** "24/10/2026 05:21" in EAT. */
-const formatEatTitle = (ms: number) => {
-  const p = eatParts(ms);
+/** "24/10/2026 05:21" in the site's time zone. */
+const formatZonedTitle = (ms: number, timeZone: string) => {
+  const p = zonedParts(ms, timeZone);
   return `${pad2(p.day)}/${pad2(p.month)}/${p.year} ${pad2(p.hour)}:${pad2(p.minute)}`;
 };
 
@@ -576,6 +577,8 @@ const buildDefaultVideoWindow = (anchorValue: string) => {
 };
 
 export default function TripTimeline() {
+  const timeZone = useSiteTimeZone();
+  const zoneLabel = timeZoneShortName(timeZone);
   const now = new Date();
   // Timeline window starts at local midnight by default so today's trips are visible
   // (a "now → +24h" window hid all earlier activity for the day).
@@ -746,9 +749,9 @@ export default function TripTimeline() {
   const baseStart = useMemo(() => {
     const base = new Date(selectedDateTime);
     if (Number.isNaN(base.getTime())) return null;
-    // The picker's date/time is read as EAT, matching the "EAT" labels and trip popups.
-    return new Date(localWallClockToEat(timelineWindowFromAnchor(base, timelineRange, timelineOffsetHours).startMs));
-  }, [selectedDateTime, timelineOffsetHours, timelineRange]);
+    // The picker's date/time is read in the site's time zone, matching the labels and trip popups.
+    return new Date(localWallClockToZone(timelineWindowFromAnchor(base, timelineRange, timelineOffsetHours).startMs, timeZone));
+  }, [selectedDateTime, timelineOffsetHours, timelineRange, timeZone]);
 
   const latestTripEnd = useMemo(() => {
     if (trips.length === 0) return null;
@@ -1059,7 +1062,7 @@ export default function TripTimeline() {
 
   const formatDateTime = (dt: Date) => {
     const pad = (value: number) => String(value).padStart(2, "0");
-    const p = eatParts(dt.getTime());
+    const p = zonedParts(dt.getTime(), timeZone);
     return `${pad(p.day)}/${pad(p.month)}/${p.year} ${pad(p.hour)}:${pad(p.minute)}:${pad(p.second)}`;
   };
 
@@ -1075,7 +1078,7 @@ export default function TripTimeline() {
   const fuelTachoWindowLabel = useMemo(() => {
     if (!baseStart) return "24-hour window";
     const windowEnd = new Date(baseStart.getTime() + timelineWindowMs);
-    return `${formatDateTime(baseStart)} - ${formatDateTime(windowEnd)} EAT`;
+    return `${formatDateTime(baseStart)} - ${formatDateTime(windowEnd)} ${zoneLabel}`;
   }, [baseStart, timelineWindowMs]);
 
   const shiftFuelTachoWindow = (hours: number) => {
@@ -1084,7 +1087,7 @@ export default function TripTimeline() {
   };
 
   const formatTimeLabel = (dt: Date) => {
-    const p = eatParts(dt.getTime());
+    const p = zonedParts(dt.getTime(), timeZone);
     return `${pad2(p.hour)}:${pad2(p.minute)}`;
   };
 
@@ -1127,7 +1130,7 @@ export default function TripTimeline() {
     cursor.setMinutes(0, 0, 0);
     for (let ms = cursor.getTime(); ms <= windowEnd + 60 * 1000; ms += 60 * 60 * 1000) {
       if (ms < windowStart || ms > windowEnd) continue;
-      const hour = eatParts(ms).hour;
+      const hour = zonedParts(ms, timeZone).hour;
       const label = hour === 0 ? "Midnight" : hour === 12 ? "Midday" : "";
       if (!label) continue;
       const pct = ((ms - windowStart) / duration) * 100;
@@ -1228,9 +1231,9 @@ export default function TripTimeline() {
     };
   }, [rangeSelection, timelineWindow]);
 
-  /** Anchor the picker at an EAT instant (the picker's wall clock is read as EAT). */
-  const anchorAtEat = (ms: number) => {
-    const p = eatParts(ms);
+  /** Anchor the picker at an instant (the picker's wall clock is read in the site's time zone). */
+  const anchorAtInstant = (ms: number) => {
+    const p = zonedParts(ms, timeZone);
     setSelectedDateTime(`${p.year}-${pad2(p.month)}-${pad2(p.day)}T${pad2(p.hour)}:${pad2(p.minute)}`);
     setSelectedDateObj(new Date(p.year, p.month - 1, p.day, p.hour, p.minute));
     setSelectedTime(`${pad2(p.hour)}:${pad2(p.minute)}`);
@@ -1241,14 +1244,14 @@ export default function TripTimeline() {
   const zoomToSelection = () => {
     if (!selectedRangeMs) return;
     const { fromMs, toMs } = selectedRangeMs;
-    const p = eatParts(fromMs);
+    const p = zonedParts(fromMs, timeZone);
     const anchorLocal = new Date(p.year, p.month - 1, p.day, p.hour, p.minute);
     const preset = ZOOM_PRESETS.find((range) => {
       const window = windowFromAnchor(anchorLocal, range, 0);
-      const startMs = localWallClockToEat(window.startMs);
+      const startMs = localWallClockToZone(window.startMs, timeZone);
       return startMs + rangeMs(range) >= toMs;
     }) ?? "24h";
-    anchorAtEat(fromMs);
+    anchorAtInstant(fromMs);
     setTimelineRange(preset);
   };
 
@@ -1462,8 +1465,8 @@ export default function TripTimeline() {
           timelineRange,
           timelineOffsetHours
         );
-        const windowStartMs = localWallClockToEat(window.startMs);
-        const windowEndMs = localWallClockToEat(window.endMs);
+        const windowStartMs = localWallClockToZone(window.startMs, timeZone);
+        const windowEndMs = localWallClockToZone(window.endMs, timeZone);
         const padMs = 3 * 60 * 60 * 1000;
         const fromIso = new Date(windowStartMs - padMs).toISOString();
         const toIso = new Date(windowEndMs + padMs).toISOString();
@@ -2289,7 +2292,7 @@ export default function TripTimeline() {
       controller.abort();
       endSavingError();
     };
-  }, [displayName, selectedAsset, selectedDateTime, selectedImei, selectedRegistration, timelineOffsetHours, timelineRange, timelineWindowMs, contextName, contextType]);
+  }, [displayName, selectedAsset, selectedDateTime, selectedImei, selectedRegistration, timelineOffsetHours, timelineRange, timelineWindowMs, contextName, contextType, timeZone]);
 
   useEffect(() => {
     setTimelineOffsetHours(0);
@@ -2389,7 +2392,7 @@ export default function TripTimeline() {
       </style></head>
       <body>
         <h1>Activity Timeline Report - ${displayName}</h1>
-        <h2>${format(windowStart)} - ${format(windowEnd)} EAT</h2>
+        <h2>${format(windowStart)} - ${format(windowEnd)} ${zoneLabel}</h2>
         <h3 style="margin:16px 0 8px;">Overview</h3>
         <table>
           <tr>
@@ -2830,10 +2833,10 @@ export default function TripTimeline() {
         location: event.location,
         durationMinutes: event.durationMinutes
       })),
-      formatTime: formatEventDateTime,
-      zoneLabel: "EAT"
+      formatTime: (value) => formatEventDateTime(value, timeZone),
+      zoneLabel
     });
-  }, [selectedRangeMs, trips, notificationEvents, notifications, displayName, selectedRegistration]);
+  }, [selectedRangeMs, trips, notificationEvents, notifications, displayName, selectedRegistration, timeZone, zoneLabel]);
 
 
   const adjustTimeByMinutes = (deltaMinutes: number) => {
@@ -2936,6 +2939,7 @@ export default function TripTimeline() {
                                 {row.renderMode === "continuous"
                                   ? continuousSpans.map((span, index) => (
                                     <TimelineEventBar
+                                      timeZone={timeZone}
                                       key={`${row.key}-span-${span.startMs}-${index}`}
                                       span={span}
                                       rowKey={row.key}
@@ -2944,6 +2948,7 @@ export default function TripTimeline() {
                                   ))
                                   : rowEvents.map((event, index) => (
                                     <TimelineEventMarker
+                                      timeZone={timeZone}
                                       key={`${row.key}-${event.at}-${index}`}
                                       event={event}
                                       notifName={notificationDisplayName(notifications.find((n) => n.id === event.id)?.name ?? row.label)}
@@ -3818,7 +3823,7 @@ export default function TripTimeline() {
                     fontSize="12"
                     fontWeight="600"
                   >
-                    Date and time (EAT)
+                    Date and time ({zoneLabel})
                   </text>
                   <text
                     x="16"
@@ -4001,7 +4006,7 @@ export default function TripTimeline() {
               <div className="trip-timeline-titlebar">
                 <div className="trip-timeline-title" aria-live="polite">
                   {timelineWindow
-                    ? `${formatEatTitle(timelineWindow.windowStart)}  -  ${formatEatTitle(timelineWindow.windowEnd)} EAT`
+                    ? `${formatZonedTitle(timelineWindow.windowStart, timeZone)}  -  ${formatZonedTitle(timelineWindow.windowEnd, timeZone)} ${zoneLabel}`
                     : ""}
                 </div>
                 <div className="trip-timeline-title-actions">
@@ -4074,7 +4079,7 @@ export default function TripTimeline() {
                           aria-label="Selected period"
                         >
                           <span className="trip-range-selection-label">
-                            {formatEventDateTime(new Date(selectedRangeMs.fromMs).toISOString()).slice(11, 16)} – {formatEventDateTime(new Date(selectedRangeMs.toMs).toISOString()).slice(11, 16)}
+                            {formatEventDateTime(new Date(selectedRangeMs.fromMs).toISOString(), timeZone).slice(11, 16)} – {formatEventDateTime(new Date(selectedRangeMs.toMs).toISOString(), timeZone).slice(11, 16)}
                           </span>
                         </div>
                       )}
@@ -4157,7 +4162,7 @@ export default function TripTimeline() {
                             const widthPct = ((clampedEnd - clampedStart) / (windowEnd - windowStart)) * 100;
                             const tripId = `${trip.start}-${trip.end}-${i}`;
                             return (
-                              <TripBlock
+                              <TripBlock timeZone={timeZone}
                                 key={tripId}
                                 trip={{ ...trip, left: `${leftPct}%`, width: `${widthPct}%` }}
                                 isOpen={openTripId === tripId}
@@ -4190,7 +4195,7 @@ export default function TripTimeline() {
                                 key={`tacho-tick-${tick.leftPct.toFixed(3)}`}
                                 className={`trip-tacho-tick${tick.moving ? " is-moving" : ""}`}
                                 style={{ left: `${tick.leftPct}%`, height: `${tick.heightPct}%` }}
-                                title={`${formatEatTitle(tick.atMs)} · ${tick.speedKph.toFixed(0)} km/h`}
+                                title={`${formatZonedTitle(tick.atMs, timeZone)} · ${tick.speedKph.toFixed(0)} km/h`}
                               />
                             ))}
                           </div>
@@ -4245,14 +4250,14 @@ export default function TripTimeline() {
                             <div className="trip-query-inspector-event">
                               <strong>Trip</strong>
                               <div>{normalizeDriverName(querySnapshot.trip.driver)}</div>
-                              <div>{formatEventDateTime(querySnapshot.trip.start)} → {formatEventDateTime(querySnapshot.trip.end)}</div>
+                              <div>{formatEventDateTime(querySnapshot.trip.start, timeZone)} → {formatEventDateTime(querySnapshot.trip.end, timeZone)}</div>
                               <div>{querySnapshot.trip.duration} · {querySnapshot.trip.distance}</div>
                             </div>
                           ) : null}
                           {Array.from(queryHitsByRow.entries()).map(([rowKey, hit]) => (
                             <div className="trip-query-inspector-event" key={`query-hit-${rowKey}`}>
                               <strong>{hit.notifName}</strong>
-                              <div>{formatEventDateTime(hit.startAt)}{hit.endAt ? ` → ${formatEventDateTime(hit.endAt)}` : ""}</div>
+                              <div>{formatEventDateTime(hit.startAt, timeZone)}{hit.endAt ? ` → ${formatEventDateTime(hit.endAt, timeZone)}` : ""}</div>
                               <div>Value: {hit.eventValue ?? "0"}{hit.location ? ` · ${hit.location}` : ""}</div>
                             </div>
                           ))}
@@ -4353,8 +4358,10 @@ function continuousSpanVariant(rowKey: TimelineRowKey): string {
 function TimelineEventBar({
   span,
   rowKey,
-  notifName
+  notifName,
+  timeZone
 }: {
+  timeZone: string;
   span: TimelineEventSpan;
   rowKey: TimelineRowKey;
   notifName: string;
@@ -4364,7 +4371,7 @@ function TimelineEventBar({
     <span
       className={`trip-notification-span trip-notification-span--${spanVariant}`}
       style={{ left: `${span.leftPct}%`, width: `${span.widthPct}%` }}
-      aria-label={`${notifName} from ${formatEventDateTime(new Date(span.startMs).toISOString())} to ${formatEventDateTime(new Date(span.endMs).toISOString())}`}
+      aria-label={`${notifName} from ${formatEventDateTime(new Date(span.startMs).toISOString(), timeZone)} to ${formatEventDateTime(new Date(span.endMs).toISOString(), timeZone)}`}
     />
   );
 }
@@ -4373,8 +4380,10 @@ function TimelineEventMarker({
   event,
   notifName,
   variant,
-  leftPct
+  leftPct,
+  timeZone
 }: {
+  timeZone: string;
   event: NotificationEvent;
   notifName: string;
   variant: TimelineRowDefinition["markerVariant"];
@@ -4385,18 +4394,20 @@ function TimelineEventMarker({
     <span
       className={`trip-notification-marker trip-notification-marker--${variant}`}
       style={{ left: `${leftPct}%` }}
-      aria-label={`${notifName} at ${formatEventDateTime(event.at)}`}
+      aria-label={`${notifName} at ${formatEventDateTime(event.at, timeZone)}`}
     />
   );
 }
 
 // TripBlock component for rich tooltip (must be after export default)
 function TripBlock({
+  timeZone,
   trip,
   isOpen,
   onToggle,
   onClose
 }: {
+  timeZone: string;
   trip: any;
   isOpen: boolean;
   onToggle: () => void;
@@ -4439,12 +4450,12 @@ function TripBlock({
   const tripEnd = new Date(trip.end).getTime();
   const tripDuration = Math.max(tripEnd - tripStart, 1);
 
-  const formatEAT = (dateStr: string) => {
+  const formatZoned = (dateStr: string) => {
     try {
       const d = new Date(dateStr);
-      const datePart = d.toLocaleDateString("en-GB", { timeZone: "Africa/Nairobi", day: "2-digit", month: "2-digit", year: "numeric" });
-      const timePart = d.toLocaleTimeString("en-GB", { timeZone: "Africa/Nairobi", hour: "2-digit", minute: "2-digit", hour12: false });
-      return `${datePart} ${timePart} (EAT)`;
+      const datePart = d.toLocaleDateString("en-GB", { timeZone, day: "2-digit", month: "2-digit", year: "numeric" });
+      const timePart = d.toLocaleTimeString("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", hour12: false });
+      return `${datePart} ${timePart} (${timeZoneShortName(timeZone, d)})`;
     } catch {
       return dateStr;
     }
@@ -4470,8 +4481,8 @@ function TripBlock({
   const popup = isOpen ? ReactDOM.createPortal(
     <div ref={popupRef} className="trip-tooltip-rich" style={popupStyle}>
       <div className="trip-tooltip-driver">{normalizeDriverName(trip.driver)}</div>
-      <div><span className="trip-tooltip-label">Start date:</span>{formatEAT(trip.start)}</div>
-      <div><span className="trip-tooltip-label">End date:</span>{formatEAT(trip.end)}</div>
+      <div><span className="trip-tooltip-label">Start date:</span>{formatZoned(trip.start)}</div>
+      <div><span className="trip-tooltip-label">End date:</span>{formatZoned(trip.end)}</div>
       <div><span className="trip-tooltip-label">Duration:</span>{trip.duration}</div>
       <div><span className="trip-tooltip-label">Distance:</span>{trip.distance}</div>
       {trip.cmsDevice ? (
