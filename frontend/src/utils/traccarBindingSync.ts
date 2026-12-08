@@ -308,15 +308,11 @@ function countConfigGroupSiteAssets(group: ConfigGroupRecord, assets: any[]): nu
   return listConfigGroupSiteAssets(group, assets).length;
 }
 
-export function listConfigGroupSiteAssets(
-  group: ConfigGroupRecord,
-  assets: any[],
-  allGroups: ConfigGroupRecord[] = []
-): any[] {
-  return listAssetsForConfigGroup(group, assets ?? [], allGroups);
+export function listConfigGroupSiteAssets(group: ConfigGroupRecord, assets: any[]): any[] {
+  return listAssetsForConfigGroup(group, assets ?? []);
 }
 
-/** Persist config-group links for site assets that are empty / Default so they stick on Assets + compile. */
+/** Store both the id and the name of the group on its own assets, so they match on Assets and compile. */
 export async function ensureSiteAssetsLinkedToConfigGroup(
   group: ConfigGroupRecord,
   assets: any[]
@@ -1293,7 +1289,7 @@ export async function syncDeviceBindingForConfigGroup(
     libraryItems
   );
   // Standalone CMSV6 cameras are configured on CMSV6; never push them to Traccar.
-  const groupAssets = listConfigGroupSiteAssets(group, assets ?? (await getAssetsFromApi<any>()), await getConfigurationGroups<ConfigGroupRecord>().catch(() => [])).filter(
+  const groupAssets = listConfigGroupSiteAssets(group, assets ?? (await getAssetsFromApi<any>())).filter(
     (asset) => !cmsv6StandaloneBypassesTraccar(asset)
   );
   const deviceType = String(binding.deviceType ?? "").trim().toLowerCase();
@@ -1885,11 +1881,8 @@ export async function syncConfigurationGroupToTraccar(
   const site = String(group.site ?? "").trim();
   const tenantId = readActiveTenantId();
   if (!site || !tenantId || !isDatabaseTenant(tenantId)) return syncConfigurationGroupTrackingAssets(group, options);
-  const [assets, allConfigGroups] = await Promise.all([
-    getAssetsFromApi<any>().catch(() => [] as any[]),
-    getConfigurationGroups<ConfigGroupRecord>().catch(() => [] as ConfigGroupRecord[])
-  ]);
-  const listed = listConfigGroupSiteAssets(group, assets ?? [], allConfigGroups ?? []);
+  const assets = await getAssetsFromApi<any>().catch(() => [] as any[]);
+  const listed = listConfigGroupSiteAssets(group, assets ?? []);
   const { standalone } = splitConfigGroupAssetsBySource(listed);
   if (!standalone.length) return syncConfigurationGroupTrackingAssets(group, options);
 
@@ -2066,14 +2059,13 @@ async function syncConfigurationGroupTrackingAssets(
   let geofencesLinked = 0;
   let devicesLinked = 0;
 
-  const [assets, hierarchy, traccarGroups, libraryItems, allConfigGroups] = await Promise.all([
+  const [assets, hierarchy, traccarGroups, libraryItems] = await Promise.all([
     getAssetsFromApi<any>(),
     getHierarchy(),
     getTraccarGroups(),
-    loadNotificationLibraryItemsForSite(site),
-    getConfigurationGroups<ConfigGroupRecord>()
+    loadNotificationLibraryItemsForSite(site)
   ]);
-  const listedGroupAssets = listConfigGroupSiteAssets(group, assets ?? [], allConfigGroups ?? []);
+  const listedGroupAssets = listConfigGroupSiteAssets(group, assets ?? []);
   // Standalone CMSV6 cameras are configured on CMSV6; never compile them to Traccar.
   const allGroupAssets = listedGroupAssets.filter((asset) => !cmsv6StandaloneBypassesTraccar(asset));
   const onlyStandaloneAssets = listedGroupAssets.length > 0 && allGroupAssets.length === 0;
@@ -2501,11 +2493,8 @@ export async function compileConfigurationGroupAssetToTraccar(
 
   let previousAssets = group.compileAcceptance?.assets ?? [];
   if (!previousAssets.length) {
-    const [assets, allGroups] = await Promise.all([
-      getAssetsFromApi<any>().catch(() => [] as any[]),
-      getConfigurationGroups<ConfigGroupRecord>().catch(() => [] as ConfigGroupRecord[])
-    ]);
-    previousAssets = listConfigGroupSiteAssets(group, assets ?? [], allGroups ?? []).map((asset) => ({
+    const assets = await getAssetsFromApi<any>().catch(() => [] as any[]);
+    previousAssets = listConfigGroupSiteAssets(group, assets ?? []).map((asset) => ({
       assetKey: buildCompileAssetKey(asset ?? {}),
       label: buildCompileAssetLabel(asset ?? {}),
       imei: String(asset?.imei ?? "").trim(),
@@ -2602,7 +2591,7 @@ function countBindingAttachmentsFromCatalog(
 
   const assetKeys = new Set<string>();
   for (const group of matched) {
-    for (const asset of listConfigGroupSiteAssets(group, assets ?? [], groups ?? [])) {
+    for (const asset of listConfigGroupSiteAssets(group, assets ?? [])) {
       const key = String(asset?.imei ?? asset?.id ?? asset?.registration ?? "")
         .trim()
         .toLowerCase();

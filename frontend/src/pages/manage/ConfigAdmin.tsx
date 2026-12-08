@@ -321,7 +321,6 @@ const buildConfigAssetDetailRows = (
   assets: TenantAsset[],
   changeSourceForGroup: (group: ConfigGroupRecord) => ConfigGroupChangeSource
 ): ConfigAssetDetailRow[] => {
-  const allGroups = groups;
   const rows: ConfigAssetDetailRow[] = [];
   for (const group of groups) {
     const acceptance = group.compileAcceptance as ConfigGroupCompileAcceptance | undefined;
@@ -335,7 +334,7 @@ const buildConfigAssetDetailRows = (
     };
     const dateLabel = configurationDateLabel(changeInput);
     const sourceChanged = configurationChangeLabel(changeInput, acceptance?.totalCount ?? 0) === CONFIGURATION_CHANGE.CHANGED;
-    const assigned = listAssetsForConfigGroup(group, assets, allGroups);
+    const assigned = listAssetsForConfigGroup(group, assets);
     const outcomesByKey = new Map(
       (acceptance?.assets ?? []).map((row) => [String(row.assetKey ?? "").trim(), row])
     );
@@ -1006,8 +1005,7 @@ export default function ConfigAdmin() {
         deviceBinding: ""
       };
 
-      const allGroups = Object.values(configGroups);
-      const keys = listAssetsForConfigGroup(groupStub, assets, allGroups)
+      const keys = listAssetsForConfigGroup(groupStub, assets)
         .map((asset) => assetStableKey(asset))
         .filter(Boolean);
       setAssignedAssetKeys(keys);
@@ -1341,7 +1339,7 @@ export default function ConfigAdmin() {
   const sidebarAssetCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const group of sidebarGroups) {
-      counts.set(group.id, listAssetsForConfigGroup(group, tenantAssets, sidebarGroups).length);
+      counts.set(group.id, listAssetsForConfigGroup(group, tenantAssets).length);
     }
     return counts;
   }, [sidebarGroups, tenantAssets]);
