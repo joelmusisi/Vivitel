@@ -1067,6 +1067,51 @@ h1 {
   font-weight: 500;
 }
 
+/* Wide screens: the brand on the left, the sign-in card at the right edge and the map between them. */
+@media (min-width: 1001px) {
+  .auth-page--hero {
+    padding-left: clamp(32px, 5vw, 112px);
+    padding-right: clamp(24px, 3vw, 64px);
+  }
+
+  .auth-page--hero .auth-layout {
+    width: 100%;
+    margin: 0;
+    grid-template-columns: minmax(0, 560px) minmax(400px, 460px);
+    justify-content: space-between;
+  }
+
+  .auth-page--hero .auth-footer {
+    width: 100%;
+    max-width: none;
+    margin-left: 0;
+    margin-right: 0;
+    text-align: left;
+  }
+
+  .auth-page--hero .auth-card__title {
+    white-space: nowrap;
+    font-size: 1.45rem;
+  }
+}
+
+/* Short laptop screens: the whole card fits without scrolling. */
+@media (min-width: 1001px) and (max-height: 820px) {
+  .auth-page--hero {
+    padding-top: 14px;
+    padding-bottom: 10px;
+  }
+
+  .auth-page--hero .auth-card {
+    gap: 10px;
+    padding: 20px 30px;
+  }
+
+  .auth-page--hero .auth-form {
+    gap: 10px;
+  }
+}
+
 /* Narrower windows keep the two columns, just tighter. */
 @media (max-width: 1000px) {
   .auth-page--hero {
