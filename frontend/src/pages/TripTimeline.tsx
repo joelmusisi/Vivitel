@@ -27,6 +27,7 @@ import {
 import { resolveAssetDriverName, resolveTripDriverName } from "../utils/assetDriver";
 import { matchesStoredSiteSelection, readStoredSelectionScope } from "../utils/selectionScope";
 import { beginSaving, endSavingDone, endSavingError } from "../utils/saveFeedback";
+import { findTimelineAsset, noTimelineTripsMessage } from "../utils/timelineAsset";
 import {
   buildFuelTrendFromRoute,
   extractFuelLitersFromPayload,
@@ -1325,12 +1326,16 @@ export default function TripTimeline() {
     };
   }, []);
 
+  // The label outlives the saved selection at site level, but only in the site it was chosen in.
+  const selectionSiteRef = useRef(selectedSite);
   useEffect(() => {
     const updateFromStorage = () => {
       const site = readScopedStorage("vivi.activeSite") || "";
+      const siteChanged = selectionSiteRef.current !== site;
+      selectionSiteRef.current = site;
       const reg = readUserPref(USER_PREF_KEYS.activeRegistration);
       const imei = readUserPref(USER_PREF_KEYS.activeImei);
-      const assetLabel = readUserPref(USER_PREF_KEYS.activeAsset) || selectedAsset;
+      const assetLabel = readUserPref(USER_PREF_KEYS.activeAsset) || (siteChanged ? "" : selectedAsset);
       const derivedReg = reg || (assetLabel?.includes(" - ") ? assetLabel.split(" - ").slice(-1)[0] : assetLabel);
       const storedContextType = readUserPref(USER_PREF_KEYS.contextType) || "";
       const storedContextName = readUserPref(USER_PREF_KEYS.contextName) || "";
@@ -1441,7 +1446,7 @@ export default function TripTimeline() {
         beginSaving("Loading");
         setTimelineError("");
 
-        const imei = String(selectedImei ?? "").trim();
+        let imei = String(selectedImei ?? "").trim();
         const apiKey = getApiKey();
         const tenantId = getTenantId();
 
@@ -1719,14 +1724,13 @@ export default function TripTimeline() {
         // Prefetch telemetry while Traccar reports run — storage split made empty-Traccar
         // waterfalls common; overlapping the backup path restores snappy loads.
         let telemetryPrefetchError: unknown = null;
-        const telemetryPrefetch = imei
-          ? fetchTelemetryEvents()
-              .catch((err) => {
-                if (controller.signal.aborted) return [] as any[];
-                telemetryPrefetchError = err;
-                return [] as any[];
-              })
-          : Promise.resolve([] as any[]);
+        const prefetchTelemetry = () =>
+          fetchTelemetryEvents().catch((err) => {
+            if (controller.signal.aborted) return [] as any[];
+            telemetryPrefetchError = err;
+            return [] as any[];
+          });
+        let telemetryPrefetch = prefetchTelemetry();
 
         const resolveTimelineDevice = async (): Promise<() => Promise<number | null>> => {
           const assets = await getAssetsFromApi<any>();
@@ -1736,33 +1740,8 @@ export default function TripTimeline() {
             return matchesStoredSiteSelection(site, selection);
           });
           const searchPool = scopedAssets.length > 0 ? scopedAssets : (Array.isArray(assets) ? assets : []);
-          const normalizedImei = toImei(imei || selectedRegistration);
-          const normalizedReg = String(selectedRegistration ?? "").trim().toLowerCase();
-          const normalizedAsset = String(selectedAsset ?? "").trim().toLowerCase();
-
-          const findMatch = (pool: any[]) => {
-            let found: any | undefined;
-            if (normalizedImei) {
-              found = pool.find((asset) => toImei(asset?.imei ?? asset?.uniqueId ?? "") === normalizedImei);
-            }
-            if (!found && normalizedReg) {
-              found = pool.find((asset) => {
-                const registration = String(asset?.registration ?? asset?.plate ?? asset?.name ?? "").trim().toLowerCase();
-                return registration === normalizedReg || registration.includes(normalizedReg) || normalizedReg.includes(registration);
-              });
-            }
-            if (!found && normalizedAsset) {
-              found = pool.find((asset) => {
-                const label = `${String(asset?.assetDescription ?? asset?.description ?? asset?.name ?? "").trim()} ${String(asset?.registration ?? "").trim()}`
-                  .trim()
-                  .toLowerCase();
-                return label.includes(normalizedAsset) || normalizedAsset.includes(label);
-              });
-            }
-            return found;
-          };
-
-          const match = findMatch(searchPool) ?? findMatch(Array.isArray(assets) ? assets : []);
+          const wanted = { imei: toImei(imei || selectedRegistration), registration: selectedRegistration, label: selectedAsset };
+          const match = findTimelineAsset(searchPool, wanted) ?? findTimelineAsset(Array.isArray(assets) ? assets : [], wanted);
 
           timelineAsset = match && typeof match === "object" ? (match as Record<string, unknown>) : null;
           // Standalone CMSV6 cameras (off ZA) have no Traccar device; trips load from CMSV6 below.
@@ -1793,6 +1772,12 @@ export default function TripTimeline() {
         const standaloneAsset = cmsv6StandaloneBypassesTraccar(timelineAsset);
         // Karongo's seed camera is never a fallback for another site's standalone asset.
         const karongoFallback = cms808TripSourceAvailable() || plateLooksKnown;
+        // The browser may not hold the IMEI (it is cleared at site level); the saved asset does.
+        const assetImei = toImei((timelineAsset as any)?.imei ?? (timelineAsset as any)?.uniqueId);
+        if (!imei && assetImei && !karongoFallback && !standaloneAsset) {
+          imei = assetImei;
+          telemetryPrefetch = prefetchTelemetry();
+        }
         if (karongoFallback || standaloneAsset) {
           const asset: Record<string, unknown> = timelineAsset ?? {};
           const plate = String(
@@ -2038,8 +2023,9 @@ export default function TripTimeline() {
             if (!controller.signal.aborted) endSavingDone("Loaded");
             return;
           }
-          setTimelineError("Unable to resolve device IMEI for this asset.");
-          if (!controller.signal.aborted) endSavingError("Unable to resolve device IMEI for this asset.");
+          // Shown once, on the timeline itself: nothing failed.
+          setTimelineError(noTimelineTripsMessage(timelineAsset, registrationLabel));
+          if (!controller.signal.aborted) endSavingError();
           return;
         }
 
@@ -4202,6 +4188,9 @@ export default function TripTimeline() {
                           })}
                           {timelineWindow && hasSelection && !timelineLoading && visibleTrips.length === 0 && !timelineError && (
                             <div className="trip-empty-results">No trips available for this asset in the selected window.</div>
+                          )}
+                          {timelineWindow && !hasSelection && (
+                            <div className="trip-empty-results">Press Select to choose an asset.</div>
                           )}
                           {timelineWindow && hasSelection && !timelineLoading && timelineError && (
                             <div className="trip-empty-results">{timelineError}</div>
