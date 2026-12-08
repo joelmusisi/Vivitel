@@ -4,6 +4,7 @@ import { notificationToken, useTrackedNotifications } from "../utils/trackedNoti
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import ScheduleDateTimePicker from "../components/ScheduleDateTimePicker";
+import VideoGalleryIcon from "../components/VideoGalleryIcon";
 import { getAssetsFromApi, getDriversFromApi, getSiteTimeZoneSettings, resolveTimeZoneForSite, timeZoneShortName, type SiteTimeZoneSettings } from "../utils/api";
 import {
   loadNotificationPickerEventsForSite,
@@ -73,6 +74,9 @@ const ghostBtn: React.CSSProperties = {
 };
 const textOf = (value: unknown) => String(value ?? "").trim();
 
+/** The place printed on a card, which is also what the Locations filter offers. */
+const evidenceLocation = (item: Cms808EvidenceItem) => textOf(item.site) || cms808SiteName();
+
 const compactAssetId = (value: string) => value.replace(/^asset-/i, "");
 
 const matchesPickerQuery = (query: string, parts: unknown[]) => {
@@ -105,11 +109,11 @@ const matchesGalleryHierarchy = (row: Record<string, unknown>) => {
 };
 
 const filterIcons = [
-  { key: "assets", label: "Assets", symbol: "📷", tooltip: "Assets" },
-  { key: "driver", label: "Driver", symbol: "🚗", tooltip: "Drivers" },
-  { key: "event", label: "Notification", symbol: "⚠️", tooltip: "Notifications" },
-  { key: "location", label: "Location", symbol: "📍", tooltip: "Locations" }
-];
+  { key: "assets", tooltip: "Assets" },
+  { key: "driver", tooltip: "Drivers" },
+  { key: "event", tooltip: "Notifications" },
+  { key: "location", tooltip: "Locations" }
+] as const;
 
 type GalleryAssetRow = {
   id: string;
@@ -230,6 +234,9 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
   const [selectedAssets, setSelectedAssets] = useState<string[]>([]);
   const [selectedDrivers, setSelectedDrivers] = useState<string[]>([]);
   const [selectedEvents, setSelectedEvents] = useState<string[]>([]);
+  const [showLocationsModal, setShowLocationsModal] = useState(false);
+  const [selectedLocations, setSelectedLocations] = useState<string[]>([]);
+  const [locationsFilter, setLocationsFilter] = useState("");
   const [eventRows, setEventRows] = useState<EventPickerRow[]>([]);
   const [assetRows, setAssetRows] = useState<GalleryAssetRow[]>([]);
   const [driverRows, setDriverRows] = useState<GalleryDriverRow[]>([]);
@@ -498,6 +505,7 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
         });
         if (!driverNames.some((name) => item.driver.toLowerCase().includes(name))) return false;
       }
+      if (selectedLocations.length && !selectedLocations.includes(evidenceLocation(item))) return false;
       if (!query) return true;
       return `${item.plate} ${item.vehicleLabel} ${item.alarmType} ${item.at} ${item.driver} ${item.site}`.toLowerCase().includes(query);
     });
@@ -514,7 +522,25 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
           : "No live evidence matches the current filters."
       );
     }
-  }, [driverRows, eventRows, rawEvidenceItems, searchQuery, selectedDrivers, selectedEvents, sortBy]);
+  }, [driverRows, eventRows, rawEvidenceItems, searchQuery, selectedDrivers, selectedEvents, selectedLocations, sortBy]);
+
+  // A location stays listed while it is selected, so it can still be unticked after the dates change.
+  const visibleLocations = Array.from(new Set([...rawEvidenceItems.map(evidenceLocation), ...selectedLocations]))
+    .filter((name) => name && matchesPickerQuery(locationsFilter, [name]))
+    .sort((a, b) => a.localeCompare(b));
+  const allLocationsSelected = visibleLocations.length > 0 && visibleLocations.every((name) => selectedLocations.includes(name));
+  const filterCounts = {
+    assets: selectedAssets.length,
+    driver: selectedDrivers.length,
+    event: selectedEvents.length,
+    location: selectedLocations.length
+  };
+  const openFilter = {
+    assets: setShowAssetsModal,
+    driver: setShowDriversModal,
+    event: setShowEventsModal,
+    location: setShowLocationsModal
+  };
 
   const formatEvidenceTime = (item: Cms808EvidenceItem) => {
     let ms = 0;
@@ -597,7 +623,7 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
             className="video-back-btn"
             onClick={() => navigate("/Track/videos/dashboard")}
           >
-            ← Back to Dashboard
+            <VideoGalleryIcon name="back" size={16} /> Back to Dashboard
           </button>
         </div>
       )}
@@ -606,54 +632,39 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
           <div className="video-filter-block video-date-group">
             <span className="video-filter-label">Start date:</span>
             <button className="video-date-btn" type="button" onClick={() => openPicker("start")}>
-              {formatDisplayDateTime(startDateObj)} <span aria-hidden="true">📅</span>
+              {formatDisplayDateTime(startDateObj)} <VideoGalleryIcon name="calendar" />
             </button>
           </div>
           <div className="video-filter-block video-date-group">
             <span className="video-filter-label">End date:</span>
             <button className="video-date-btn" type="button" onClick={() => openPicker("end")}>
-              {formatDisplayDateTime(endDateObj)} <span aria-hidden="true">📅</span>
+              {formatDisplayDateTime(endDateObj)} <VideoGalleryIcon name="calendar" />
             </button>
           </div>
           <div className="video-divider" aria-hidden="true" />
           <div className="video-filter-block">
             <span className="video-filter-label">Filter by:</span>
             <div className="video-icon-filters">
-              {filterIcons.map((icon) => (
-                <button
-                  key={icon.key}
-                  className="video-icon-btn"
-                  type="button"
-                  aria-label={icon.label}
-                  data-tooltip={icon.tooltip}
-                  onClick={() => {
-                    if (icon.key === "assets") {
-                      setShowAssetsModal(true);
-                    } else if (icon.key === "driver") {
-                      setShowDriversModal(true);
-                    } else if (icon.key === "event") {
-                      setShowEventsModal(true);
-                    }
-                  }}
-                >
-                  <span aria-hidden="true">{icon.symbol}</span>
-                  {icon.key === "assets" && selectedAssets.length > 0 && (
-                    <span className="video-filter-count" aria-hidden="true">
-                      {selectedAssets.length}
-                    </span>
-                  )}
-                  {icon.key === "driver" && selectedDrivers.length > 0 && (
-                    <span className="video-filter-count" aria-hidden="true">
-                      {selectedDrivers.length}
-                    </span>
-                  )}
-                  {icon.key === "event" && selectedEvents.length > 0 && (
-                    <span className="video-filter-count" aria-hidden="true">
-                      {selectedEvents.length}
-                    </span>
-                  )}
-                </button>
-              ))}
+              {filterIcons.map((icon) => {
+                const count = filterCounts[icon.key];
+                return (
+                  <button
+                    key={icon.key}
+                    className={`video-icon-btn is-${icon.key}${count ? " is-active" : ""}`}
+                    type="button"
+                    aria-label={count ? `${icon.tooltip}, ${count} selected` : icon.tooltip}
+                    data-tooltip={icon.tooltip}
+                    onClick={() => openFilter[icon.key](true)}
+                  >
+                    <VideoGalleryIcon name={icon.key} size={20} />
+                    {count > 0 && (
+                      <span className="video-filter-count" aria-hidden="true">
+                        {count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
             <button
               className="video-link-btn"
@@ -661,6 +672,7 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
               onClick={() => {
                 setSelectedAssets([]);
                 setSelectedDrivers([]);
+                setSelectedLocations([]);
                 commitSelectedEvents([]);
                 setSearchQuery("");
                 setScopeLabel("All");
@@ -699,7 +711,7 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
               aria-haspopup="listbox"
               aria-expanded={sortMenuOpen}
             >
-              {sortBy} ▾
+              {sortBy} <VideoGalleryIcon name="chevron" size={14} />
             </button>
             {sortMenuOpen && (
               <div className="video-sort-menu" role="listbox">
@@ -775,9 +787,9 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
                               <img src={posterFor(item)} alt="Preview" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
                             ) : null}
                             <span
-                              style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", color: "#fff", fontWeight: 700, fontSize: 34, textShadow: "0 1px 6px rgba(0,0,0,.7)" }}
+                              className="video-evidence-play"
                             >
-                              ▶
+                              <span><VideoGalleryIcon name="play" size={24} /></span>
                             </span>
                           </div>
                         ) : showPlaceholder ? (
@@ -801,15 +813,15 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
                         </strong>
                         <span className="video-evidence-time">{formatEvidenceTime(item)}</span>
                         <span className="video-evidence-line video-evidence-vehicle">
-                          <span className="video-evidence-ico" aria-hidden="true">🚚</span>
+                          <span className="video-evidence-ico" aria-hidden="true"><VideoGalleryIcon name="assets" size={15} /></span>
                           <span>{item.vehicleLabel || item.plate || item.deviceId || "Unknown asset"}</span>
                         </span>
                         <span className="video-evidence-line video-evidence-driver">
-                          <span className="video-evidence-ico" aria-hidden="true">👤</span>
+                          <span className="video-evidence-ico" aria-hidden="true"><VideoGalleryIcon name="driver" size={15} /></span>
                           <span>{item.driver || "Unknown"}</span>
                         </span>
                         <span className="video-evidence-line video-evidence-site">
-                          <span className="video-evidence-ico" aria-hidden="true">📍</span>
+                          <span className="video-evidence-ico" aria-hidden="true"><VideoGalleryIcon name="location" size={15} /></span>
                           <span>{item.site || cms808SiteName()}</span>
                         </span>
                       </div>
@@ -822,7 +834,7 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
         </div>
       ) : (
         <div className="video-empty">
-          <div className="video-empty-icon" aria-hidden="true">📹</div>
+          <div className="video-empty-icon" aria-hidden="true"><VideoGalleryIcon name="camera" size={34} /></div>
           <div>{evidenceStatus || "No videos found for current selection"}</div>
         </div>
       )}
@@ -861,7 +873,7 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
                         onClick={() => void playerVideoRefs.current[clip.id]?.requestFullscreen?.()}
                         style={{ position: "absolute", top: 8, left: 8, width: 30, height: 30, border: 0, borderRadius: 8, background: "rgba(17,17,17,.75)", color: "#fff", cursor: "pointer", fontSize: 16 }}
                       >
-                        ⛶
+                        <VideoGalleryIcon name="expand" size={16} />
                       </button>
                       <span style={{ position: "absolute", top: 8, right: 8, background: "#111", color: "#fff", fontSize: 12, fontWeight: 700, padding: "3px 8px", borderRadius: 6 }}>
                         {channelLabel(clip, index)}
@@ -928,13 +940,13 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
                 </button>
               </div>
             </div>            <div style={{ flex: "1 1 38%", borderLeft: "1px solid #e5e5e5", padding: 18, overflowY: "auto", position: "relative" }}>
-              <button type="button" onClick={() => setPlayerItem(null)} aria-label="Close" style={{ position: "absolute", top: 8, right: 10, border: 0, fontSize: 18, cursor: "pointer", width: 30, height: 30, borderRadius: "50%", background: "#f1f5f9" }}>✕</button>
+              <button type="button" onClick={() => setPlayerItem(null)} aria-label="Close" style={{ position: "absolute", top: 8, right: 10, border: 0, fontSize: 18, cursor: "pointer", width: 30, height: 30, borderRadius: "50%", background: "#f1f5f9" }}><VideoGalleryIcon name="close" size={16} /></button>
               <h3 style={{ margin: "0 0 6px", fontSize: 18 }}>{playerItem.vehicleLabel || playerItem.plate} - {notificationDisplayName(playerItem.alarmType) || "Recording"}</h3>
               <div style={{ fontSize: 14 }}>Notification time: {formatEvidenceTime(playerItem)}</div>
-              <div style={{ fontSize: 13, color: "#667", marginTop: 12 }}>🚚 {playerItem.vehicleLabel || playerItem.plate}</div>
-              <div style={{ fontSize: 13, color: "#667", marginTop: 4 }}>👤 {playerItem.driver || "Unknown"}</div>
+              <div style={{ fontSize: 13, color: "#667", marginTop: 12 }}><VideoGalleryIcon name="assets" size={16} /> {playerItem.vehicleLabel || playerItem.plate}</div>
+              <div style={{ fontSize: 13, color: "#667", marginTop: 4 }}><VideoGalleryIcon name="driver" size={16} /> {playerItem.driver || "Unknown"}</div>
               <hr style={{ margin: "14px 0", border: 0, borderTop: "1px solid #e5e5e5" }} />
-              <div style={{ fontSize: 14, fontWeight: 700 }}>📍 {playerItem.site || cms808SiteName()}</div>
+              <div style={{ fontSize: 14, fontWeight: 700 }}><VideoGalleryIcon name="location" size={16} /> {playerItem.site || cms808SiteName()}</div>
               {playerItem.location ? <div style={{ fontSize: 13, color: "#445" }}>{playerItem.location}</div> : null}
             </div>
           </div>
@@ -951,7 +963,7 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
           <div onClick={(event) => event.stopPropagation()} style={{ background: "#fff", borderRadius: 10, padding: 18, width: "min(420px, 92vw)" }}>
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 12 }}>
               <strong>Save videos</strong>
-              <button type="button" aria-label="Close" onClick={() => setSaveOpen(false)} style={{ border: 0, background: "none", cursor: "pointer" }}>✕</button>
+              <button type="button" aria-label="Close" onClick={() => setSaveOpen(false)} style={{ border: 0, background: "none", cursor: "pointer" }}><VideoGalleryIcon name="close" size={16} /></button>
             </div>
             <div style={{ background: "#f3f3f3", borderRadius: 8, padding: 14, fontSize: 14 }}>
               <div style={{ marginBottom: 6 }}>Select which video views you would like to save</div>
@@ -1113,6 +1125,85 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
                 Cancel
               </button>
               <button className="video-assets-select" type="button" onClick={() => setShowAssetsModal(false)}>
+                Select
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showLocationsModal && (
+        <div className="video-assets-modal" role="dialog" aria-modal="true" aria-label="Select locations">
+          <div className="video-assets-card">
+            <div className="video-assets-header">
+              <span>Select locations</span>
+              <button className="video-assets-close" type="button" aria-label="Close" onClick={() => setShowLocationsModal(false)}>
+                ×
+              </button>
+            </div>
+            <div className="video-assets-body">
+              <div className="video-assets-panel">
+                <input
+                  className="video-assets-filter"
+                  placeholder="Filter"
+                  value={locationsFilter}
+                  onChange={(event) => setLocationsFilter(event.target.value)}
+                />
+                <div className="video-assets-table">
+                  <table className="video-assets-grid">
+                    <colgroup>
+                      <col className="video-assets-col-check" />
+                      <col />
+                    </colgroup>
+                    <thead>
+                      <tr>
+                        <th className="video-assets-cell-check">
+                          <input
+                            type="checkbox"
+                            aria-label="Select all"
+                            checked={allLocationsSelected}
+                            onChange={(event) => setSelectedLocations(event.target.checked ? visibleLocations : [])}
+                          />
+                        </th>
+                        <th>Location</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {visibleLocations.length === 0 ? (
+                        <tr>
+                          <td className="video-assets-empty-text" colSpan={2}>
+                            No locations in the videos found for these dates.
+                          </td>
+                        </tr>
+                      ) : (
+                        visibleLocations.map((name) => (
+                          <tr key={name} className="video-assets-data">
+                            <td className="video-assets-cell-check">
+                              <input
+                                type="checkbox"
+                                aria-label={`Select ${name}`}
+                                checked={selectedLocations.includes(name)}
+                                onChange={(event) =>
+                                  setSelectedLocations((current) =>
+                                    event.target.checked ? [...current, name] : current.filter((entry) => entry !== name)
+                                  )
+                                }
+                              />
+                            </td>
+                            <td title={name}>{name}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+            <div className="video-assets-actions">
+              <button className="video-assets-cancel" type="button" onClick={() => setShowLocationsModal(false)}>
+                Cancel
+              </button>
+              <button className="video-assets-select" type="button" onClick={() => setShowLocationsModal(false)}>
                 Select
               </button>
             </div>

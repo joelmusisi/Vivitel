@@ -1,3 +1,4 @@
+import { liveChannelFor } from "../utils/streamaxChannel";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -44,6 +45,7 @@ type StreamAsset = {
   liveEnabled?: boolean;
   source: "asset" | "camera";
   cameraId?: string;
+  streamax?: boolean;
 };
 
 type AssetOption = {
@@ -393,7 +395,8 @@ const toStreamAsset = (asset: Record<string, unknown>): StreamAsset | null => {
     activeChannelKeys,
     liveEnabled: Boolean(asset.aiDevice ?? asset.isAiDevice ?? true),
     source: "asset",
-    cameraId: cmsv6Device || String(asset.cameraSerial ?? asset.cameraId ?? asset.devIdno ?? "").trim() || undefined
+    cameraId: cmsv6Device || String(asset.cameraSerial ?? asset.cameraId ?? asset.devIdno ?? "").trim() || undefined,
+    streamax: asset.devicePlatform === "streamax"
   };
 };
 
@@ -823,7 +826,7 @@ export default function LiveVideoStreaming({ embed = false }: LiveVideoStreaming
       if (!is808) session = await createLiveVideoSession({
         cameraId: cameraId || undefined,
         assetId: asset.source === "asset" && !is808 ? asset.id : undefined,
-        channel: channelNumber,
+        channel: liveChannelFor(Boolean(asset.streamax), channelNumber, channelLabel),
         channelKey,
         channelLabel
       });
