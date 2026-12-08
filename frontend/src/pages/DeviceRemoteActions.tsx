@@ -1562,6 +1562,7 @@ import { readScopeNaming } from "../utils/selectionScope";
 import { computeAssetDotStatus } from "../utils/assetStatus";
 import { showToast } from "../utils/toast";
 import { isCms808Server } from "../utils/regionServers";
+import { remoteDeviceId, remoteDeviceKind } from "../utils/remoteDevice";
 import { Cmsv6CompanyPanel } from "../components/Cmsv6CompanyPanel";
 import "../index.css";
 
@@ -1848,6 +1849,7 @@ const buildDeviceRow = (row: SourceRecord, source: "asset" | "camera"): DeviceRo
   return {
     id: `${source}:${toText(row.assetId) || toText(row.id) || toText(row.cameraId) || deviceId || plate}`,
     status: deriveRowStatus(row),
+    remoteKind: remoteDeviceKind(row, isCms808Server()),
     plate,
     registrationNumber: normalizeCellValue(row.registrationNumber || row.registration || row.plate || row.licensePlate),
     fleet: normalizeCellValue(row.database || row.siteName || row.customerName || row.orgName || row.company || row.tenantId),
@@ -2500,13 +2502,14 @@ export default function DeviceRemoteActions() {
     setPlaybackYear(next.getFullYear());
     setSelectedPlaybackDay(String(next.getDate()));
   };
+  // These storage rows are examples, so there is no card behind the button.
   const handleFormatStorage = (name: string) => {
-    const success = Math.random() > 0.25;
     setFormattingNotice({
-      type: success ? "success" : "error",
-      message: success
-        ? `${name} formatted successfully (OTA).`
-        : `${name} formatting failed. Please retry.`
+      type: "error",
+      message:
+        activeDevice?.remoteKind === "808"
+          ? `${name} was not formatted. Use 808 GPS, Device Settings, Format disk.`
+          : `${name} was not formatted. Formatting is not available for this camera from Vivi.`
     });
   };
   const updateTriggerConfig = (rowName: string, field: "minSpeed" | "maxSpeed" | "delay", value: string) => {
@@ -2562,7 +2565,7 @@ export default function DeviceRemoteActions() {
       : sanitizedDriverPictureName
     : driverPictureFile?.name ?? "";
   const canUploadDriverPicture = Boolean(driverPictureFile && sanitizedDriverPictureName);
-  const displayPlate = vehiclePlate || activeDevice?.plate || "AIP953MP";
+  const displayPlate = vehiclePlate || activeDevice?.plate || "-";
   const [isVisionActionBusy, setIsVisionActionBusy] = useState(false);
   const [visionActionMessage, setVisionActionMessage] = useState("");
   const [isHydratingRemoteAccess, setIsHydratingRemoteAccess] = useState(false);
@@ -2679,6 +2682,13 @@ export default function DeviceRemoteActions() {
       showToast("No device ID selected for Vision action.", "error");
       return false;
     }
+    // Only VIVI cameras collect commands from this queue. For any other camera they would wait there for ever.
+    if (activeDevice?.remoteKind !== "vivi") {
+      const message = "Not available for this camera. Nothing was sent to it.";
+      setVisionActionMessage(message);
+      showToast(message, "error");
+      return false;
+    }
 
     setIsVisionActionBusy(true);
     const result = await sendDeviceCommand(deviceId, command, {
@@ -2705,8 +2715,9 @@ export default function DeviceRemoteActions() {
       return false;
     }
 
-    setVisionActionMessage(`Sent to Vision: ${command}`);
-    showToast(`Sent to Vision: ${command}`, "success");
+    const message = "Settings queued. The camera collects them the next time it connects.";
+    setVisionActionMessage(message);
+    showToast(message, "success");
     return true;
   };
 
@@ -2748,10 +2759,23 @@ export default function DeviceRemoteActions() {
     })();
   };
 
-  const handleRestartDevice = (row: DeviceRow) => {
+  const handleRestartDevice = async (row: DeviceRow) => {
+    if (row.remoteKind !== "808" || !window.confirm(`Restart ${row.plate}? The camera stops recording until it is back online.`)) return;
     setSelectedIds([row.id]);
     setShowRemoteAccess(false);
-    void runVisionAction("vision.device.restart", { plate: row.plate, rowId: row.id });
+    setIsVisionActionBusy(true);
+    try {
+      const result: any = await callCmsv6("/cmsv6/device-control", {
+        method: "POST",
+        body: JSON.stringify({ devIdno: remoteDeviceId(row), action: "restart", confirm: true })
+      });
+      if (result?.ok) showToast(`Restart sent to ${row.plate}.`, "success");
+      else showToast(`${row.plate} was not restarted: ${result?.message || result?.error || "the camera server refused it."}`, "error");
+    } catch (error: any) {
+      showToast(`${row.plate} was not restarted: ${toText(error?.message) || "the camera server did not answer."}`, "error");
+    } finally {
+      setIsVisionActionBusy(false);
+    }
   };
 
   const openRemoteAccessForRow = (row: DeviceRow) => {
@@ -2809,6 +2833,12 @@ export default function DeviceRemoteActions() {
 
     void (async () => {
       await loadRemoteAccessDraft();
+      if (activeDevice?.remoteKind === "808") {
+        // The page that really talks to an 808 camera.
+        setActiveGeneralMenu("808 GPS");
+        setActive808Sub("Device Settings");
+        setOpenSidebarItem("808 GPS");
+      }
       const details = await getDeviceDetails(String(activeDevice?.deviceId ?? ""));
       if (details.ok) {
         setVisionActionMessage("Vision device link is active.");
@@ -3101,9 +3131,9 @@ export default function DeviceRemoteActions() {
                         type="button"
                         className="device-remote-row-btn"
                         aria-label="Restart"
-                        title="Restart"
-                        onClick={() => handleRestartDevice(row)}
-                        disabled={isVisionActionBusy}
+                        title={row.remoteKind === "808" ? "Restart" : "Restart is not available for this camera from Vivi"}
+                        onClick={() => void handleRestartDevice(row)}
+                        disabled={isVisionActionBusy || row.remoteKind !== "808"}
                       >
                         <span aria-hidden="true">⟳</span>
                         <span className="device-remote-row-label">Restart</span>
@@ -3200,7 +3230,7 @@ export default function DeviceRemoteActions() {
               <div>
                 <div className="remote-access-title">[ {displayPlate} ]</div>
                 <div className="remote-access-subtitle">
-                  {isVisionActionBusy ? "Sending command to Vision..." : visionActionMessage || "Vision remote access ready"}
+                  {isVisionActionBusy ? "Sending to the camera..." : visionActionMessage || "Remote access"}
                 </div>
               </div>
               <button
@@ -3227,7 +3257,6 @@ export default function DeviceRemoteActions() {
                               setActiveRemoteTab(item.label);
                             }
                             setOpenSidebarItem((current) => (current === item.label ? null : item.label));
-                            void runVisionAction("vision.remoteAccess.category.select", { category: item.label });
                           }}
                         >
                           {item.label}
@@ -3267,10 +3296,6 @@ export default function DeviceRemoteActions() {
                                   } else if (item.label === "Others") {
                                     setActiveRemoteTab(sub);
                                   }
-                                  void runVisionAction("vision.remoteAccess.subCategory.select", {
-                                    category: item.label,
-                                    subCategory: sub
-                                  });
                                 }}
                               >
                                 {sub}
@@ -3282,6 +3307,14 @@ export default function DeviceRemoteActions() {
                     ))}
                   </aside>
                   <section className="remote-access-general-panel">
+                    {activeGeneralMenu !== "808 GPS" && activeRemoteTab !== "Intercom" ? (
+                      <div className="remote-access-sample-note" role="note">
+                        <strong>Example values.</strong> Apart from the plate, device ID and status, nothing on this page is read from the camera.{" "}
+                        {activeDevice?.remoteKind === "vivi"
+                          ? "Save sends what you see to the camera, including the APN, so check it first."
+                          : "Changes here are not sent to this camera."}
+                      </div>
+                    ) : null}
                     {(activeGeneralMenu === "808 GPS" || (activeSurveillanceSub === "PTZ" && activeGeneralMenu === "Surveillance")) ? (
                       <div className="cms808-card remote-access-network-form">
                         <h2>808 GPS / JT808 standalone camera</h2>

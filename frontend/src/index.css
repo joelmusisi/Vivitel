@@ -21792,6 +21792,16 @@ label.vivi-required-missing select,
   background: rgba(56, 189, 248, 0.12);
 }
 
+.remote-access-sample-note {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid #f59e0b;
+  border-radius: 8px;
+  background: #fffbeb;
+  color: #78350f;
+  font-size: 0.85rem;
+}
+
 .remote-access-empty {
   color: #94a3b8;
   font-size: 0.9rem;
