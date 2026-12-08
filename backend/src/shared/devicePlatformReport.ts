@@ -40,6 +40,16 @@ function groupForAsset(groups: Row[], asset: Row): Row | null {
   return null;
 }
 
+/** Asset → configuration group → device binding → device type ("" when any step is missing). */
+export function deviceTypeForAsset(input: { asset: Row; groups: Row[]; deviceBindings: Row[]; resolveBinding: ResolveBinding }) {
+  const group = groupForAsset(input.groups, input.asset);
+  const bindingRef = text(group?.deviceBinding);
+  const binding = bindingRef
+    ? input.resolveBinding(input.deviceBindings, bindingRef, text(group?.site) || text(input.asset.site))
+    : null;
+  return { group, bindingRef, binding, deviceType: text(binding?.deviceType) };
+}
+
 /** What the live code does: chosen by server, except that standalone cameras use 808 everywhere. */
 function platformToday(asset: Row, region: string): DevicePlatform | null {
   if (regionUsesCms808(region) || isCmsv6StandaloneAssetRecord(asset)) return "cms808";
@@ -55,12 +65,7 @@ export function buildDevicePlatformReport(input: {
   resolveBinding: ResolveBinding;
 }) {
   const rows = input.assets.map((asset): DevicePlatformRow => {
-    const group = groupForAsset(input.groups, asset);
-    const bindingRef = text(group?.deviceBinding);
-    const binding = bindingRef
-      ? input.resolveBinding(input.deviceBindings, bindingRef, text(group?.site) || text(asset.site))
-      : null;
-    const deviceType = text(binding?.deviceType);
+    const { group, bindingRef, binding, deviceType } = deviceTypeForAsset({ ...input, asset });
     const placement = placeDevice(deviceType, input.region);
     const today = platformToday(asset, input.region);
 

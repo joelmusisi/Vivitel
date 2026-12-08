@@ -1,11 +1,15 @@
 import type { TrackeraxConfig } from "./secrets";
 
 /**
- * The only TrackeraX calls Vivi makes. TrackeraX also deletes and changes things over GET
+ * The only TrackeraX reads Vivi makes. TrackeraX also deletes and changes things over GET
  * (for example /destroy_device), so "GET only" is not enough: every path must be listed here.
  */
-export const TRACKERAX_READ_PATHS = ["/get_devices_light", "/get_devices_latest"] as const;
+export const TRACKERAX_READ_PATHS = ["/get_devices_light", "/get_devices_latest", "/get_devices_map", "/devices_groups"] as const;
 export type TrackeraxReadPath = (typeof TRACKERAX_READ_PATHS)[number];
+
+/** The only changes: add a device and add a device group. Vivi never edits or deletes there. */
+export const TRACKERAX_WRITE_PATHS = ["/add_device", "/devices_groups/store"] as const;
+export type TrackeraxWritePath = (typeof TRACKERAX_WRITE_PATHS)[number];
 
 export const TRACKERAX_TIMEOUT_MS = 8_000;
 
@@ -27,13 +31,13 @@ export type TrackeraxFetch = (url: string, init: RequestInit) => Promise<Respons
 
 export type TrackeraxCallOptions = { fetchImpl?: TrackeraxFetch; timeoutMs?: number };
 
-export async function trackeraxGet(
+async function call(
   config: TrackeraxConfig,
-  path: TrackeraxReadPath,
-  query: Record<string, string | number> = {},
-  options: TrackeraxCallOptions = {}
-): Promise<Record<string, unknown>> {
-  if (!TRACKERAX_READ_PATHS.includes(path)) throw new TrackeraxError("This call is not allowed.", 403);
+  path: string,
+  query: Record<string, string | number>,
+  payload: Record<string, unknown> | null,
+  options: TrackeraxCallOptions
+): Promise<unknown> {
   const url = new URL(`${config.baseUrl}${path}`);
   for (const [key, value] of Object.entries(query)) url.searchParams.set(key, String(value));
   url.searchParams.set("lang", "en");
@@ -48,8 +52,9 @@ export async function trackeraxGet(
   try {
     // Never follow a redirect: it would carry the key to another address.
     const response = await fetchImpl(url.toString(), {
-      method: "GET",
-      headers: { accept: "application/json" },
+      method: payload ? "POST" : "GET",
+      headers: { accept: "application/json", ...(payload ? { "content-type": "application/json" } : {}) },
+      ...(payload ? { body: JSON.stringify(payload) } : {}),
       redirect: "manual",
       signal: controller.signal
     });
@@ -77,9 +82,48 @@ export async function trackeraxGet(
   } catch {
     body = null;
   }
-  if (!body || typeof body !== "object" || Array.isArray(body)) {
-    throw new TrackeraxError("The Streamax server sent an answer Vivi could not read.", 502);
-  }
+  if (!body || typeof body !== "object") throw unreadable();
   if ((body as Record<string, unknown>).status === 0) throw new TrackeraxError("The Streamax server rejected the request.", 502);
+  return body;
+}
+
+const unreadable = () => new TrackeraxError("The Streamax server sent an answer Vivi could not read.", 502);
+const notAllowed = () => new TrackeraxError("This call is not allowed.", 403);
+
+const asObject = (body: unknown) => {
+  if (Array.isArray(body)) throw unreadable();
   return body as Record<string, unknown>;
+};
+
+export async function trackeraxGet(
+  config: TrackeraxConfig,
+  path: Exclude<TrackeraxReadPath, "/get_devices_map">,
+  query: Record<string, string | number> = {},
+  options: TrackeraxCallOptions = {}
+): Promise<Record<string, unknown>> {
+  if (!TRACKERAX_READ_PATHS.includes(path)) throw notAllowed();
+  const body = await call(config, path, query, null, options);
+  // An account without groups may answer with an empty list instead of an object.
+  return path === "/devices_groups" && Array.isArray(body) ? { data: body } : asObject(body);
+}
+
+/** Every device with its last position, grouped: [{ id, title, items: [...] }]. */
+export async function trackeraxGetMap(
+  config: TrackeraxConfig,
+  query: Record<string, string | number>,
+  options: TrackeraxCallOptions = {}
+): Promise<unknown[]> {
+  const body = await call(config, "/get_devices_map", query, null, options);
+  if (!Array.isArray(body)) throw unreadable();
+  return body;
+}
+
+export async function trackeraxPost(
+  config: TrackeraxConfig,
+  path: TrackeraxWritePath,
+  payload: Record<string, unknown>,
+  options: TrackeraxCallOptions = {}
+): Promise<Record<string, unknown>> {
+  if (!TRACKERAX_WRITE_PATHS.includes(path)) throw notAllowed();
+  return asObject(await call(config, path, {}, payload, options));
 }

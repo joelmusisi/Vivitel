@@ -169,6 +169,8 @@ TRACCAR_ALLOW_UNSIGNED_WEBHOOKS = "false"
 # TrackeraX (Streamax devices). Off: /api/streamax answers 404 and no request reaches TrackeraX.
 #   wrangler secret put TRACKERAX_API_HASH
 TRACKERAX_ENABLED = "false"
+# Routes NEW Streamax and 808 devices to their own platform on save and commission. Existing devices stay.
+DEVICE_ROUTING_ENABLED = "false"
 # Optional: used when the browser Origin header isn't available.
 # APP_BASE_URL = "https://us.vivitelematics.ca"
 # Demo onboarding mail. Keep the four support inboxes on the worker, never in frontend code.

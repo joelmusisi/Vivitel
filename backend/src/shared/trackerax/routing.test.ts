@@ -1,0 +1,217 @@
+import { describe, expect, it } from "vitest";
+import worker from "../../worker";
+import { API_KEY, STORAGE_ORIGIN, TRACCAR_ORIGIN, runWorker, type OutgoingCall, type WorkerRunOptions } from "./workerTestSupport";
+
+/** Routing of new devices, through the real Worker with every outside server simulated. */
+const PLATFORM = "https://gps.trackerax.com";
+const ID = "00D203TEST";
+const ON = { TRACKERAX_ENABLED: "true", TRACKERAX_API_HASH: "secret-account-key", DEVICE_ROUTING_ENABLED: "true" };
+const OFF = { ...ON, DEVICE_ROUTING_ENABLED: "false" };
+const headers = { "x-api-key": API_KEY, "x-tenant-id": "a:b:c" };
+const US = "us.vivitelematics.ca";
+
+const groups = ["streamax", "808", "tracker"].map((kind) => ({
+  id: `g-${kind}`, name: kind, site: "Depot", deviceBinding: `b-${kind}`, notificationBinding: "n"
+}));
+const bindings = [
+  { id: "b-streamax", name: "b-streamax", site: "Depot", deviceType: "Streamax AD Plus" },
+  { id: "b-808", name: "b-808", site: "Depot", deviceType: "VIVI Vision A1" },
+  { id: "b-tracker", name: "b-tracker", site: "Depot", deviceType: "FMB130" },
+  { id: "n", name: "n", site: "Depot" }
+];
+const asset = (kind: string, extra = {}) => ({
+  id: "truck-1", registration: "ABC 123", imei: ID, site: "Depot", configGroup: `g-${kind}`, dealer: "Dealer", organisation: "Org", database: "Base", hierarchyNamingVersion: "2", ...extra
+});
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+
+/** Simulated Traccar and TrackeraX. */
+const servers = (state: { onTraccar?: boolean; onPlatform?: boolean; addStatus?: number; groups?: Record<string, unknown> } = {}) =>
+  (url: URL, call: OutgoingCall) => {
+    if (url.origin === TRACCAR_ORIGIN) {
+      if (call.method !== "GET") return json({ id: 77, uniqueId: ID });
+      return json(url.pathname === "/api/devices" && state.onTraccar ? [{ id: 77, uniqueId: ID, name: "ABC 123" }] : []);
+    }
+    if (url.origin !== PLATFORM) return undefined;
+    const path = url.pathname.replace("/api", "");
+    if (path === "/get_devices_light") return json({ data: state.onPlatform ? [{ id: 9, imei: ID, name: "ABC 123" }] : [], pagination: {} });
+    if (path === "/devices_groups") return json(state.groups ?? { pagination: { last_page: 1 } });
+    if (path === "/devices_groups/store") return json({ status: 1, id: 5 });
+    if (path === "/add_device") return json(state.addStatus ? { status: 0, errors: {} } : { status: 1, id: 42 }, state.addStatus ?? 200);
+    return undefined;
+  };
+
+const run = (options: Partial<WorkerRunOptions> & { path: string }) =>
+  runWorker(worker, { host: US, headers, groups, bindings, env: ON, upstream: servers(), ...options });
+const to = (calls: OutgoingCall[], origin: string) => calls.filter((call) => new URL(call.url).origin === origin);
+const writes = (calls: OutgoingCall[], origin: string) => to(calls, origin).filter((call) => call.method !== "GET");
+const storedSave = (calls: OutgoingCall[]) =>
+  writes(calls, STORAGE_ORIGIN).map((call) => new URL(call.url)).find((url) => url.pathname === "/d1/assets")!;
+
+const commission = (kind: string, options: Partial<WorkerRunOptions> = {}, extra = {}) => {
+  const stored = asset(kind, extra);
+  return run({ path: "/device/push-settings", body: { imei: ID, payload: {} }, assets: [stored], ...options }).then((result) => ({ ...result, stored: stored as Record<string, unknown> }));
+};
+
+describe("saving an asset", () => {
+  const save = (kind: string, options: Partial<WorkerRunOptions> = {}) => run({ path: "/d1/assets?deviceSync=1", body: asset(kind), ...options });
+
+  it("does not create a Traccar device for a new Streamax or 808 device", async () => {
+    for (const kind of ["streamax", "808"]) {
+      const result = await save(kind);
+      expect(result.status).toBe(200);
+      expect([kind, storedSave(result.calls).searchParams.get("deviceSync")]).toEqual([kind, null]);
+      expect(writes(result.calls, TRACCAR_ORIGIN)).toEqual([]);
+    }
+  });
+
+  it("leaves ordinary trackers, existing devices and the switched-off state exactly as today", async () => {
+    const cases = [
+      await save("tracker"),
+      await save("streamax", { upstream: servers({ onTraccar: true }) }),
+      await save("streamax", { env: OFF }),
+      await save("808", { env: {} })
+    ];
+    for (const result of cases) expect([result.status, storedSave(result.calls).search]).toEqual([200, "?deviceSync=1"]);
+    for (const off of cases.slice(2)) expect(off.calls.every((call) => call.url.startsWith(STORAGE_ORIGIN))).toBe(true);
+  });
+
+  it("asks to try again instead of guessing when Traccar cannot answer", async () => {
+    const result = await save("streamax", { upstream: () => json({}, 500) });
+    expect(result.status).toBe(502);
+    expect(storedSave(result.calls)).toBeUndefined();
+  });
+});
+
+describe("commissioning", () => {
+  it("creates a new Streamax device in its site's group and links it to the asset", async () => {
+    const result = await commission("streamax");
+    expect(result.body).toMatchObject({ queued: true, traccarRegistered: true });
+    expect(result.body.traccarError).toBeUndefined();
+    const [group, device] = writes(result.calls, PLATFORM).map((call) => JSON.parse(call.body));
+    expect(group.title).toBe("US / Dealer / Org / Base / Depot");
+    expect(device).toMatchObject({ imei: ID, name: "ABC 123", group_id: 5, device_model: "Streamax AD Plus", has_camera: true, camera_channels: [1] });
+    expect(result.stored).toMatchObject({ devicePlatform: "streamax", platformDeviceId: "42", platformImei: ID });
+    expect(writes(result.calls, TRACCAR_ORIGIN)).toEqual([]);
+    expect(result.raw).not.toMatch(/trackerax|secret-account-key/i);
+  });
+
+  it("reuses the site's group, and links a device that is already there without changing it", async () => {
+    const reused = await commission("streamax", { upstream: servers({ groups: { 0: { id: 8, title: "US / Dealer / Org / Base / Depot" }, pagination: { last_page: 1 } } }) });
+    expect(writes(reused.calls, PLATFORM).map((call) => new URL(call.url).pathname)).toEqual(["/api/add_device"]);
+    const linked = await commission("streamax", { upstream: servers({ onPlatform: true }) });
+    expect(writes(linked.calls, PLATFORM)).toEqual([]);
+    expect(linked.stored.platformDeviceId).toBe("9");
+  });
+
+  it("does nothing more when the device is already linked", async () => {
+    const result = await commission("streamax", {}, { devicePlatform: "streamax", platformDeviceId: "42", platformImei: ID });
+    expect(to(result.calls, PLATFORM)).toEqual([]);
+    expect(result.body.traccarRegistered).toBe(true);
+  });
+
+  it("reports a failure and never falls back to Traccar", async () => {
+    for (const options of [{ upstream: servers({ addStatus: 400 }) }, { env: { ...ON, TRACKERAX_ENABLED: "false" } }, { env: { ...ON, TRACKERAX_API_HASH: "" } }]) {
+      const result = await commission("streamax", options);
+      expect(result.body.traccarRegistered).toBe(false);
+      expect(result.body.traccarError).toMatch(/Streamax/);
+      expect(writes(result.calls, TRACCAR_ORIGIN)).toEqual([]);
+      expect(result.stored.devicePlatform).toBeUndefined();
+    }
+  });
+
+  it("never sends VIVI Vision (808) devices to the Streamax platform or Traccar", async () => {
+    const result = await commission("808");
+    expect(to(result.calls, PLATFORM)).toEqual([]);
+    expect(writes(result.calls, TRACCAR_ORIGIN)).toEqual([]);
+    // No 808 login in this test: the problem is reported and the asset is left unmarked.
+    expect(result.body.traccarError).toMatch(/CMSV6/);
+    expect(result.stored.standaloneMode).toBeUndefined();
+  });
+
+  it("registers a VIVI Vision device on 808 and marks the asset so Vivi reads it from there", async () => {
+    const serial = "020262202629";
+    const stored: Record<string, unknown> = asset("808", { imei: serial });
+    const result = await run({
+      path: "/device/push-settings",
+      body: { imei: serial, payload: {} },
+      assets: [stored],
+      env: { ...ON, CMSV6_ACCOUNT: "account", CMSV6_PASSWORD: "password", CMSV6_BASE_URL: "https://cms.test" },
+      upstream: (url, call) => {
+        if (url.origin === TRACCAR_ORIGIN) return servers()(url, call);
+        if (/login/i.test(url.pathname)) return json({ result: 0, jsession: "session" });
+        return json({ result: 0, vehicles: [{ nm: "ABC 123", id: "1", dl: [{ id: serial }] }] });
+      }
+    });
+    expect(result.body).toEqual({ queued: true, id: "queue-1", traccarRegistered: true });
+    expect(stored).toMatchObject({ standaloneMode: "yes", cameraSerial: serial, devicePlatform: "808" });
+    expect(to(result.calls, PLATFORM)).toEqual([]);
+    expect(writes(result.calls, TRACCAR_ORIGIN)).toEqual([]);
+  });
+
+  it("passes existing devices, ordinary trackers and the switched-off state on untouched", async () => {
+    for (const result of [
+      await commission("streamax", { upstream: servers({ onTraccar: true }) }),
+      await commission("tracker"),
+      await commission("streamax", { env: OFF }),
+      await commission("808", { env: {} })
+    ]) {
+      expect([result.status, result.body]).toEqual([200, { queued: true, id: "queue-1" }]);
+      expect(writes(result.calls, TRACCAR_ORIGIN)).toEqual([]);
+      expect(to(result.calls, PLATFORM)).toEqual([]);
+      expect(result.stored.devicePlatform).toBeUndefined();
+    }
+  });
+
+  it("refuses an immobilizer request for a Streamax device, linked or not", async () => {
+    const body = { imei: ID, payload: { viviImmobilizer: { action: "cutOff" } } };
+    const linked = { devicePlatform: "streamax", platformDeviceId: "42", platformImei: ID };
+    for (const result of [await commission("streamax", { body }), await commission("streamax", { body }, linked), await commission("streamax", { body, env: OFF }, linked)]) {
+      expect(result.status).toBe(400);
+      expect(result.body.error).toContain("immobilizer");
+    }
+    expect((await commission("tracker", { body })).body).toEqual({ queued: true, id: "queue-1" });
+    const stillOnTraccar = await commission("streamax", { body, upstream: servers({ onTraccar: true }) });
+    expect(stillOnTraccar.body).toEqual({ queued: true, id: "queue-1" });
+  });
+
+  it("does not create a Traccar device through the wake-up call", async () => {
+    const wake = (extra: object, env: Record<string, unknown> = ON) => run({ path: "/device/kick-avl", body: { imei: ID }, assets: [asset("streamax", extra)], env });
+    const routed = await wake({ devicePlatform: "streamax" });
+    expect(routed.body).toMatchObject({ queued: false, skipped: true });
+    expect(to(routed.calls, TRACCAR_ORIGIN)).toEqual([]);
+    expect(writes((await wake({})).calls, TRACCAR_ORIGIN).length).toBeGreaterThan(0);
+  });
+});
+
+describe("positions", () => {
+  const linked = { devicePlatform: "streamax", platformDeviceId: "42", platformImei: ID };
+  const map = (extra = {}) => (url: URL) =>
+    url.origin === PLATFORM
+      ? json([{ id: 5, title: "x", items: [{ id: 42, timestamp: 1796700000, lat: -25.9, lng: 32.5, speed: 40, distance_unit_hour: "kph", address: "-", device_data: { imei: ID }, ...extra }] }])
+      : undefined;
+  const refresh = async (assets: Record<string, unknown>[], options: Partial<WorkerRunOptions> = {}) =>
+    ({ ...(await run({ path: "/", scheduled: true, assets, upstream: map(), ...options })), asset: assets[0] });
+
+  it("writes a newer position onto the linked asset", async () => {
+    const result = await refresh([asset("streamax", linked)]);
+    expect(result.asset).toMatchObject({ lat: -25.9, lng: 32.5, speed: 40, movement: "moving", lastSeen: new Date(1796700000_000).toISOString() });
+  });
+
+  it("ignores older positions, missing fixes and a different unit", async () => {
+    const untouched = [
+      await refresh([asset("streamax", { ...linked, lastSeen: "2030-01-01T00:00:00.000Z" })]),
+      await refresh([asset("streamax", linked)], { upstream: map({ lat: 0, lng: 0 }) }),
+      await refresh([asset("streamax", linked)], { upstream: map({ device_data: { imei: "OTHER" } }) }),
+      await refresh([asset("streamax", { ...linked, imei: "REFITTED" })]),
+      // The platform may hide the identifier: the one stored at commissioning still has to match.
+      await refresh([asset("streamax", { ...linked, imei: "REFITTED" })], { upstream: map({ device_data: { imei: null } }) })
+    ];
+    for (const result of untouched) expect(result.asset.lat).toBeUndefined();
+  });
+
+  it("makes no outside request while off, or while nothing is linked", async () => {
+    expect(to((await refresh([asset("streamax", linked)], { env: { TRACKERAX_API_HASH: "x" } })).calls, PLATFORM)).toEqual([]);
+    expect(to((await refresh([asset("tracker")])).calls, PLATFORM)).toEqual([]);
+  });
+});

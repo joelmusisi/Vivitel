@@ -27,7 +27,9 @@ export type WorkerRunOptions = {
   /** Makes the storage server fail for assets, groups and bindings. */
   storageDown?: boolean;
   /** Answers for hosts other than storage (TrackeraX). */
-  upstream?: (url: URL) => Response | Promise<Response> | undefined;
+  upstream?: (url: URL, call: OutgoingCall) => Response | Promise<Response> | undefined;
+  /** Runs the scheduled job instead of a request. */
+  scheduled?: boolean;
 };
 
 const jsonResponse = (body: unknown, status = 200) =>
@@ -43,7 +45,9 @@ export async function runWorker(worker: any, options: WorkerRunOptions) {
 
   const sqlResult = (statement: any) => {
     const sql = String(statement?.sql ?? "");
-    const results = /SELECT tenant_id FROM assets WHERE data LIKE/i.test(sql)
+    const results = /SELECT DISTINCT tenant_id AS tenantId FROM assets WHERE data LIKE '%"devicePlatform"/i.test(sql)
+      ? assets.some((asset) => asset.devicePlatform === "streamax") ? [{ tenantId: "a:b:c" }] : []
+      : /SELECT tenant_id FROM assets WHERE data LIKE/i.test(sql)
       ? imeiTenants.map((tenant_id) => ({ tenant_id }))
       : /SELECT .*data.* FROM assets/i.test(sql)
         ? assets.map((asset) => ({ id: asset.id, data: JSON.stringify(asset) }))
@@ -63,12 +67,18 @@ export async function runWorker(worker: any, options: WorkerRunOptions) {
       return jsonResponse({ ...sqlResult(body), count: 0, duration: 0 });
     }
     if (options.storageDown && url.pathname.startsWith("/d1/")) return jsonResponse({ error: "down" }, 503);
-    if (url.pathname === "/d1/assets" && body) return jsonResponse({ stored: true, id: body.id });
+    if (url.pathname === "/d1/assets" && body) {
+      const stored = assets.find((asset) => asset.id === body.id);
+      if (stored) Object.assign(stored, body);
+      return jsonResponse({ stored: true, id: body.id });
+    }
     if (url.pathname === "/d1/configuration-groups") {
       return jsonResponse({ groups: options.groups ?? [] });
     }
     if (url.pathname === "/d1/bindings") return jsonResponse({ bindings: options.bindings ?? [] });
     if (url.pathname.startsWith("/d1/")) return jsonResponse({ assets });
+    if (url.pathname === "/operational/realtime/state") return jsonResponse(body ? { stored: true } : { value: null });
+    if (url.pathname === "/device/push-settings") return jsonResponse({ queued: true, id: "queue-1" });
     return body ? jsonResponse({ ok: true }) : jsonResponse({ error: "not found" }, 404);
   };
 
@@ -76,22 +86,17 @@ export async function runWorker(worker: any, options: WorkerRunOptions) {
   globalThis.fetch = (async (input: any, init?: any) => {
     const url = new URL(String(input?.url ?? input));
     const text = init?.body ? await new Response(init.body).text() : "";
-    calls.push({ url: url.toString(), method: String(init?.method ?? input?.method ?? "GET"), body: text });
+    const call = { url: url.toString(), method: String(init?.method ?? input?.method ?? "GET"), body: text };
+    calls.push(call);
     if (url.origin === STORAGE_ORIGIN) return storage(url, text ? JSON.parse(text) : null);
-    return (await options.upstream?.(url)) ?? jsonResponse({ error: "offline" }, 503);
+    return (await options.upstream?.(url, call)) ?? jsonResponse({ error: "offline" }, 503);
   }) as typeof fetch;
 
   const pending: Promise<unknown>[] = [];
   const host = options.host ?? "api.vivitelematics.ca";
   const method = options.method ?? (options.body === undefined ? "GET" : "POST");
   try {
-    const response: Response = await worker.fetch(
-      new Request(`https://${host}${options.path}`, {
-        method,
-        headers: { "content-type": "application/json", origin: `https://${host}`, ...(options.headers ?? {}) },
-        ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) })
-      }),
-      {
+    const env = {
         API_KEY,
         VPS_ORIGIN: STORAGE_ORIGIN,
         TRACCAR_WEBHOOK_SECRET: "hook-secret",
@@ -115,8 +120,21 @@ export async function runWorker(worker: any, options: WorkerRunOptions) {
           })
         },
         ...(options.env ?? {})
-      },
-      { waitUntil: (work: Promise<unknown>) => void pending.push(Promise.resolve(work).catch(() => undefined)), passThroughOnException() {} }
+      };
+    const ctx = { waitUntil: (work: Promise<unknown>) => void pending.push(Promise.resolve(work).catch(() => undefined)), passThroughOnException() {} };
+    if (options.scheduled) {
+      await worker.scheduled({}, env, ctx);
+      await Promise.all(pending);
+      return { status: 0, body: null as any, raw: "", calls, bridge, kv };
+    }
+    const response: Response = await worker.fetch(
+      new Request(`https://${host}${options.path}`, {
+        method,
+        headers: { "content-type": "application/json", origin: `https://${host}`, ...(options.headers ?? {}) },
+        ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) })
+      }),
+      env,
+      ctx
     );
     const raw = await response.text();
     await Promise.all(pending);

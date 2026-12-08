@@ -1,4 +1,4 @@
-import { TrackeraxError, trackeraxGet, type TrackeraxCallOptions } from "./client";
+import { TrackeraxError, trackeraxGet, trackeraxGetMap, type TrackeraxCallOptions } from "./client";
 import type { TrackeraxConfig } from "./secrets";
 
 /**
@@ -108,10 +108,10 @@ const list = <T>(value: unknown, map: (item: unknown) => T | null): T[] => {
 
 export async function listTrackeraxDevices(
   config: TrackeraxConfig,
-  input: { page: number; limit: number },
+  input: { page: number; limit: number; search?: string },
   options?: TrackeraxCallOptions
 ) {
-  const body = await trackeraxGet(config, "/get_devices_light", input, options);
+  const body = await trackeraxGet(config, "/get_devices_light", { page: input.page, limit: input.limit, ...(input.search ? { s: input.search } : {}) }, options);
   const pagination = row(body.pagination);
   const devices = list(body.data, mapTrackeraxDevice);
   return {
@@ -129,4 +129,20 @@ export async function listTrackeraxDevices(
 export async function listTrackeraxLive(config: TrackeraxConfig, since: number | null, options?: TrackeraxCallOptions) {
   const body = await trackeraxGet(config, "/get_devices_latest", since === null ? {} : { time: since }, options);
   return { devices: list(body.items, mapTrackeraxLiveDevice), since: num(body.time) };
+}
+
+const MAP_PAGE = 1000;
+
+/** Every device of the account with its last position, by device id. */
+export async function loadTrackeraxPositions(config: TrackeraxConfig, options?: TrackeraxCallOptions) {
+  const devices = new Map<string, TrackeraxLiveDevice>();
+  for (let page = 1; page <= 10; page += 1) {
+    const groups = await trackeraxGetMap(config, { page, limit: MAP_PAGE }, options);
+    const items = groups.flatMap((group) => list(row(group).items, mapTrackeraxLiveDevice));
+    const before = devices.size;
+    for (const device of items) devices.set(device.platformDeviceId, device);
+    // A short page is the last one; a page with nothing new means the server ignored paging.
+    if (items.length < MAP_PAGE || devices.size === before) break;
+  }
+  return devices;
 }
