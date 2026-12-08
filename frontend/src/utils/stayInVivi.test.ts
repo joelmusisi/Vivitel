@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LOGIN_MAP_ROUTES } from "../data/loginMapRoutes";
-import { callCmsv6, getCmsv6Vehicles, login } from "./api";
+import { callCmsv6, getCmsv6Vehicles, kickAvlSocket, login } from "./api";
 import { measureRoute, pointAlong } from "./routeMotion";
 
 let store: Map<string, string>;
@@ -94,6 +94,27 @@ describe("users stay inside Vivi", () => {
 
   it("publishes no API key with the website", () => {
     expect(readFileSync(new URL("../../.env.production", import.meta.url), "utf8")).toMatch(/^VITE_API_KEY=\s*$/m);
+  });
+});
+
+describe("wake-up command", () => {
+  const answer = (body: unknown) => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify(body), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  };
+
+  it("treats a camera on another platform as fine, and never shows the server's raw answer", async () => {
+    const fetchMock = answer({ queued: false, skipped: true, tenantId: "a:b:c", imei: "00F1012A32", command: "getinfo" });
+    const result = await kickAvlSocket("00F1012A32");
+    expect(result).toMatchObject({ queued: false, notNeeded: true });
+    expect(result.error).not.toMatch(/[{}]|tenantId/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("still reports a real problem", async () => {
+    answer({ queued: false, skipped: true, error: "Command refused" });
+    expect(await kickAvlSocket("350612078052964")).toEqual({ queued: false, error: "Command refused" });
   });
 });
 

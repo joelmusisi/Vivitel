@@ -3215,8 +3215,8 @@ export async function commissionDeviceDetailed(imei: string): Promise<{
   let kickError: string | undefined = undefined;
   try {
     const kick = await kickAvlSocket(needle);
-    kickQueued = Boolean(kick.queued);
-    if (!kick.queued && kick.error) kickError = kick.error;
+    kickQueued = kick.notNeeded ? undefined : Boolean(kick.queued);
+    if (!kick.queued && !kick.notNeeded && kick.error) kickError = kick.error;
   } catch (e: any) {
     kickQueued = false;
     kickError = String(e?.message ?? e);
@@ -4992,7 +4992,8 @@ export async function callCmsv6<T = Record<string, unknown>>(path: string, init?
   return fetchJson<T>(path, { ...init, body: JSON.stringify(body) });
 }
 
-export async function kickAvlSocket(imei: string, command?: string): Promise<{ queued: boolean; error?: string }> {
+/** `notNeeded`: the device is on a platform that has no such command (Streamax, 808). Nothing went wrong. */
+export async function kickAvlSocket(imei: string, command?: string): Promise<{ queued: boolean; notNeeded?: boolean; error?: string }> {
   try {
     const tenantId = getTenantId();
     const apiKey = getApiKey();
@@ -5020,6 +5021,10 @@ export async function kickAvlSocket(imei: string, command?: string): Promise<{ q
 
     const primaryUrl = buildUrl("/device/kick-avl");
     let result = await sendKick(primaryUrl);
+
+    if (result.response.ok && result.body?.skipped === true && !result.body?.error) {
+      return { queued: false, notNeeded: true, error: "This device does not accept this command." };
+    }
 
     const primaryErr = extractErrorMessage(result.body, result.text).toLowerCase();
     const shouldFallbackToDeviceServer =

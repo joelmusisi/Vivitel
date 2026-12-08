@@ -3509,7 +3509,7 @@ export default function Assets() {
         kickMessage.includes("not found") ||
         kickMessage.includes("not configured") ||
         kickMessage.includes("503");
-      if (!kick.queued && !ignorable) showToast(`Telemetry wake-up not sent: ${kick.error}`, "info");
+      if (!kick.queued && !kick.notNeeded && !ignorable) showToast(`Telemetry wake-up not sent: ${kick.error}`, "info");
       setMobileConfigStatus("Upload requested");
       showSaveDone();
       for (let attempt = 0; attempt < 5; attempt += 1) {
