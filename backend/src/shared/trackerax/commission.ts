@@ -33,12 +33,19 @@ async function listGroups(config: TrackeraxConfig, options?: TrackeraxCallOption
   return groups;
 }
 
-async function ensureSiteGroup(config: TrackeraxConfig, title: string, store: SiteGroupStore, options?: TrackeraxCallOptions) {
+/** The site's group, or "" when it does not exist yet. */
+async function findSiteGroup(config: TrackeraxConfig, title: string, store: SiteGroupStore, options?: TrackeraxCallOptions) {
   const [stored, groups] = [text(await store.get()), await listGroups(config, options)];
   // The id wins, so renaming a site (or a group) never splits its devices over two groups.
   if (stored && groups.some((group) => group.id === stored)) return stored;
-  let id = groups.find((group) => group.title === title)?.id ?? "";
-  if (!id) id = positive((await trackeraxPost(config, "/devices_groups/store", { title, open: true }, options)).id);
+  const id = groups.find((group) => group.title === title)?.id ?? "";
+  if (id) await store.set(id);
+  return id;
+}
+
+/** The platform refuses a group without devices, so the site's first device creates it. */
+async function createSiteGroup(config: TrackeraxConfig, title: string, deviceId: string, store: SiteGroupStore, options?: TrackeraxCallOptions) {
+  const id = positive((await trackeraxPost(config, "/devices_groups/store", { title, open: true, devices: [Number(deviceId)] }, options)).id);
   if (!id) throw new TrackeraxError("The Streamax server did not create the site group.", 502);
   await store.set(id);
   return id;
@@ -73,15 +80,15 @@ export async function commissionStreamaxDevice(
 
   // Already there (added by hand, or an earlier attempt that lost its answer): link it and bring it up to date.
   const existing = await findStreamaxDevice(config, imei, options);
-  const groupId = await ensureSiteGroup(config, input.groupTitle, input.groupStore, options);
+  const groupId = await findSiteGroup(config, input.groupTitle, input.groupStore, options);
   const shared = {
     name: text(input.asset.registration) || text(input.asset.assetDescription) || imei,
-    group_id: Number(groupId),
     plate_number: text(input.asset.registration),
     device_model: input.deviceType
   };
   const update = async (deviceId: string): Promise<StreamaxLink> => {
-    await trackeraxEditDevice(config, deviceId, shared, options);
+    const group = groupId || (await createSiteGroup(config, input.groupTitle, deviceId, input.groupStore, options));
+    await trackeraxEditDevice(config, deviceId, { ...shared, group_id: Number(group) }, options);
     return { platformDeviceId: deviceId, created: false };
   };
   if (existing) return update(existing);
@@ -92,6 +99,7 @@ export async function commissionStreamaxDevice(
     "/add_device",
     {
       ...shared,
+      ...(groupId ? { group_id: Number(groupId) } : {}),
       imei,
       has_camera: true,
       camera_channels: Array.from({ length: channels }, (_, index) => index + 1),
@@ -115,6 +123,7 @@ export async function commissionStreamaxDevice(
     return update(added);
   }
   if (!id) throw new TrackeraxError("The Streamax server did not confirm the new device.", 502);
+  if (!groupId) await createSiteGroup(config, input.groupTitle, id, input.groupStore, options);
   return { platformDeviceId: id, created: true };
 }
 

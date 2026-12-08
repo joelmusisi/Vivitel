@@ -93,9 +93,9 @@ describe("commissioning", () => {
     const result = await commission("streamax");
     expect(result.body).toMatchObject({ queued: true, traccarRegistered: true });
     expect(result.body.traccarError).toBeUndefined();
-    const [group, device] = writes(result.calls, PLATFORM).map((call) => JSON.parse(call.body));
-    expect(group.title).toBe("US / Dealer / Org / Base / Depot");
-    expect(device).toMatchObject({ imei: ID, name: "ABC 123", group_id: 5, device_model: "Streamax AD Plus", has_camera: true, camera_channels: [1] });
+    const [device, group] = writes(result.calls, PLATFORM).map((call) => JSON.parse(call.body));
+    expect(group).toMatchObject({ title: "US / Dealer / Org / Base / Depot", devices: [42] });
+    expect(device).toMatchObject({ imei: ID, name: "ABC 123", device_model: "Streamax AD Plus", has_camera: true, camera_channels: [1] });
     expect(result.stored).toMatchObject({ devicePlatform: "streamax", platformDeviceId: "42", platformImei: ID });
     expect(writes(result.calls, TRACCAR_ORIGIN)).toEqual([]);
     expect(result.raw).not.toMatch(/trackerax|secret-account-key/i);

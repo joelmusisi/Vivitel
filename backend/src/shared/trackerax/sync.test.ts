@@ -27,6 +27,9 @@ function platform(devices: Device[] = [], state: { down?: boolean; loseAddAnswer
     const body = call.body ? JSON.parse(call.body) : {};
     if (path === "/get_devices_light") return json({ data: devices.filter((d) => d.imei.toLowerCase().includes(String(url.searchParams.get("s") ?? "").toLowerCase())), pagination: {} });
     if (path === "/devices_groups") return json({ data: siteGroups, pagination: { last_page: 1 } });
+    // As the real platform: a group needs at least one device.
+    if (path === "/devices_groups/store" && !body.devices?.length) return json({ status: 0, errors: { devices: ["required"] } }, 422);
+    if (path === "/devices_groups/store") for (const d of devices) if (body.devices.includes(d.id)) d.group_id = siteGroups.length + 5;
     if (path === "/devices_groups/store") return json({ status: 1, id: siteGroups.push({ id: siteGroups.length + 5, title: body.title }) + 4 });
     if (path === "/add_device") {
       if (devices.some((d) => d.imei === body.imei)) return json({ status: 0 }, 400);
@@ -66,6 +69,7 @@ describe("saving", () => {
     await save(server, assets, { ...fresh, imei: ID.toLowerCase() });
     expect(server.devices).toHaveLength(1);
     expect(server.siteGroups).toEqual([{ id: 5, title: "US / D / O / B / Depot" }]);
+    expect(server.devices[0].group_id).toBe(5);
     expect(assets).toHaveLength(1);
     expect(assets[0]).toMatchObject({ devicePlatform: "streamax", platformDeviceId: "42", platformSync: "" });
     expect(changes(first.calls, TRACCAR_ORIGIN)).toEqual([]);
