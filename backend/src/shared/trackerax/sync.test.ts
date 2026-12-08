@@ -84,7 +84,7 @@ describe("saving", () => {
     expect(server.devices[0]).toMatchObject({ id: 9, name: "ABC 123", plate_number: "ABC 123", group_id: 5 });
     expect(server.devices[0].imei).toBe(ID);
     expect(server.devices[1]).toEqual({ id: 10, imei: "865800000000001", name: "Other" });
-    expect(assets[0]).toMatchObject({ platformDeviceId: "9", hasCamera: "yes", channelCount: 2, standaloneMode: "no" });
+    expect(assets[0]).toMatchObject({ platformDeviceId: "9", hasCamera: "yes", channelCount: 3, standaloneMode: "no" });
   });
 
   it("sends an edited name and site, also when the asset has no Streamax group any more", async () => {

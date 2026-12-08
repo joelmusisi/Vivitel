@@ -2756,11 +2756,11 @@ async function registerRoutedDevice(
       if (linked && asset.platformSync !== PENDING) return { registered: true, streamaxDeviceId: String(asset.platformDeviceId) };
       const config = readTrackeraxConfig(env);
       if (!config) return { registered: false, error: "The Streamax server is not set up." };
-      // Live video lists an asset by its camera and channels. The platform knows which channels the camera has;
-      // the asset form always sends its own default.
+      // Live video lists an asset by its camera and channels. The platform may list fewer channels than the camera
+      // has views, so the higher count wins: a view the asset names keeps its button.
       const cameraFields = async () => ({
         hasCamera: "yes",
-        channelCount: (await readStreamaxChannels(config, link.platformDeviceId)) || Number(asset.channelCount) || 1
+        channelCount: Math.max(await readStreamaxChannels(config, link.platformDeviceId), Number(asset.channelCount) || 1)
       });
       const hierarchy = resolveViviHierarchyFromAsset(asset as any);
       const groupKey = `platform:streamax:tenant:${tenantId}:site:${site.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`;
