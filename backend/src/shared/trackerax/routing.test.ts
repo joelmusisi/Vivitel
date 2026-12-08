@@ -39,6 +39,7 @@ const servers = (state: { alerts?: unknown; onTraccar?: boolean; onPlatform?: bo
     if (path === "/get_alerts") return json({ status: 1, items: { alerts: state.alerts === undefined ? [] : state.alerts } });
     if (path === "/add_alert" || path === "/change_active_alert") return json({ status: 1 });
     if (path === "/devices_groups") return json(state.groups ?? { pagination: { last_page: 1 } });
+    if (path === "/edit_device_data") return json({ item: { name: "ABC 123", imei: ID } });
     if (path === "/edit_device") return json({ status: 1 });
     if (path === "/devices_groups/store") return json({ status: 1, id: 5 });
     if (path === "/add_device") return json(state.addStatus ? { status: 0, errors: {} } : { status: 1, id: 42 }, state.addStatus ?? 200);

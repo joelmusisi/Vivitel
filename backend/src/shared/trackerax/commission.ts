@@ -21,7 +21,7 @@ export const siteGroupTitle = (region: string, path: unknown[]) =>
 async function listGroups(config: TrackeraxConfig, options?: TrackeraxCallOptions) {
   const groups: Array<{ id: string; title: string }> = [];
   for (let page = 1; page <= 20; page += 1) {
-    const body = await trackeraxGet(config, "/devices_groups", { page, limit: 500 }, options);
+    const body = await trackeraxGet(config, "/devices_groups", { page, limit: 100 }, options);
     // Documented as an object with numbered rows next to "pagination".
     const rows = Array.isArray(body.data) ? body.data : Object.entries(body).filter(([key]) => /^\d+$/.test(key)).map(([, row]) => row);
     for (const row of rows as Record<string, unknown>[]) {

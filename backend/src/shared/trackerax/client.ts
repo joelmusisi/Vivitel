@@ -77,7 +77,13 @@ async function call(
     throw new TrackeraxError("The Streamax server refused access. Check the account key, and that its API is on and Vivi is not blocked.", 502);
   }
   if (status === 429) throw new TrackeraxError("The Streamax server is limiting requests. Try again shortly.", 503);
-  if (status < 200 || status >= 300) throw new TrackeraxError(`The Streamax server answered with an error (${status}).`, 502);
+  if (status < 200 || status >= 300) {
+    const fields = refusedFields(text);
+    throw new TrackeraxError(
+      fields ? `The Streamax server did not accept: ${fields}.` : `The Streamax server answered with an error (${status}) to ${path.split("/")[1]}.`,
+      502
+    );
+  }
 
   let body: unknown;
   try {
@@ -88,6 +94,17 @@ async function call(
   if (!body || typeof body !== "object") throw unreadable();
   if ((body as Record<string, unknown>).status === 0) throw new TrackeraxError("The Streamax server rejected the request.", 502);
   return body;
+}
+
+/** Names of the refused fields only. The server's own sentences could name the platform or repeat a value. */
+function refusedFields(text: string): string {
+  try {
+    const errors = (JSON.parse(text) as Record<string, unknown>)?.errors;
+    if (!errors || typeof errors !== "object" || Array.isArray(errors)) return "";
+    return Object.keys(errors).filter((name) => /^[a-z0-9_.]{1,40}$/i.test(name)).slice(0, 6).join(", ");
+  } catch {
+    return "";
+  }
 }
 
 const unreadable = () => new TrackeraxError("The Streamax server sent an answer Vivi could not read.", 502);
@@ -133,7 +150,10 @@ export async function trackeraxPost(
 
 export type TrackeraxDeviceFields = { name?: string; plate_number?: string; device_model?: string; group_id?: number };
 
-/** Changes only the given fields of a device. Its other settings (cameras, icons, limits) stay as they are. */
+/** Required in every edit, whatever changes. */
+const EDIT_REQUIRED = ["name", "imei", "icon_id", "fuel_measurement_id", "tail_length", "min_moving_speed", "min_fuel_fillings", "min_fuel_thefts"];
+
+/** Changes only the given fields of a device: the required ones are sent back as the platform has them now. */
 export async function trackeraxEditDevice(
   config: TrackeraxConfig,
   deviceId: string,
@@ -141,7 +161,11 @@ export async function trackeraxEditDevice(
   options: TrackeraxCallOptions = {}
 ): Promise<void> {
   if (!/^\d+$/.test(deviceId)) throw notAllowed();
-  await call(config, "/edit_device", { device_id: deviceId }, fields, options);
+  const { item } = asObject(await call(config, "/edit_device_data", { device_id: deviceId }, null, options));
+  if (!item || typeof item !== "object") throw unreadable();
+  const current = item as Record<string, unknown>;
+  const unchanged = Object.fromEntries(EDIT_REQUIRED.filter((name) => current[name] != null).map((name) => [name, current[name]]));
+  await call(config, "/edit_device", { device_id: deviceId }, { ...unchanged, ...fields }, options);
 }
 
 const DEVICE_READ = /^live_stream_status\/[1-8]$/;

@@ -33,11 +33,12 @@ function platform(devices: Device[] = [], state: { down?: boolean; loseAddAnswer
       devices.push({ ...body, id: 42 });
       return state.loseAddAnswer ? json({}, 504) : json({ status: 1, id: 42 });
     }
+    if (path === "/edit_device" && !(body.imei && body.name && body.icon_id)) return json({ status: 0, errors: { icon_id: ["TrackeraX needs it"] } }, 422);
     if (path === "/edit_device") {
       Object.assign(devices.find((d) => String(d.id) === url.searchParams.get("device_id"))!, body);
       return json({ status: 1 });
     }
-    if (path === "/edit_device_data") return json({ item: { camera_channels: [1, 2] } });
+    if (path === "/edit_device_data") return json({ item: { icon_id: "8", tail_length: "5", ...devices.find((d) => String(d.id) === url.searchParams.get("device_id")), camera_channels: [1, 2] } });
     if (path === "/get_alerts") return json({ status: 1, items: { alerts } });
     if (path === "/change_active_alert") {
       alerts.find((a) => a.id === body.id)!.active = body.active;
@@ -77,6 +78,7 @@ describe("saving", () => {
     await save(server, assets, { ...fresh, channelCount: 3, standaloneMode: "yes", hasCamera: false });
     expect(server.devices).toHaveLength(2);
     expect(server.devices[0]).toMatchObject({ id: 9, name: "ABC 123", plate_number: "ABC 123", group_id: 5 });
+    expect(server.devices[0].imei).toBe(ID);
     expect(server.devices[1]).toEqual({ id: 10, imei: "865800000000001", name: "Other" });
     expect(assets[0]).toMatchObject({ platformDeviceId: "9", hasCamera: "yes", channelCount: 2, standaloneMode: "no" });
   });
@@ -125,6 +127,17 @@ describe("failures", () => {
     await run(server, { path: "/", scheduled: true, assets });
     expect(server.devices).toHaveLength(1);
     expect(assets[0]).toMatchObject({ platformDeviceId: "42", platformSync: "" });
+  });
+});
+
+describe("a refused change", () => {
+  it("names the refused field and nothing else", async () => {
+    const server = platform();
+    const upstream = (url: URL, call: OutgoingCall) =>
+      url.pathname === "/api/devices_groups/store" ? new Response(JSON.stringify({ status: 0, errors: { title: ["TrackeraX: too long"] } }), { status: 422 }) : server.upstream(url, call);
+    const result = await save({ ...server, upstream } as Platform, [], fresh);
+    expect(result.body.traccarError).toContain("did not accept: title.");
+    expect(result.raw).not.toMatch(/trackerax|too long/i);
   });
 });
 
