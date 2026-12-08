@@ -175,7 +175,9 @@ import { handleGpsIotRequest } from "./shared/gpsiot/handleRequest";
 import { buildDevicePlatformReport, deviceTypeForAsset } from "./shared/devicePlatformReport";
 import { isDeviceRoutingEnabled, isOnTraccar, routedPlatformForAsset, routedPlatformForType, type RoutedPlatform } from "./shared/deviceRouting";
 import { commissionStreamaxDevice, siteGroupTitle } from "./shared/trackerax/commission";
+import { TrackeraxError } from "./shared/trackerax/client";
 import { loadTrackeraxPositions } from "./shared/trackerax/devices";
+import { openStreamaxLive, readLiveTicket, relayLiveMedia, signLiveTicket } from "./shared/trackerax/live";
 import { handleTrackeraxRequest } from "./shared/trackerax/handleRequest";
 import { STREAMAX_PLATFORM, streamaxPositionPatch } from "./shared/trackerax/positions";
 import { isTrackeraxEnabled, readTrackeraxConfig } from "./shared/trackerax/secrets";
@@ -2713,6 +2715,50 @@ async function routeCommissionRequest(
   const onStreamax = asset.devicePlatform === STREAMAX_PLATFORM || (platform === "trackerax" && registration !== null);
   if (immobilizer && onStreamax) return badRequest("The immobilizer is not available for Streamax devices.");
   return registration;
+}
+
+const STREAMAX_LIVE_TICKET_MS = 2 * 60 * 60 * 1000;
+
+/** Live session for a Streamax asset, or null for any other camera. */
+async function openStreamaxSession(
+  request: Request,
+  env: Env,
+  url: URL,
+  tenantId: string,
+  assets: Record<string, unknown>[],
+  needle: string,
+  channel: number
+): Promise<Response | null> {
+  const config = readTrackeraxConfig(env);
+  if (!config || !needle) return null;
+  const asset = liveFindRecordByNeedle(assets, needle, ["id", "assetId", "registration", "imei"]) as Record<string, unknown> | null;
+  const deviceId = String(asset?.platformDeviceId ?? "").trim();
+  if (!asset || asset.devicePlatform !== STREAMAX_PLATFORM || !deviceId || asset.platformImei !== asset.imei) return null;
+  // All customers share one platform account, so Vivi alone decides who may watch: the caller needs this
+  // database, and this site when limited to some of its sites.
+  const access = await readOperationalAccess(request, env, tenantId);
+  if (!access || !rowInSiteScope(asset, { siteNames: access.siteNames }, { siteRequired: true })) return forbidden();
+  const failed = (message: string) =>
+    json({ ok: true, available: false, source: "asset", assetId: asset.id ?? null, channel: null, channels: [], streamUrl: null, token: null, message });
+  if (channel > 8) return failed("This device has at most 8 channels.");
+  try {
+    await openStreamaxLive(config, { deviceId, channel });
+  } catch (error) {
+    return failed(error instanceof TrackeraxError ? error.message : "The live stream could not be opened.");
+  }
+  const ticket = await signLiveTicket(await getSessionHmacKey(env), { deviceId, channel, expiresAt: Date.now() + STREAMAX_LIVE_TICKET_MS });
+  const streamUrl = `${url.origin}/camera/streamax/${ticket}/live.m3u8`;
+  return json({
+    ok: true,
+    available: true,
+    source: "asset",
+    assetId: asset.id ?? null,
+    channel: { index: channel, streamUrl },
+    channels: [],
+    streamUrl,
+    token: uuid(),
+    message: "Live stream session prepared."
+  });
 }
 
 /** Streamax positions onto their linked assets. No request leaves Vivi while off or while nothing is linked. */
@@ -9205,6 +9251,14 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         );
       }
 
+      // Video for the player. A <video> tag cannot send the sign-in header: the signed address is the permission.
+      const liveMedia = /^\/camera\/streamax\/([^/]+)\/([^/]+)$/.exec(url.pathname);
+      if (liveMedia) {
+        const config = readTrackeraxConfig(env);
+        const ticket = config && request.method === "GET" ? await readLiveTicket(await getSessionHmacKey(env), liveMedia[1]) : null;
+        return config && ticket ? relayLiveMedia(config, { ...ticket, file: liveMedia[2] }) : notFound();
+      }
+
       if (url.pathname.startsWith("/api/streamax/")) {
         if (!isTrackeraxEnabled(env)) return notFound();
         const auth = await requireApiKey(request, env);
@@ -14251,6 +14305,8 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
 
           const cameras = (await listEntity(env, "cameras", tenantId)) as Record<string, unknown>[];
           const assets = (await listEntity(env, "assets", tenantId)) as Record<string, unknown>[];
+          const streamaxSession = await openStreamaxSession(request, env, url, tenantId, assets, requestedAssetId || requestedCameraId, channel);
+          if (streamaxSession) return streamaxSession;
           const deviceBindings = (await listBindingsByType(env, tenantId, "devices")) as Record<string, unknown>[];
 
           const boundCameraId = requestedAssetId ? liveResolveBoundCameraIdForAsset(deviceBindings, requestedAssetId) : "";

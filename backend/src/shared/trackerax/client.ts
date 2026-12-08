@@ -127,3 +127,18 @@ export async function trackeraxPost(
   if (!TRACKERAX_WRITE_PATHS.includes(path)) throw notAllowed();
   return asObject(await call(config, path, {}, payload, options));
 }
+
+const DEVICE_READ = /^live_stream_status\/[1-8]$/;
+const DEVICE_WRITE = ["live_stream_start", "live_stream_stop"];
+
+/** Live-video calls of one device. A payload makes it a start or stop; without one it only reads the status. */
+export async function trackeraxDevice(
+  config: TrackeraxConfig,
+  deviceId: string,
+  action: string,
+  payload: Record<string, unknown> | null,
+  options: TrackeraxCallOptions = {}
+): Promise<unknown> {
+  if (!/^\d+$/.test(deviceId) || !(payload ? DEVICE_WRITE.includes(action) : DEVICE_READ.test(action))) throw notAllowed();
+  return call(config, `/devices/${deviceId}/${action}`, {}, payload, options);
+}
