@@ -102,6 +102,8 @@ export const traccarMobileDevices: string[] = [
       "CradlePoint IBR600",
       "CradlePoint IBR1100",
       "Aspicore",
+      "Streamax",
+      "Streamax AD Plus",
       "VIVI V410",
       "VIVI Vision A1",
       "VIVI Vision A1+",

@@ -3,6 +3,12 @@ import type { TrackeraxLiveDevice } from "./devices";
 /** Marks an asset whose device is on the Streamax platform. */
 export const STREAMAX_PLATFORM = "streamax";
 
+/** Link fields only Vivi's server may set: a client could otherwise point its asset at another customer's device. */
+export const PLATFORM_FIELDS = ["devicePlatform", "platformDeviceId", "platformImei", "platformSync"] as const;
+
+export const isLinkedToStreamax = (asset: Record<string, unknown> | null | undefined) =>
+  text(asset?.devicePlatform) === STREAMAX_PLATFORM && Boolean(text(asset?.platformDeviceId));
+
 const text = (value: unknown) => String(value ?? "").trim();
 
 /**

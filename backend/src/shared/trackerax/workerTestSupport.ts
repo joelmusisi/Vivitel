@@ -24,6 +24,8 @@ export type WorkerRunOptions = {
   groups?: Record<string, unknown>[];
   /** Device bindings. */
   bindings?: Record<string, unknown>[];
+  /** Keeps assets that are saved for the first time. */
+  storeNewAssets?: boolean;
   /** Makes the storage server fail for assets, groups and bindings. */
   storageDown?: boolean;
   /** Answers for hosts other than storage (TrackeraX). */
@@ -45,7 +47,9 @@ export async function runWorker(worker: any, options: WorkerRunOptions) {
 
   const sqlResult = (statement: any) => {
     const sql = String(statement?.sql ?? "");
-    const results = /SELECT DISTINCT tenant_id AS tenantId FROM assets WHERE data LIKE '%"devicePlatform"/i.test(sql)
+    const results = /SELECT DISTINCT tenant_id AS tenantId FROM assets WHERE data LIKE '%"platformSync":"pending"%'/i.test(sql)
+      ? assets.some((asset) => asset.platformSync === "pending") ? [{ tenantId: "a:b:c" }] : []
+      : /SELECT DISTINCT tenant_id AS tenantId FROM assets WHERE data LIKE '%"devicePlatform"/i.test(sql)
       ? assets.some((asset) => asset.devicePlatform === "streamax") ? [{ tenantId: "a:b:c" }] : []
       : /SELECT tenant_id FROM assets WHERE data LIKE/i.test(sql)
       ? imeiTenants.map((tenant_id) => ({ tenant_id }))
@@ -70,7 +74,8 @@ export async function runWorker(worker: any, options: WorkerRunOptions) {
     if (url.pathname === "/d1/assets" && body) {
       const stored = assets.find((asset) => asset.id === body.id);
       if (stored) Object.assign(stored, body);
-      return jsonResponse({ stored: true, id: body.id });
+      else if (options.storeNewAssets) assets.push(body);
+      return jsonResponse({ stored: true, id: body.id, asset: stored ?? body });
     }
     if (url.pathname === "/d1/configuration-groups") {
       return jsonResponse({ groups: options.groups ?? [] });

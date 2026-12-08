@@ -173,14 +173,14 @@ import {
 import { databasesFromHierarchy } from "./shared/gpsiot/clients";
 import { handleGpsIotRequest } from "./shared/gpsiot/handleRequest";
 import { buildDevicePlatformReport, deviceTypeForAsset } from "./shared/devicePlatformReport";
-import { isDeviceRoutingEnabled, isOnTraccar, routedPlatformForAsset, routedPlatformForType, type RoutedPlatform } from "./shared/deviceRouting";
-import { commissionStreamaxDevice, siteGroupTitle } from "./shared/trackerax/commission";
+import { isDeviceRoutingEnabled, isOnTraccar, routedPlatformForType, type RoutedPlatform } from "./shared/deviceRouting";
+import { commissionStreamaxDevice, findStreamaxDevice, readStreamaxChannels, releaseStreamaxDevice, siteGroupTitle } from "./shared/trackerax/commission";
 import { applyNotificationBinding } from "./shared/trackerax/alerts";
 import { TrackeraxError } from "./shared/trackerax/client";
 import { loadTrackeraxPositions } from "./shared/trackerax/devices";
 import { openStreamaxLive, readLiveTicket, relayLiveMedia, signLiveTicket } from "./shared/trackerax/live";
 import { handleTrackeraxRequest } from "./shared/trackerax/handleRequest";
-import { STREAMAX_PLATFORM, streamaxPositionPatch } from "./shared/trackerax/positions";
+import { PLATFORM_FIELDS, STREAMAX_PLATFORM, isLinkedToStreamax, streamaxPositionPatch } from "./shared/trackerax/positions";
 import { isTrackeraxEnabled, readTrackeraxConfig } from "./shared/trackerax/secrets";
 import { readZaGpsIotSecrets } from "./shared/gpsiot/secrets";
 import { deleteSiteGpsIotClient, ensureSiteGpsIotClient, renameSiteGpsIotClient } from "./shared/gpsiot/siteClient";
@@ -2340,7 +2340,7 @@ async function decommissionDeviceForTenant(
   // A standalone CMSV6 camera has no Traccar device: decommissioning it never deletes one.
   const cmsv6Camera = isCmsv6StandaloneAssetRecord(asset);
   const onStreamax = asset.devicePlatform === STREAMAX_PLATFORM;
-  const routedFields = asset.devicePlatform ? { devicePlatform: "", platformDeviceId: "", platformImei: "" } : {};
+  const routedFields = asset.devicePlatform ? { devicePlatform: "", platformDeviceId: "", platformImei: "", platformSync: "" } : {};
   try {
     const completed = await completeDeviceDecommission({
       asset,
@@ -2368,6 +2368,8 @@ async function decommissionDeviceForTenant(
         return stored ?? nextAsset;
       }
     });
+
+    if (onStreamax) await releaseStreamaxLink(env, asset);
 
     let traccarDeleteQueued = false;
     if (!completed.traccar.removed && !completed.traccar.skipped) {
@@ -2569,38 +2571,180 @@ async function ensureTraccarDeviceForCommission(
   return { registered: true, ...(traccarDeviceId > 0 ? { traccarDeviceId } : {}) };
 }
 
-type RoutedRegistration = { registered: boolean; error?: string; streamaxDeviceId?: string; notApplied?: string[] };
+type RoutedRegistration = {
+  registered: boolean;
+  error?: string;
+  streamaxDeviceId?: string;
+  notApplied?: string[];
+  link?: Record<string, unknown>;
+};
 
 const errorText = (error: unknown, fallback: string) => String((error as Error)?.message ?? "").trim() || fallback;
 
+const sameText = (a: unknown, b: unknown) => String(a ?? "").trim().toLowerCase() === String(b ?? "").trim().toLowerCase();
+const withoutDeviceSync = (search: string) => {
+  const params = new URLSearchParams(search);
+  params.delete("deviceSync");
+  const next = params.toString();
+  return next ? `?${next}` : "";
+};
+
+type AssetChange = { request: Request; search: string; finish?: (response: Response) => Promise<Response> };
+
 /**
- * Query string for an asset save passed to the VPS. `deviceSync=1` makes the VPS create a Traccar device,
- * so it is dropped for a new Streamax or 808 device. Every other save is passed on unchanged.
+ * An asset save or delete on its way to the VPS. While routing is off, and for every other request, it is passed
+ * on unchanged. `deviceSync=1` makes the VPS create a Traccar device, so it is dropped for Streamax and 808 devices.
+ * `finish` runs after the VPS stored the change and brings the Streamax device up to date.
  */
-async function assetSaveSearch(request: Request, env: Env, url: URL, region: RegionId, tenantId: string): Promise<string> {
+async function planAssetChange(request: Request, env: Env, url: URL, region: RegionId, tenantId: string): Promise<AssetChange> {
   const search = pinOperationalTenant(url, tenantId);
-  if (!isDeviceRoutingEnabled(env) || request.method.toUpperCase() !== "POST" || url.pathname !== "/d1/assets") return search;
-  if (url.searchParams.get("deviceSync") !== "1" || !regionUsesTraccar(region)) return search;
-  const asset = (await request.clone().json().catch(() => null)) as Record<string, unknown> | null;
-  const imei = String(asset?.imei ?? "").trim();
-  if (!asset || !imei) return search;
+  const method = request.method.toUpperCase();
+  const unchanged: AssetChange = { request, search };
+  if (!isDeviceRoutingEnabled(env) || url.pathname !== "/d1/assets" || regionUsesGpsIot(region)) return unchanged;
+  if (method !== "POST" && method !== "DELETE") return unchanged;
+
+  const assets = await listEntitiesFromVps(env, "assets", tenantId);
+  if (!assets) throw new Error("The asset could not be read. Try again.");
+  if (method === "DELETE") return planStreamaxDelete(env, url, tenantId, assets, unchanged);
+
+  const sent = (await request.clone().json().catch(() => null)) as Record<string, unknown> | null;
+  if (!isRecordObject(sent)) return unchanged;
+  const sentId = String(sent.id ?? "").trim();
+  const sentImei = String(sent.imei ?? "").trim();
+  const stored =
+    (sentId && assets.find((row) => String(row.id ?? "").trim() === sentId)) ||
+    (sentImei && assets.find((row) => sameText(row.imei, sentImei))) ||
+    null;
+  const body: Record<string, unknown> = { ...sent };
+  // The VPS merges a save into the stored asset, so leaving these out keeps the stored link.
+  for (const field of PLATFORM_FIELDS) delete body[field];
+  const passOn = (nextSearch: string, finish?: AssetChange["finish"]): AssetChange => ({
+    request: new Request(request.url, { method, headers: request.headers, body: JSON.stringify(body) }),
+    search: nextSearch,
+    finish
+  });
+  const asset: Record<string, unknown> = { ...(stored ?? {}), ...body };
+  const imei = String(asset.imei ?? "").trim();
+  const linked = isLinkedToStreamax(stored);
+  const sameDevice = linked && sameText(stored!.platformImei, imei);
+  // Background writes (positions, imports) are not edits made by a person.
+  if (url.searchParams.get("deviceSync") !== "1") return passOn(search);
+
   const [groups, deviceBindings] = await Promise.all([
     listEntitiesFromVps(env, "configuration_groups", tenantId),
     listBindingsFromVps(env, tenantId, "devices")
   ]);
   if (!groups || !deviceBindings) throw new Error("The device binding could not be read. Try again.");
-  const platform = routedPlatformForAsset({
+  const { deviceType } = deviceTypeForAsset({
     asset,
-    region,
     groups,
     deviceBindings,
     resolveBinding: (rows, ref, site) => resolveBindingByRef(rows as any, ref, site) as Record<string, unknown> | null
   });
-  if (!platform || (await isOnTraccar((path) => traccarFetch(env, path), imei))) return search;
-  const params = new URLSearchParams(search);
-  params.delete("deviceSync");
-  const next = params.toString();
-  return next ? `?${next}` : "";
+  const platform = imei ? routedPlatformForType(deviceType, region) : null;
+  const onTraccar = !sameDevice && platform && regionUsesTraccar(region) ? await isOnTraccar((path) => traccarFetch(env, path), imei) : false;
+  const streamax = sameDevice || (platform === "trackerax" && !onTraccar);
+  if (linked && !sameDevice) {
+    // Another device was fitted: the old link must not stay on the asset.
+    for (const field of PLATFORM_FIELDS) body[field] = "";
+  }
+  if (!streamax && !linked) return passOn(platform && !onTraccar ? withoutDeviceSync(search) : search);
+
+  return passOn(streamax || (platform && !onTraccar) ? withoutDeviceSync(search) : search, async (response) => {
+    if (!response.ok) return response;
+    const answer = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+    const saved: Record<string, unknown> = { ...asset, ...body, ...(isRecordObject(answer.asset) ? answer.asset : {}), id: answer.id ?? asset.id };
+    if (linked && !sameDevice) await releaseStreamaxLink(env, stored!);
+    if (!streamax) return json(answer, { status: response.status });
+    const result = await syncStreamaxAsset(env, region, tenantId, saved, deviceType);
+    return json(
+      {
+        ...answer,
+        asset: { ...saved, ...result.fields },
+        traccarSynced: result.ok,
+        ...(result.ok ? {} : { traccarSyncQueued: true, traccarError: `Asset saved. ${result.error} Vivi will try again by itself.` })
+      },
+      { status: response.status }
+    );
+  });
+}
+
+async function planStreamaxDelete(env: Env, url: URL, tenantId: string, assets: Record<string, unknown>[], unchanged: AssetChange): Promise<AssetChange> {
+  const wanted = ["id", "imei", "registration"].map((field) => [field, String(url.searchParams.get(field) ?? "").trim()] as const);
+  const matches = assets.filter((row) => wanted.some(([field, value]) => value && String(row[field] ?? "").trim() === value));
+  const linked = matches.filter(isLinkedToStreamax);
+  if (!linked.length) return unchanged;
+  return {
+    ...unchanged,
+    search: linked.length === matches.length ? withoutDeviceSync(unchanged.search) : unchanged.search,
+    finish: async (response) => {
+      if (response.ok) for (const asset of linked) await releaseStreamaxLink(env, asset);
+      return response;
+    }
+  };
+}
+
+/**
+ * The device stays on its platform with its history, outside any site group. The delete in Vivi counts even
+ * when the platform is down: an asset that no longer exists shows nothing, and adding it again links this device.
+ */
+async function releaseStreamaxLink(env: Env, asset: Record<string, unknown>) {
+  const config = readTrackeraxConfig(env);
+  if (!config || !isLinkedToStreamax(asset)) return;
+  try {
+    const deviceId = await findStreamaxDevice(config, String(asset.platformImei ?? "").trim());
+    if (deviceId && deviceId === String(asset.platformDeviceId)) await releaseStreamaxDevice(config, deviceId);
+  } catch (error) {
+    console.warn("Streamax release failed:", errorText(error, "unknown"));
+  }
+}
+
+const PENDING = "pending";
+
+/** Streamax device = this asset. A failure is kept on the asset, and the scheduled job repeats it until it works. */
+async function syncStreamaxAsset(env: Env, region: RegionId, tenantId: string, asset: Record<string, unknown>, deviceType: string) {
+  const result = await registerRoutedDevice(env, region, tenantId, { ...asset, platformSync: PENDING }, deviceType, "trackerax");
+  // Null: it turned out to be on Traccar, where it stays.
+  if (!result || result.registered) return { ok: true, error: "", fields: result?.link ?? {} };
+  const id = normalizeId((asset as any).id);
+  const fields = { platformSync: PENDING };
+  if (id) {
+    await upsertAssetMerged(env, tenantId, { id, imei: asset.imei, ...fields }).catch(() => undefined);
+    await invalidateAssetsListCache(env, tenantId);
+  }
+  return { ok: false, error: result.error ?? "The Streamax device was not updated.", fields };
+}
+
+/** Repeats Streamax changes that failed earlier. Does nothing while off or while nothing is waiting. */
+async function retryPendingStreamax(env: Env) {
+  if (!isDeviceRoutingEnabled(env) || !readTrackeraxConfig(env)) return;
+  const listed = await env.VIVI_D1.prepare(
+    `SELECT DISTINCT tenant_id AS tenantId FROM assets WHERE data LIKE '%"platformSync":"${PENDING}"%'`
+  ).all<{ tenantId?: string }>();
+  for (const tenantId of (listed.results ?? []).map((row) => String(row?.tenantId ?? "").trim()).filter(Boolean)) {
+    try {
+      const tenantEnv = envForStorageTenant(env, tenantId);
+      const region = regionOfStorageTenant(tenantId);
+      const [assets, groups, deviceBindings] = await Promise.all([
+        listEntitiesFromVps(tenantEnv, "assets", tenantId),
+        listEntitiesFromVps(tenantEnv, "configuration_groups", tenantId),
+        listBindingsFromVps(tenantEnv, tenantId, "devices")
+      ]);
+      if (!assets || !groups || !deviceBindings) continue;
+      for (const asset of assets.filter((row) => row.platformSync === PENDING).slice(0, 10)) {
+        const { deviceType } = deviceTypeForAsset({
+          asset,
+          groups,
+          deviceBindings,
+          resolveBinding: (rows, ref, site) => resolveBindingByRef(rows as any, ref, site) as Record<string, unknown> | null
+        });
+        if (!isLinkedToStreamax(asset) && routedPlatformForType(deviceType, region) !== "trackerax") continue;
+        await syncStreamaxAsset(tenantEnv, region, tenantId, asset, deviceType);
+      }
+    } catch {
+      // One tenant must not stop the others.
+    }
+  }
 }
 
 /** Register a new Streamax or 808 device on its platform. Null when it already is on Traccar and stays there. */
@@ -2616,7 +2760,7 @@ async function registerRoutedDevice(
   const assetId = normalizeId((asset as any).id);
   const site = String(asset.site ?? "").trim();
   try {
-    if (regionUsesTraccar(region) && (await isOnTraccar((path) => traccarFetch(env, path), imei))) return null;
+    if (!isLinkedToStreamax(asset) && regionUsesTraccar(region) && (await isOnTraccar((path) => traccarFetch(env, path), imei))) return null;
     if (!assetId || !site) return { registered: false, error: "Save the asset with a site first." };
 
     if (platform === "cms808") {
@@ -2638,10 +2782,16 @@ async function registerRoutedDevice(
       const saved = await upsertAssetMerged(env, tenantId, { id: assetId, imei, cameraSerial, standaloneMode: "yes", devicePlatform: "808" });
       if (!saved.ok) return { registered: false, error: saved.message };
     } else {
-      const linked = asset.devicePlatform === STREAMAX_PLATFORM && asset.platformImei === imei && asset.platformDeviceId;
-      if (linked) return { registered: true, streamaxDeviceId: String(asset.platformDeviceId) };
+      const linked = isLinkedToStreamax(asset) && sameText(asset.platformImei, imei);
+      // Already up to date. A waiting change goes through below.
+      if (linked && asset.platformSync !== PENDING) return { registered: true, streamaxDeviceId: String(asset.platformDeviceId) };
       const config = readTrackeraxConfig(env);
       if (!config) return { registered: false, error: "The Streamax server is not set up." };
+      // Live video lists an asset by its camera and channels. A count set in Vivi is kept.
+      const cameraFields = async () => {
+        if (Number(asset.channelCount) > 0) return { hasCamera: "yes" };
+        return { hasCamera: "yes", channelCount: (await readStreamaxChannels(config, link.platformDeviceId)) || 1 };
+      };
       const hierarchy = resolveViviHierarchyFromAsset(asset as any);
       const groupKey = `platform:streamax:tenant:${tenantId}:site:${site.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`;
       const link = await commissionStreamaxDevice(config, {
@@ -2655,16 +2805,11 @@ async function registerRoutedDevice(
           }
         }
       });
-      const saved = await upsertAssetMerged(env, tenantId, {
-        id: assetId,
-        imei,
-        devicePlatform: STREAMAX_PLATFORM,
-        platformDeviceId: link.platformDeviceId,
-        platformImei: imei
-      });
+      const fields = { devicePlatform: STREAMAX_PLATFORM, platformDeviceId: link.platformDeviceId, platformImei: imei, platformSync: "", ...(await cameraFields()) };
+      const saved = await upsertAssetMerged(env, tenantId, { id: assetId, imei, ...fields });
       if (!saved.ok) return { registered: false, error: saved.message };
       await invalidateAssetsListCache(env, tenantId);
-      return { registered: true, streamaxDeviceId: link.platformDeviceId };
+      return { registered: true, streamaxDeviceId: link.platformDeviceId, link: fields };
     }
     await invalidateAssetsListCache(env, tenantId);
     return { registered: true };
@@ -2753,7 +2898,7 @@ async function openStreamaxSession(
   if (!config || !needle) return null;
   const asset = liveFindRecordByNeedle(assets, needle, ["id", "assetId", "registration", "imei"]) as Record<string, unknown> | null;
   const deviceId = String(asset?.platformDeviceId ?? "").trim();
-  if (!asset || asset.devicePlatform !== STREAMAX_PLATFORM || !deviceId || asset.platformImei !== asset.imei) return null;
+  if (!asset || asset.devicePlatform !== STREAMAX_PLATFORM || !deviceId || !sameText(asset.platformImei, asset.imei)) return null;
   // All customers share one platform account, so Vivi alone decides who may watch: the caller needs this
   // database, and this site when limited to some of its sites.
   const access = await readOperationalAccess(request, env, tenantId);
@@ -2762,6 +2907,8 @@ async function openStreamaxSession(
     json({ ok: true, available: false, source: "asset", assetId: asset.id ?? null, channel: null, channels: [], streamUrl: null, token: null, message });
   if (channel > 8) return failed("This device has at most 8 channels.");
   try {
+    // The stored link must still be this identifier's device, or another customer's camera could open.
+    if ((await findStreamaxDevice(config, String(asset.imei).trim())) !== deviceId) return failed("This camera is no longer linked. Save the asset again.");
     await openStreamaxLive(config, { deviceId, channel });
   } catch (error) {
     return failed(error instanceof TrackeraxError ? error.message : "The live stream could not be opened.");
@@ -8722,10 +8869,13 @@ async function readCmsv6TelemetryRows(env: Env, tenantId: string, assetIds: stri
 }
 
 /** Env whose KV partition matches the tenant's region (unprefixed ids are the US partition). */
-function envForStorageTenant(env: Env, tenantId: string): Env {
+function regionOfStorageTenant(tenantId: string): RegionId {
   const match = String(tenantId ?? "").match(/^region:([a-z0-9]+):/i);
-  const region = match && isRegionId(String(match[1]).toLowerCase()) ? (String(match[1]).toLowerCase() as RegionId) : DEFAULT_REGION;
-  return { ...env, ViviTEL: createRegionScopedKv(env.ViviTEL, region) };
+  return match && isRegionId(String(match[1]).toLowerCase()) ? (String(match[1]).toLowerCase() as RegionId) : DEFAULT_REGION;
+}
+
+function envForStorageTenant(env: Env, tenantId: string): Env {
+  return { ...env, ViviTEL: createRegionScopedKv(env.ViviTEL, regionOfStorageTenant(tenantId)) };
 }
 
 /**
@@ -8960,6 +9110,7 @@ export default {
     }
     // Standalone CMSV6 cameras on other servers (sites with an enabled CMSV6 platform).
     ctx.waitUntil(refreshStandaloneCmsv6Fleets(env));
+    ctx.waitUntil(retryPendingStreamax(env).catch((error) => console.warn("Streamax retry failed:", errorText(error, "unknown"))));
     ctx.waitUntil(refreshStreamaxPositions(env).catch((error) => console.warn("Streamax refresh failed:", errorText(error, "unknown"))));
   },
   async queue(batch: MessageBatch<any>, env: Env, ctx: ExecutionContext): Promise<void> {
@@ -9825,11 +9976,13 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             const outside = await operationalWriteOutsideSites(request, env, url, access.tenantId, siteScope);
             if (outside) return outside;
           }
-          const proxied = await proxyOperationalRequestToVps(request, env, {
+          const change = await planAssetChange(request, env, url, region, access.tenantId);
+          const stored = await proxyOperationalRequestToVps(change.request, env, {
             useServiceKey: true,
             tenantId: access.tenantId,
-            search: await assetSaveSearch(request, env, url, region, access.tenantId)
+            search: change.search
           });
+          const proxied = stored && change.finish ? await change.finish(stored) : stored;
           if (proxied) return method === "GET" ? scopeOperationalResponse(proxied, siteScope) : proxied;
         } catch (err: any) {
           return json(

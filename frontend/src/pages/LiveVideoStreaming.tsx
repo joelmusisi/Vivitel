@@ -816,6 +816,8 @@ export default function LiveVideoStreaming({ embed = false }: LiveVideoStreaming
 
     let session: LiveVideoSessionResponse | null = null;
     let playerKind: "video" | "iframe" = "video";
+    // Why the camera did not open, as the server explained it (offline, refused channel).
+    let reason = "";
     try {
       // 808 devices go straight to the per-channel platform player.
       if (!is808) session = await createLiveVideoSession({
@@ -826,6 +828,7 @@ export default function LiveVideoStreaming({ embed = false }: LiveVideoStreaming
         channelLabel
       });
       const cameraUrl = String(session?.streamUrl ?? "").trim();
+      if (!cameraUrl) reason = String(session?.message ?? "").trim();
       if (session?.ok && session.available && cameraUrl && (!is808 || isCms808PlayerUrl(cameraUrl) || /[?&]jsession=/i.test(cameraUrl))) {
         playerKind = pickPlayerKind(cameraUrl);
       } else {
@@ -844,13 +847,18 @@ export default function LiveVideoStreaming({ embed = false }: LiveVideoStreaming
       session = session?.streamUrl ? session : null;
     }
 
+    if (session?.streamUrl && /\.m3u8(\?|$)/i.test(session.streamUrl) && !document.createElement("video").canPlayType("application/vnd.apple.mpegurl")) {
+      session = null;
+      reason = "This browser cannot play this live stream. Open Vivi in an up-to-date Chrome, Edge or Safari.";
+    }
+
     if (!session?.ok || !session.available || !session.streamUrl) {
       setStreamPopup((current) => {
         if (!current || current.assetId !== asset.id || current.channelNumber !== channelNumber) return current;
         return {
           ...current,
           status: "failed",
-          message: session?.message || "VIVI Telematics could not open a live stream for this channel."
+          message: session?.message || reason || "VIVI Telematics could not open a live stream for this channel."
         };
 
       });

@@ -1,9 +1,10 @@
-import { TrackeraxError, trackeraxGet, trackeraxPost, type TrackeraxCallOptions } from "./client";
+import { applyNotificationBinding } from "./alerts";
+import { TrackeraxError, trackeraxEditDevice, trackeraxGet, trackeraxPost, type TrackeraxCallOptions } from "./client";
 import { listTrackeraxDevices } from "./devices";
 import type { TrackeraxConfig } from "./secrets";
 
 /**
- * Puts a new Streamax device on TrackeraX, in the device group of its Vivi site. Vivi owns the hierarchy:
+ * Keeps a Streamax device on TrackeraX the same as its Vivi asset, in the device group of its Vivi site. Vivi owns the hierarchy:
  * TrackeraX groups have no levels, so the title carries the path and the stored id is what links the two.
  */
 export type SiteGroupStore = { get: () => Promise<string | null | undefined>; set: (groupId: string) => Promise<void> };
@@ -43,6 +44,23 @@ async function ensureSiteGroup(config: TrackeraxConfig, title: string, store: Si
   return id;
 }
 
+/** The device with this identifier. One identifier is one device, so a repeated save can never add a second. */
+export async function findStreamaxDevice(config: TrackeraxConfig, imei: string, options?: TrackeraxCallOptions): Promise<string> {
+  const found = await listTrackeraxDevices(config, { page: 1, limit: 500, search: imei }, options);
+  return found.devices.find((device) => device.platformImei.toLowerCase() === imei.toLowerCase())?.platformDeviceId ?? "";
+}
+
+/** Camera channels set on the device, so Vivi shows a button for each. 0 when the platform does not say. */
+export async function readStreamaxChannels(config: TrackeraxConfig, deviceId: string, options?: TrackeraxCallOptions): Promise<number> {
+  try {
+    const item = (await trackeraxGet(config, "/edit_device_data", { device_id: deviceId }, options)).item as Record<string, unknown> | undefined;
+    const channels = (Array.isArray(item?.camera_channels) ? item.camera_channels : []).map(Number).filter((n) => n >= 1 && n <= 8);
+    return channels.length ? Math.max(...channels) : 0;
+  } catch {
+    return 0;
+  }
+}
+
 export type StreamaxLink = { platformDeviceId: string; created: boolean };
 
 export async function commissionStreamaxDevice(
@@ -53,22 +71,28 @@ export async function commissionStreamaxDevice(
   const imei = text(input.asset.imei);
   if (!imei) throw new TrackeraxError("This device needs its unique identifier first.", 400);
 
-  // Already there (added by hand, or an earlier attempt that lost its answer): link it, change nothing.
-  const found = await listTrackeraxDevices(config, { page: 1, limit: 500, search: imei }, options);
-  const existing = found.devices.find((device) => device.platformImei.toLowerCase() === imei.toLowerCase());
-  if (existing) return { platformDeviceId: existing.platformDeviceId, created: false };
-
+  // Already there (added by hand, or an earlier attempt that lost its answer): link it and bring it up to date.
+  const existing = await findStreamaxDevice(config, imei, options);
   const groupId = await ensureSiteGroup(config, input.groupTitle, input.groupStore, options);
+  const shared = {
+    name: text(input.asset.registration) || text(input.asset.assetDescription) || imei,
+    group_id: Number(groupId),
+    plate_number: text(input.asset.registration),
+    device_model: input.deviceType
+  };
+  const update = async (deviceId: string): Promise<StreamaxLink> => {
+    await trackeraxEditDevice(config, deviceId, shared, options);
+    return { platformDeviceId: deviceId, created: false };
+  };
+  if (existing) return update(existing);
+
   const channels = Math.min(8, Math.max(1, Math.trunc(Number(input.asset.channelCount)) || 1));
-  const created = await trackeraxPost(
+  const addition = trackeraxPost(
     config,
     "/add_device",
     {
-      name: text(input.asset.registration) || text(input.asset.assetDescription) || imei,
+      ...shared,
       imei,
-      group_id: Number(groupId),
-      plate_number: text(input.asset.registration),
-      device_model: input.deviceType,
       has_camera: true,
       camera_channels: Array.from({ length: channels }, (_, index) => index + 1),
       // Required by the API; the values of its own documented example.
@@ -81,7 +105,21 @@ export async function commissionStreamaxDevice(
     },
     options
   );
-  const id = positive(created.id);
+  let id = "";
+  try {
+    id = positive((await addition).id);
+  } catch (error) {
+    // Two saves at once, or a lost answer: the device may be there now.
+    const added = await findStreamaxDevice(config, imei, options).catch(() => "");
+    if (!added) throw error;
+    return update(added);
+  }
   if (!id) throw new TrackeraxError("The Streamax server did not confirm the new device.", 502);
   return { platformDeviceId: id, created: true };
+}
+
+/** The asset is gone from Vivi: take the device out of its site group and switch off Vivi's alerts on it. */
+export async function releaseStreamaxDevice(config: TrackeraxConfig, deviceId: string, options?: TrackeraxCallOptions) {
+  await trackeraxEditDevice(config, deviceId, { group_id: 0 }, options);
+  await applyNotificationBinding(config, deviceId, [], options);
 }

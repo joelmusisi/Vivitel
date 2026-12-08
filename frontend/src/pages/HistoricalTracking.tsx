@@ -1,3 +1,4 @@
+import { buildMovingVehicleIcon } from "../utils/liveAssetMapIcon";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "../mapStyles";
 import ScheduleDateTimePicker from "../components/ScheduleDateTimePicker";
@@ -437,6 +438,7 @@ const defaultHistoryMapAssets: HistoryMapAsset[] = [];
 
 const headingToDegrees = (heading: string) => {
   const dir = heading.trim().toUpperCase();
+  if (dir && Number.isFinite(Number(dir))) return ((Number(dir) % 360) + 360) % 360;
   const lookup: Record<string, number> = {
     N: 0,
     NNE: 22.5,
@@ -837,23 +839,6 @@ const formatReplayDurationMs = (ms: number) => {
   if (hours > 0) return `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
   return `${minutes}:${String(seconds).padStart(2, "0")}`;
 };
-
-const buildHistoryReplayIcon = (headingDeg: number) =>
-  L.divIcon({
-    className: "history-replay-vehicle",
-    html: `<div style="width:44px;height:44px;display:flex;align-items:center;justify-content:center;filter:drop-shadow(0 3px 6px rgba(15,23,42,0.35));transform:rotate(${headingDeg.toFixed(1)}deg);">
-      <svg width="40" height="40" viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
-        <circle cx="20" cy="20" r="15.5" fill="#ffffff" stroke="#2563eb" stroke-width="2.6"/>
-        <path d="M20 6 L26 18 L20 15.4 L14 18 Z" fill="#1d4ed8" stroke="#ffffff" stroke-width="1"/>
-        <rect x="11.5" y="19.2" width="9.2" height="5.2" rx="1.2" fill="#2563eb"/>
-        <path d="M20.6 19.6h4.2l1.9 2.6v2.2h-6.1z" fill="#3b82f6"/>
-        <circle cx="14.4" cy="26.2" r="1.7" fill="#1e3a8a"/>
-        <circle cx="25.4" cy="26.2" r="1.7" fill="#1e3a8a"/>
-      </svg>
-    </div>`,
-    iconSize: [44, 44],
-    iconAnchor: [22, 22]
-  });
 
 const isMovingHistorySample = (data: any, speedNum: number): boolean => {
   if (Number.isFinite(speedNum) && speedNum > 0) return true;
@@ -5153,7 +5138,7 @@ export default function HistoricalTracking() {
                 url={baseLayers[mapLayer].url}
               />
               {historyMapAssetsData.map((asset) => (
-                <Marker key={asset.id} position={[asset.lat, asset.lng]} icon={historyAssetIcon}>
+                <Marker key={asset.id} position={[asset.lat, asset.lng]} icon={asset.status === "live" ? buildMovingVehicleIcon(headingToDegrees(asset.heading)) : historyAssetIcon}>
                   <Popup>
                     <div className="easytrack-popup">
                       <div className="easytrack-popup-title">Asset info</div>
@@ -5557,7 +5542,7 @@ export default function HistoricalTracking() {
               {tripReplayOpen && historyReplayPosition && (
                 <Marker
                   position={[historyReplayPosition.lat, historyReplayPosition.lng]}
-                  icon={buildHistoryReplayIcon(historyReplayPosition.heading)}
+                  icon={buildMovingVehicleIcon(historyReplayPosition.heading)}
                   zIndexOffset={2500}
                   interactive={false}
                 />

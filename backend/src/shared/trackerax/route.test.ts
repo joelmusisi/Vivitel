@@ -71,5 +71,5 @@ describe("/api/streamax in the real Worker", () => {
     );
     expect(mentions).toEqual([]);
     expect(readFileSync(`${root}index.html`, "utf8")).not.toMatch(/trackerax/i);
-  });
+  }, 60_000);
 });

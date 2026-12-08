@@ -228,8 +228,10 @@ describe("Worker wiring", () => {
     const source = readFileSync(new URL("../worker.ts", import.meta.url), "utf8");
     const start = source.indexOf("if (isOperationalD1Path(url.pathname)) {");
     expect(start).toBeGreaterThan(0);
-    const block = source.slice(start, start + 1500);
+    const block = source.slice(start, start + 2000);
     expect(block).toContain("authorizeOperationalRequest(");
+    // The asset hook reads and changes data too, so it also comes after the check.
+    expect(block.indexOf("if (!access.ok) return access.response;")).toBeLessThan(block.indexOf("planAssetChange("));
     expect(block).toContain("if (!access.ok) return access.response;");
     expect(block).not.toMatch(/useServiceKey:\s*!/);
     expect(block.indexOf("authorizeOperationalRequest(")).toBeLessThan(block.indexOf("proxyOperationalRequestToVps("));

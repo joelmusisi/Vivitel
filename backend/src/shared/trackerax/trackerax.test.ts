@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TRACKERAX_READ_PATHS, TRACKERAX_WRITE_PATHS, trackeraxGet, trackeraxPost, type TrackeraxFetch } from "./client";
+import { TRACKERAX_READ_PATHS, TRACKERAX_WRITE_PATHS, trackeraxEditDevice, trackeraxGet, trackeraxPost, type TrackeraxFetch } from "./client";
 import { mapTrackeraxDevice, mapTrackeraxLiveDevice } from "./devices";
 import { handleTrackeraxRequest } from "./handleRequest";
 import { isTrackeraxEnabled, readTrackeraxConfig } from "./secrets";
@@ -28,7 +28,7 @@ describe("settings", () => {
 
 describe("client", () => {
   it("only knows read calls and refuses anything else", async () => {
-    expect(TRACKERAX_READ_PATHS.every((path) => path.startsWith("/get_") || path === "/devices_groups")).toBe(true);
+    expect(TRACKERAX_READ_PATHS.every((path) => path.startsWith("/get_") || path === "/devices_groups" || path === "/edit_device_data")).toBe(true);
     expect(TRACKERAX_WRITE_PATHS).toEqual(["/add_device", "/devices_groups/store", "/add_alert", "/change_active_alert"]);
     let called = false;
     const fetchImpl: TrackeraxFetch = async () => {
@@ -37,6 +37,7 @@ describe("client", () => {
     };
     await expect(trackeraxGet(config, "/destroy_device" as any, { device_id: 1 }, { fetchImpl })).rejects.toThrow("not allowed");
     await expect(trackeraxPost(config, "/edit_device" as any, { id: 1 }, { fetchImpl })).rejects.toThrow("not allowed");
+    await expect(trackeraxEditDevice(config, "1/../2", { name: "x" }, { fetchImpl })).rejects.toThrow("not allowed");
     expect(called).toBe(false);
   });
 

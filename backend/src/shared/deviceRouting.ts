@@ -1,5 +1,4 @@
 import { placeDevice, type DevicePlatform } from "./devicePlatform";
-import { deviceTypeForAsset, type ResolveBinding } from "./devicePlatformReport";
 
 /**
  * Routes NEW devices by device type. Off unless DEVICE_ROUTING_ENABLED is "true".
@@ -18,14 +17,6 @@ export function routedPlatformForType(deviceType: unknown, region: string): Rout
 }
 
 type Row = Record<string, unknown>;
-
-export const routedPlatformForAsset = (input: {
-  asset: Row;
-  region: string;
-  groups: Row[];
-  deviceBindings: Row[];
-  resolveBinding: ResolveBinding;
-}) => routedPlatformForType(deviceTypeForAsset(input).deviceType, input.region);
 
 type Fetched = { ok: boolean; status: number; body: unknown };
 

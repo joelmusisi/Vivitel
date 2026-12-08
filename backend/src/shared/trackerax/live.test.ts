@@ -16,11 +16,12 @@ const PLAYLIST = [
 ].join("\n");
 
 /** Simulated platform: accepts a start, delivers video on the second status check. */
-const platform = (state: { start?: unknown; status?: (n: number) => unknown } = {}) => {
+const platform = (state: { deviceId?: number; start?: unknown; status?: (n: number) => unknown } = {}) => {
   let checks = 0;
   return (url: URL): Response | undefined => {
     if (url.origin !== PLATFORM) return undefined;
     const path = url.pathname.replace("/api/devices/42/", "");
+    if (url.pathname === "/api/get_devices_light") return json({ data: [{ id: state.deviceId ?? 42, imei: "00D203TEST" }], pagination: {} });
     if (path === "live_stream_start") return json(state.start ?? { ok: true });
     if (path === "live_stream_stop") return json({ ok: true });
     if (path.startsWith("live_stream_status/")) return json((state.status ?? ((n) => ({ segments: n > 1 ? 1 : 0, nak: null })))(++checks));
@@ -32,7 +33,7 @@ const platform = (state: { start?: unknown; status?: (n: number) => unknown } = 
 const run = (options: Partial<WorkerRunOptions>) =>
   runWorker(worker, { path: "/camera/live/session", host: "us.vivitelematics.ca", headers: { "x-api-key": API_KEY, "x-tenant-id": "a:b:c" }, env: ON, assets: [{ ...asset }], upstream: platform(), ...options });
 const open = (options: Partial<WorkerRunOptions> = {}) => run({ body: { assetId: "bus-1", channel: 1 }, ...options });
-const platformCalls = (calls: OutgoingCall[]) => calls.filter((call) => call.url.startsWith(PLATFORM)).map((call) => new URL(call.url).pathname.split("/42/")[1]);
+const platformCalls = (calls: OutgoingCall[]) => calls.filter((call) => call.url.startsWith(`${PLATFORM}/api/devices/`)).map((call) => new URL(call.url).pathname.split("/42/")[1]);
 /** The player sends no sign-in header. */
 const watch = (address: string, options: Partial<WorkerRunOptions> = {}) => run({ path: new URL(address).pathname, headers: {}, ...options });
 
@@ -55,6 +56,12 @@ describe("Streamax live video through Vivi", () => {
     const piece = await watch(new URL("seg-7.ts", session.body.streamUrl).toString());
     expect(piece.status).toBe(200);
     expect(piece.raw).toBe(new TextDecoder().decode(VIDEO));
+  });
+
+  it("opens no camera when the stored link is not this vehicle's device", async () => {
+    const session = await open({ upstream: platform({ deviceId: 43 }) });
+    expect(session.body).toMatchObject({ available: false, streamUrl: null });
+    expect(platformCalls(session.calls)).toEqual([]);
   });
 
   it("stores nothing for a live session", async () => {

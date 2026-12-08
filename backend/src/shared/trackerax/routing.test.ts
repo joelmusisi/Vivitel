@@ -39,6 +39,7 @@ const servers = (state: { alerts?: unknown; onTraccar?: boolean; onPlatform?: bo
     if (path === "/get_alerts") return json({ status: 1, items: { alerts: state.alerts === undefined ? [] : state.alerts } });
     if (path === "/add_alert" || path === "/change_active_alert") return json({ status: 1 });
     if (path === "/devices_groups") return json(state.groups ?? { pagination: { last_page: 1 } });
+    if (path === "/edit_device") return json({ status: 1 });
     if (path === "/devices_groups/store") return json({ status: 1, id: 5 });
     if (path === "/add_device") return json(state.addStatus ? { status: 0, errors: {} } : { status: 1, id: 42 }, state.addStatus ?? 200);
     return undefined;
@@ -99,11 +100,11 @@ describe("commissioning", () => {
     expect(result.raw).not.toMatch(/trackerax|secret-account-key/i);
   });
 
-  it("reuses the site's group, and links a device that is already there without changing it", async () => {
+  it("reuses the site's group, and links a device that is already there instead of adding it again", async () => {
     const reused = await commission("streamax", { upstream: servers({ groups: { 0: { id: 8, title: "US / Dealer / Org / Base / Depot" }, pagination: { last_page: 1 } } }) });
     expect(writes(reused.calls, PLATFORM).map((call) => new URL(call.url).pathname)).toEqual(["/api/add_device"]);
     const linked = await commission("streamax", { upstream: servers({ onPlatform: true }) });
-    expect(writes(linked.calls, PLATFORM)).toEqual([]);
+    expect(writes(linked.calls, PLATFORM).map((call) => new URL(call.url).pathname)).toEqual(["/api/devices_groups/store", "/api/edit_device"]);
     expect(linked.stored.platformDeviceId).toBe("9");
   });
 

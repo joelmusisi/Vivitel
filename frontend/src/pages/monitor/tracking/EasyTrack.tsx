@@ -1,3 +1,4 @@
+import { buildLiveAssetMapIcon } from "../../../utils/liveAssetMapIcon";
 import { useEffect, useMemo, useRef, useState } from "react";
 import "../../../mapStyles";
 import { MapContainer, Marker, Popup, TileLayer, useMap, useMapEvents } from "react-leaflet";
@@ -58,6 +59,7 @@ const mapCenter: [number, number] = [0.55, 32.45];
 
 const headingToDegrees = (heading: string) => {
   const dir = heading.trim().toUpperCase();
+  if (dir && Number.isFinite(Number(dir))) return ((Number(dir) % 360) + 360) % 360;
   const lookup: Record<string, number> = {
     N: 0,
     NNE: 22.5,
@@ -104,43 +106,13 @@ const getNetworkStatus = (asset: EasyAsset) => {
   return dotToNetwork(dot);
 };
 
-/** Same white/blue truck badge used on Live Tracking. */
+/** Same vehicle marker as Live Tracking. */
 const buildAssetIcon = (asset: EasyAsset) => {
   const network = getNetworkStatus(asset);
-  let borderColor = "#16a34a";
-  let statusDot = "#16a34a";
-  if (network === "parked") {
-    borderColor = "#94a3b8";
-    statusDot = "#94a3b8";
-  } else if (network === "offline") {
-    borderColor = "#800000";
-    statusDot = "#800000";
-  }
-
-  const svg = `<svg width='56' height='56' viewBox='0 0 56 56' xmlns='http://www.w3.org/2000/svg'>
-      <defs>
-        <filter id='shadow' x='-40%' y='-40%' width='180%' height='180%'>
-          <feDropShadow dx='0' dy='2' stdDeviation='1.8' flood-color='rgba(15,23,42,0.32)'/>
-        </filter>
-      </defs>
-      <g filter='url(#shadow)'>
-        <circle cx='28' cy='28' r='18' fill='#ffffff' stroke='${borderColor}' stroke-width='3'/>
-        <g transform='translate(15.5,18.5)'>
-          <rect x='1' y='7.5' width='11.5' height='5.8' rx='1.4' fill='#2563eb' stroke='#1d4ed8' stroke-width='1'/>
-          <path d='M12.5 8h4.8l2.2 3v2.8h-9z' fill='#3b82f6' stroke='#1d4ed8' stroke-width='1' stroke-linejoin='round'/>
-          <circle cx='4.2' cy='15.2' r='2.1' fill='#1e40af'/>
-          <circle cx='16.8' cy='15.2' r='2.1' fill='#1e40af'/>
-          <path d='M2 6.8V5.2h5.4V6.8' fill='none' stroke='#1d4ed8' stroke-width='1.3' stroke-linecap='round'/>
-        </g>
-        <circle cx='13' cy='42' r='5.2' fill='${statusDot}' stroke='#ffffff' stroke-width='2'/>
-      </g>
-    </svg>`;
-
-  return L.icon({
-    iconUrl: `data:image/svg+xml;base64,${btoa(svg)}`,
-    iconSize: [56, 56],
-    iconAnchor: [28, 28],
-    popupAnchor: [0, -24]
+  return buildLiveAssetMapIcon({
+    status: network === "live" ? "online" : network === "parked" ? "warning" : "offline",
+    showDirectionArrow: network === "live",
+    headingDeg: headingToDegrees(String(asset.heading ?? ""))
   });
 };
 

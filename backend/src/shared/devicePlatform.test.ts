@@ -35,7 +35,7 @@ describe("placeDevice", () => {
 
   it("changes the platform of only these names in Vivi's built-in device list", () => {
     const moved = traccarMobileDevices.filter((name) => placeDevice(name, "us")?.platform !== "traccar");
-    expect(moved.sort()).toEqual(["JT808", "VIVI Vision A1", "VIVI Vision A1+"]);
+    expect(moved.sort()).toEqual(["JT808", "Streamax", "Streamax AD Plus", "VIVI Vision A1", "VIVI Vision A1+"]);
   });
 
   it("has names that are safe to show", () => {

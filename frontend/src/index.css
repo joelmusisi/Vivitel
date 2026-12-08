@@ -18743,11 +18743,6 @@ label.vivi-required-missing select,
   max-width: min(360px, calc(100% - 32px));
 }
 
-.history-replay-vehicle {
-  background: transparent !important;
-  border: 0 !important;
-}
-
 .history-notification-popup {
   min-width: 290px;
   max-width: 360px;

@@ -4,10 +4,13 @@ import type { TrackeraxConfig } from "./secrets";
  * The only TrackeraX reads Vivi makes. TrackeraX also deletes and changes things over GET
  * (for example /destroy_device), so "GET only" is not enough: every path must be listed here.
  */
-export const TRACKERAX_READ_PATHS = ["/get_devices_light", "/get_devices_latest", "/get_devices_map", "/devices_groups", "/get_alerts"] as const;
+export const TRACKERAX_READ_PATHS = ["/get_devices_light", "/get_devices_latest", "/get_devices_map", "/devices_groups", "/get_alerts", "/edit_device_data"] as const;
 export type TrackeraxReadPath = (typeof TRACKERAX_READ_PATHS)[number];
 
-/** The only changes: add a device, group or alert, and switch an alert on or off. Vivi never deletes there. */
+/**
+ * The only changes: add a device, group or alert, and switch an alert on or off. `trackeraxEditDevice` changes
+ * a device. Vivi never deletes there: a deleted device loses its history for good.
+ */
 export const TRACKERAX_WRITE_PATHS = ["/add_device", "/devices_groups/store", "/add_alert", "/change_active_alert"] as const;
 export type TrackeraxWritePath = (typeof TRACKERAX_WRITE_PATHS)[number];
 
@@ -126,6 +129,19 @@ export async function trackeraxPost(
 ): Promise<Record<string, unknown>> {
   if (!TRACKERAX_WRITE_PATHS.includes(path)) throw notAllowed();
   return asObject(await call(config, path, {}, payload, options));
+}
+
+export type TrackeraxDeviceFields = { name?: string; plate_number?: string; device_model?: string; group_id?: number };
+
+/** Changes only the given fields of a device. Its other settings (cameras, icons, limits) stay as they are. */
+export async function trackeraxEditDevice(
+  config: TrackeraxConfig,
+  deviceId: string,
+  fields: TrackeraxDeviceFields,
+  options: TrackeraxCallOptions = {}
+): Promise<void> {
+  if (!/^\d+$/.test(deviceId)) throw notAllowed();
+  await call(config, "/edit_device", { device_id: deviceId }, fields, options);
 }
 
 const DEVICE_READ = /^live_stream_status\/[1-8]$/;
