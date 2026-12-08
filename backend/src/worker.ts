@@ -6771,7 +6771,8 @@ async function resolvePreferredConfigurationGroupForSite(
   const siteGroups = groups.filter((group) => {
     const groupSite = normalizeConfigGroupKey((group as any).site);
     if (groupSite !== normalizeConfigGroupKey(site)) return false;
-    return !isDefaultConfigurationGroupRef((group as any).id) && !isDefaultConfigurationGroupRef((group as any).name);
+    // A renamed default group keeps the id "default-group" but is a real group of this site.
+    return !isDefaultConfigurationGroupRef((group as any).name);
   });
   return siteGroups.length === 1 ? siteGroups[0] : null;
 }

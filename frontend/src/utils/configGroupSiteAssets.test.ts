@@ -54,6 +54,19 @@ describe("configGroupSiteAssets", () => {
     expect(listed.map((row) => row.registration).sort()).toEqual(["A", "B", "C"]);
   });
 
+  it("keeps vehicles in a renamed default group when the site gets a second group", () => {
+    const trucks = { id: "default-group", name: "Mulu_Transport_Fuel_Test_Group", site: "MMULU COMPANY" };
+    const cameras = { id: "cfg-1", name: "MMULU_Streamax_Cameras", site: "MMULU COMPANY" };
+    const named = { site: "MMULU COMPANY", configGroup: "default-group", configurationGroup: trucks.name };
+    const unnamed = { site: "MMULU COMPANY", configGroup: "default-group" };
+    expect(resolvePreferredConfigGroupForSite([trucks, cameras], "MMULU COMPANY")).toBeNull();
+    expect(listAssetsForConfigGroup(cameras, [named, unnamed], [trucks, cameras])).toEqual([]);
+    expect(listAssetsForConfigGroup(trucks, [named, unnamed], [trucks, cameras])).toEqual([named, unnamed]);
+    // The compile path may not have the list of groups.
+    expect(listAssetsForConfigGroup(cameras, [named])).toEqual([]);
+    expect(countAssetsForConfigGroups([trucks, cameras], [named, unnamed]).get("cfg-1")).toBe(0);
+  });
+
   it("counts by both group id and name", () => {
     const assets = [
       { site: "MMULU COMPANY", configGroup: "mulu-fuel-group" },

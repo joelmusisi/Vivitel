@@ -19,6 +19,15 @@ export function isDefaultConfigGroupRef(value: unknown): boolean {
   return !key || key === "default" || key === "default-group" || key === "default group";
 }
 
+/**
+ * The automatic "Default" group. A group that was given its own name and a site is a real one, even when its
+ * id is still "default-group" (the first group of a database can be a renamed default).
+ */
+export function isPlaceholderConfigGroup(group: ConfigGroupLike): boolean {
+  if (isDefaultConfigGroupRef(group.name)) return true;
+  return isDefaultConfigGroupRef(group.id) && !normalize(String(group.site ?? ""));
+}
+
 export function readAssetConfigGroupRef(asset: AssetConfigGroupLike): string {
   return String(asset.configGroup ?? asset.configurationGroup ?? "").trim();
 }
@@ -38,8 +47,12 @@ export function assetMatchesConfigGroupRef(
 }
 
 /** True when the asset is on Default / empty — safe to auto-join a site group. */
-export function assetConfigGroupIsUnassignedOrDefault(asset: AssetConfigGroupLike): boolean {
-  return isDefaultConfigGroupRef(readAssetConfigGroupRef(asset));
+export function assetConfigGroupIsUnassignedOrDefault(asset: AssetConfigGroupLike, allGroups: ConfigGroupLike[] = []): boolean {
+  const ref = readAssetConfigGroupRef(asset);
+  if (!isDefaultConfigGroupRef(ref)) return false;
+  // The group's name is stored too: an asset that names a group was assigned to it.
+  if (!isDefaultConfigGroupRef(asset.configurationGroup)) return false;
+  return !ref || !allGroups.some((group) => normalize(String(group.id ?? "")) === normalize(ref) && !isPlaceholderConfigGroup(group));
 }
 
 export function listConfigGroupsForSite<T extends ConfigGroupLike>(groups: T[], site: string): T[] {
@@ -56,9 +69,7 @@ export function resolvePreferredConfigGroupForSite<T extends ConfigGroupLike>(
   groups: T[],
   site: string
 ): T | null {
-  const siteGroups = listConfigGroupsForSite(groups, site).filter(
-    (group) => !isDefaultConfigGroupRef(group.id) && !isDefaultConfigGroupRef(group.name)
-  );
+  const siteGroups = listConfigGroupsForSite(groups, site).filter((group) => !isPlaceholderConfigGroup(group));
   if (siteGroups.length === 1) return siteGroups[0];
   return null;
 }
@@ -87,13 +98,20 @@ export function listAssetsForConfigGroup<T extends AssetConfigGroupLike>(
     const assetSite = String(asset.site ?? "").trim();
     if (normalize(assetSite) !== normalize(site)) return false;
     if (assetMatchesConfigGroupRef(asset, group)) return true;
-    if (groupIsPreferred && assetConfigGroupIsUnassignedOrDefault(asset)) return true;
+    // "default-group" with another group's name: the name says where the asset belongs.
+    if (
+      isDefaultConfigGroupRef(readAssetConfigGroupRef(asset))
+      && !isDefaultConfigGroupRef(asset.configurationGroup)
+      && normalize(String(asset.configurationGroup)) === normalize(String(group.name ?? ""))
+    ) {
+      return true;
+    }
+    if (groupIsPreferred && assetConfigGroupIsUnassignedOrDefault(asset, allGroups)) return true;
     // When allGroups is empty (compile path without catalog), still pull Default/empty
     // site assets into any non-default site-scoped group so newly added assets compile.
     if (
       allGroups.length === 0
-      && !isDefaultConfigGroupRef(group.id)
-      && !isDefaultConfigGroupRef(group.name)
+      && !isPlaceholderConfigGroup(group)
       && assetConfigGroupIsUnassignedOrDefault(asset)
     ) {
       return true;

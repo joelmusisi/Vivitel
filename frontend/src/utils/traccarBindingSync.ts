@@ -1293,7 +1293,7 @@ export async function syncDeviceBindingForConfigGroup(
     libraryItems
   );
   // Standalone CMSV6 cameras are configured on CMSV6; never push them to Traccar.
-  const groupAssets = listConfigGroupSiteAssets(group, assets ?? (await getAssetsFromApi<any>())).filter(
+  const groupAssets = listConfigGroupSiteAssets(group, assets ?? (await getAssetsFromApi<any>()), await getConfigurationGroups<ConfigGroupRecord>().catch(() => [])).filter(
     (asset) => !cmsv6StandaloneBypassesTraccar(asset)
   );
   const deviceType = String(binding.deviceType ?? "").trim().toLowerCase();
