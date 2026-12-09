@@ -7,6 +7,7 @@ import { activateDemoAccount, canForAction, canForPath, getTenantId, isOwnSuppor
 import { showToast } from "../../../utils/toast";
 import { USERS_PATH } from "./paths";
 import { formatLastLogin, rbacApiJson, recoverUserAdminTenantId } from "./rbacApi";
+import { readUserList, saveUserList } from "./userListCache";
 import type { RbacGroup, RbacUser } from "./types";
 import "../../../index.css";
 import "../../../components/demo/TrialBanner.css";
@@ -29,9 +30,13 @@ export default function UsersListPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
-  const [users, setUsers] = useState<RbacUser[]>([]);
-  const [groups, setGroups] = useState<RbacGroup[]>([]);
-  const [groupUsers, setGroupUsers] = useState<{ groupId: string; userId: string }[]>([]);
+  // The last list of this database shows at once; the fresh one replaces it when it arrives.
+  const shown = readUserList(String(recoverUserAdminTenantId() || getTenantId() || tenantId || "").trim());
+  const [users, setUsers] = useState<RbacUser[]>(shown?.users ?? []);
+  const [groups, setGroups] = useState<RbacGroup[]>((shown?.groups ?? []) as RbacGroup[]);
+  const [groupUsers, setGroupUsers] = useState<{ groupId: string; userId: string }[]>(
+    (shown?.groupUsers ?? []) as { groupId: string; userId: string }[]
+  );
   const [filter, setFilter] = useState<Filter>("all");
   const [page, setPage] = useState(1);
   const [menuId, setMenuId] = useState("");
@@ -39,8 +44,14 @@ export default function UsersListPage() {
   const reload = async () => {
     setBusy(true);
     setError(null);
+    const activeTenant = String(recoverUserAdminTenantId() || getTenantId() || tenantId || "").trim();
+    const cached = readUserList(activeTenant);
+    if (cached) {
+      setUsers(cached.users);
+      setGroups(cached.groups as RbacGroup[]);
+      setGroupUsers(cached.groupUsers as { groupId: string; userId: string }[]);
+    }
     try {
-      const activeTenant = String(recoverUserAdminTenantId() || getTenantId() || tenantId || "").trim();
       if (!activeTenant || activeTenant.split(":").filter(Boolean).length < 3) {
         setUsers([]);
         setError("Select a database to load users.");
@@ -50,9 +61,16 @@ export default function UsersListPage() {
         rbacApiJson("/rbac/users", { method: "GET" }, { tenantRequired: true, tenantId: activeTenant }),
         rbacApiJson("/rbac/security-groups", { method: "GET" }, { tenantId: activeTenant }).catch(() => null)
       ]);
-      setUsers(Array.isArray(body?.users) ? (body.users as RbacUser[]) : []);
-      setGroups(Array.isArray(groupsBody?.groups) ? (groupsBody.groups as RbacGroup[]) : []);
-      setGroupUsers(Array.isArray(groupsBody?.groupUsers) ? groupsBody.groupUsers : []);
+      const fresh = {
+        users: Array.isArray(body?.users) ? (body.users as RbacUser[]) : [],
+        groups: Array.isArray(groupsBody?.groups) ? (groupsBody.groups as RbacGroup[]) : [],
+        groupUsers: Array.isArray(groupsBody?.groupUsers) ? groupsBody.groupUsers : []
+      };
+      setUsers(fresh.users);
+      setGroups(fresh.groups);
+      setGroupUsers(fresh.groupUsers);
+      // Without its security groups the list is not complete: keep the earlier copy then.
+      if (groupsBody) saveUserList(activeTenant, fresh);
     } catch (e: any) {
       const raw = String(e?.message ?? e);
       const looksLikeWorkerCrash = /error code:\s*1101|worker threw exception|internal server error/i.test(raw);
@@ -61,7 +79,7 @@ export default function UsersListPage() {
           ? "Unable to load users from the API (worker error). Refresh once, or switch database and try again."
           : raw
       );
-      setUsers([]);
+      if (!cached) setUsers([]);
     } finally {
       setBusy(false);
     }

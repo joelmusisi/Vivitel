@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { canForPath, getCachedPrincipal } from "../../../utils/api";
 import { buildUserRolePickerOptions, isStandardRoleName, sortRolesByPrivilege, STANDARD_ROLES } from "../../../utils/standardRoles";
 import {
@@ -16,7 +16,6 @@ import PickListDialog from "./PickListDialog";
 import { permissionsOfGroup, placeName } from "./groupPermissions";
 import { parseUserAdminRoute, USERS_PATH } from "./paths";
 import {
-  formatLastLogin,
   isDuplicateUserEmailError,
   parseIdList,
   pickRbacUserFromResponse,
@@ -33,10 +32,10 @@ import { assignmentToScopes, scopesToAssignment, type SiteAssignment } from "./s
 import { useHierarchy } from "./useHierarchy";
 import { resolveEditSaveTenantId, scopesOutsideTree } from "./userAssignmentScope";
 import type { GroupGrantRow, GroupScopeRow, RbacGroup, RbacRole, RbacUser } from "./types";
+import { cachedUser } from "./userListCache";
 import "../../../index.css";
 
 type Tab = "details" | "permissions";
-type SimilarAccount = { id: string; name: string; email: string; lastLoginAt?: string | null; siteNames?: string[] };
 
 const withoutRegion = (id: string) => String(id ?? "").trim().replace(/^region:[^:]+:/, "");
 const json = (method: string, body: unknown): RequestInit => ({
@@ -58,10 +57,18 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
 
   const [tab, setTab] = useState<Tab>("details");
   const [ready, setReady] = useState(mode === "create");
+  // The Users list already holds this person: show them at once, editable when the full record is in.
+  const preview = mode === "edit" ? cachedUser(tenantId, editingId) : null;
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [dialog, setDialog] = useState<"places" | "groups" | null>(null);
-  const [draft, setDraft] = useState({ name: "", email: "", status: "", roleId: "", sendInvite: mode === "create" });
+  const [draft, setDraft] = useState({
+    name: preview?.name ?? "",
+    email: preview?.email ?? "",
+    status: String(preview?.status ?? "").toLowerCase(),
+    roleId: String(preview?.assignedRoleId ?? "").trim(),
+    sendInvite: mode === "create"
+  });
   const [loadedStatus, setLoadedStatus] = useState("");
   const [isTrial, setIsTrial] = useState(false);
   const [scopes, setScopes] = useState<string[]>([]);
@@ -74,7 +81,6 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
   /** Null until the stored groups are known: a save then leaves them as they are. */
   const [groupIds, setGroupIds] = useState<string[] | null>(mode === "create" ? [] : null);
   const [groupGrants, setGroupGrants] = useState<GroupGrantRow[]>([]);
-  const [similarAccounts, setSimilarAccounts] = useState<SimilarAccount[]>([]);
   const storedSitesRef = useRef<SiteAssignment[]>([]);
 
   const { dealers, tree, nodes, loading } = useHierarchy(tenantId);
@@ -103,27 +109,37 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
         await rbacApiJson(`/rbac/users?userId=${encodeURIComponent(editingId)}`, { method: "GET" }, { tenantId: onTenant || undefined }),
         editingId
       );
+    const readAssignments = (onTenant: string) =>
+      rbacApiJson(
+        `/rbac/assignments?userId=${encodeURIComponent(editingId)}`,
+        { method: "GET" },
+        { tenantRequired: true, tenantId: onTenant }
+      ).catch(() => null);
     (async () => {
       try {
-        let record: RbacUser | null = await readUser(tenantId);
+        // Asked together: the user and what they hold on the open database.
+        const [first, openAssignments] = await Promise.all([readUser(tenantId), readAssignments(tenantId)]);
+        let record: RbacUser | null = first;
         if (!record) throw new Error("Unable to load this user. Open Users and try Edit again.");
         const own = Array.isArray(record.ownTenantIds)
           ? record.ownTenantIds
           : parseIdList(record.assignedTenantIds ?? record.assignedTenantId ?? "");
         const sites = (record.siteAssignments ?? []).map((row) => ({ ...row, tenantId: withoutRegion(row.tenantId) }));
         const home = own[0] || tenantId;
-        // Opened from a database this user has no role on: read the role from their own database.
-        if (!String(record.assignedRoleId ?? "").trim() && own.length && home !== tenantId) {
-          record = (await readUser(home).catch(() => null)) ?? record;
-        }
-        const readAssignments = (onTenant: string) =>
-          rbacApiJson(
-            `/rbac/assignments?userId=${encodeURIComponent(editingId)}`,
-            { method: "GET" },
-            { tenantRequired: true, tenantId: onTenant }
-          ).catch(() => null);
         // Roles are kept on the user's own database, security groups on the open one.
-        const [onHome, onOpen] = await Promise.all([readAssignments(home), home === tenantId ? null : readAssignments(tenantId)]);
+        let onHome = openAssignments;
+        let onOpen = null;
+        if (home !== tenantId) {
+          // Opened from a database this user has no role on: read the role from their own database.
+          const needsRole = !String(record.assignedRoleId ?? "").trim() && own.length > 0;
+          const [homeRecord, homeAssignments] = await Promise.all([
+            needsRole ? readUser(home).catch(() => null) : null,
+            readAssignments(home)
+          ]);
+          record = homeRecord ?? record;
+          onHome = homeAssignments;
+          onOpen = openAssignments;
+        }
         if (cancelled) return;
         const groupSource = home === tenantId ? onHome : onOpen;
         const roleId = String(record.assignedRoleId ?? "").trim();
@@ -158,27 +174,6 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
       cancelled = true;
     };
   }, [mode, editingId, tenantId]);
-
-  // Warn when another account has the same mailbox name on a different domain (x@a.com vs x@a.ca):
-  // the person may sign in with that one and never see this account's changes.
-  useEffect(() => {
-    const email = draft.email.trim();
-    if (!email.includes("@") || !tenantId) {
-      setSimilarAccounts([]);
-      return;
-    }
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      const query = `email=${encodeURIComponent(email)}${editingId ? `&excludeId=${encodeURIComponent(editingId)}` : ""}`;
-      rbacApiJson(`/rbac/users/similar?${query}`, { method: "GET" }, { tenantId })
-        .then((body) => !cancelled && setSimilarAccounts(Array.isArray(body?.accounts) ? body.accounts : []))
-        .catch(() => !cancelled && setSimilarAccounts([]));
-    }, 400);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [draft.email, editingId, tenantId]);
 
   const picked = useMemo(() => {
     const inTree = scopesToAssignment(scopes, dealers);
@@ -416,7 +411,9 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
                 {saveError}
               </div>
             ) : null}
-            {!ready ? (
+            <fieldset className="rbac-editor-fieldset" disabled={!ready} aria-busy={!ready}>
+            {!ready && preview && !saveError ? <div className="rbac-field-note">Loading access and permissions…</div> : null}
+            {!ready && !preview ? (
               saveError ? null : <div className="admin-empty">Loading…</div>
             ) : tab === "details" ? (
               <>
@@ -434,19 +431,6 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
                     </span>
                     <input type="email" value={draft.email} onChange={(e) => setDraft((c) => ({ ...c, email: e.target.value }))} />
                   </label>
-                  {similarAccounts.length ? (
-                    <div className="user-editor-similar rbac-field--full" role="status">
-                      <strong>Similar accounts found</strong>
-                      <span>Make sure you are changing the account this person signs in with.</span>
-                      {similarAccounts.map((account) => (
-                        <Link key={account.id} to={`${USERS_PATH}/edit/${encodeURIComponent(account.id)}`}>
-                          {account.name || account.email} ({account.email})
-                          {account.siteNames?.length ? ` · ${account.siteNames.join(", ")}` : ""}
-                          {` · last sign-in ${account.lastLoginAt ? formatLastLogin(account.lastLoginAt) : "never"}`}
-                        </Link>
-                      ))}
-                    </div>
-                  ) : null}
                   <div className="rbac-field rbac-field--full">
                     <span>
                       Organisation group {groupsGiveAccess ? null : <em>*</em>}
@@ -578,6 +562,7 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
                 </div>
               </>
             )}
+            </fieldset>
           </div>
         </div>
       </section>

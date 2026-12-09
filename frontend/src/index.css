@@ -13963,21 +13963,11 @@ label.vivi-required-missing select,
 }
 
 /* ---- User admin: user editor fills the page, details beside allocation ---- */
-.user-editor-similar {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 10px 12px;
-  border: 1px solid rgba(217, 119, 6, 0.45);
-  border-radius: 10px;
-  background: #fffbeb;
-  color: #78350f;
-  font-size: 0.86rem;
-}
-
-.user-editor-similar a {
-  color: #92400e;
-  font-weight: 600;
+.rbac-editor-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
 }
 
 .admin-allocation-summary {

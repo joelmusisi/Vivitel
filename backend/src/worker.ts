@@ -6895,7 +6895,8 @@ async function readRolePermissionFingerprint(env: Env, tenantId: string, roleId:
   return (rows.results ?? []).map((row) => String(row.k ?? "")).sort().join("|");
 }
 
-async function listRbacUserRowsForTenant(env: Env, tenantId: string): Promise<Record<string, unknown>[]> {
+/** With onlyUserId, only that person is read: opening one user must not read the whole database. */
+async function listRbacUserRowsForTenant(env: Env, tenantId: string, onlyUserId = ""): Promise<Record<string, unknown>[]> {
   const scopedTenant = normalizeId(tenantId);
   if (!scopedTenant) return [];
   const parts = scopedTenant.split(":").map((p) => normalizeId(p)).filter(Boolean);
@@ -6945,16 +6946,17 @@ async function listRbacUserRowsForTenant(env: Env, tenantId: string): Promise<Re
             OR (?2 != '' AND (rbac_user_roles.tenant_id = ?2 OR rbac_user_roles.tenant_id LIKE ?3))
          GROUP BY rbac_user_roles.user_id
        ) ur ON ur.user_id = scope.user_id
-       LEFT JOIN rbac_roles rr ON rr.id = ur.role_id AND (rr.tenant_id = ?1 OR rr.tenant_id = ?2 OR rr.tenant_id LIKE ?3)`
+       LEFT JOIN rbac_roles rr ON rr.id = ur.role_id AND (rr.tenant_id = ?1 OR rr.tenant_id = ?2 OR rr.tenant_id LIKE ?3)
+       WHERE ?4 = '' OR scope.user_id = ?4`
     )
-    .bind(scopedTenant, dbId || "", likeSuffix)
+    .bind(scopedTenant, dbId || "", likeSuffix, normalizeId(onlyUserId))
     .all<Record<string, unknown>>();
 
   const assignments = Array.isArray(rows.results) ? rows.results : [];
   // People who reach this database through a security group kept in another one.
   const listed = new Set(assignments.map((row) => String(row.id ?? "")));
   for (const { userId } of await readGroupMembersForTenant(env.VIVI_D1, scopedTenant)) {
-    if (listed.has(userId)) continue;
+    if (listed.has(userId) || (onlyUserId && userId !== normalizeId(onlyUserId))) continue;
     listed.add(userId);
     assignments.push({ id: userId, assignedTenantId: scopedTenant, assignedTenantIds: scopedTenant });
   }
@@ -12180,10 +12182,14 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           if (!tenantId) return badRequest("tenant is required (x-tenant-id or ?tenant=)");
           // Do not seed roles on list — that previously burned Worker CPU with hundreds of D1 writes
           // and returned Cloudflare 1101, which made the users list appear empty in the UI.
-          try {
-            await backfillLegacyUserTenantMembership(env, tenantId);
-          } catch {
-            // Best-effort repair; listing still uses UNION of membership sources below.
+          const requestedUserId = normalizeId(url.searchParams.get("userId") || url.searchParams.get("id"));
+          // The repair covers the whole database: run it for the list, not each time one user is opened.
+          if (!requestedUserId) {
+            try {
+              await backfillLegacyUserTenantMembership(env, tenantId);
+            } catch {
+              // Best-effort repair; listing still uses UNION of membership sources below.
+            }
           }
           const access = await requireUserAdminList(request, env, tenantId, "/Control/user-admin/users", ["/Control/user-admin/security-groups"]);
           if (access) return access;
@@ -12191,12 +12197,11 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           if (!actor) return unauthorized();
           // Listing never grants access. (Attaching unassigned accounts to whichever database the
           // admin was viewing gave users databases nobody allocated to them.)
-          const requestedUserId = normalizeId(url.searchParams.get("userId") || url.searchParams.get("id"));
           if (requestedUserId) {
             if (!(await canActorSeeUserInTenant(env, tenantId, actor, requestedUserId))) return unauthorized();
             let row: Record<string, unknown> | null = null;
             try {
-              const source = await listRbacUserRowsForTenant(env, tenantId);
+              const source = await listRbacUserRowsForTenant(env, tenantId, requestedUserId);
               row =
                 source.find((item) => normalizeId((item as { id?: unknown }).id) === requestedUserId) ?? null;
             } catch {
