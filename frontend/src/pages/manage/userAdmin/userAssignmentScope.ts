@@ -1,71 +1,31 @@
-import { uniqStrings } from "./rbacApi";
-import type { DatabaseOption, SiteOption } from "./types";
+import { scopeKey, type SiteAssignment } from "./scopeTree";
+import type { Dealer } from "./types";
 
-export type AssignmentPickerFlags = {
-  showAssignDealer: boolean;
-  showAssignOrganisation: boolean;
-  showAssignDatabase: boolean;
-};
+export type OutsideScope = { key: string; tenantId: string; siteId: string; siteName: string };
 
-export function filterDatabasesForAssignee(
-  allDbs: DatabaseOption[],
-  selectedDealerIds: string[],
-  selectedOrgIds: string[],
-  flags: AssignmentPickerFlags
-): DatabaseOption[] {
-  return allDbs.filter((db) => {
-    if (flags.showAssignDealer && selectedDealerIds.length && !selectedDealerIds.includes(db.dealerId)) return false;
-    if (flags.showAssignOrganisation && selectedOrgIds.length && !selectedOrgIds.includes(db.orgId)) return false;
-    return true;
-  });
-}
-
-export function filterSitesForAssignee(
-  allSites: SiteOption[],
-  selectedDealerIds: string[],
-  selectedOrgIds: string[],
-  selectedDbIds: string[],
-  flags: AssignmentPickerFlags
-): SiteOption[] {
-  return allSites.filter((site) => {
-    if (flags.showAssignDealer) {
-      if (!selectedDealerIds.length) return false;
-      if (!selectedDealerIds.includes(site.dealerId)) return false;
+/** Stored places that are not in the loaded hierarchy: outside this editor's view, or since deleted. */
+export function scopesOutsideTree(scopes: string[], dealers: Dealer[], stored: SiteAssignment[]): OutsideScope[] {
+  const known = new Set<string>();
+  for (const dealer of dealers) {
+    known.add(dealer.id);
+    for (const org of dealer.organisations ?? []) {
+      known.add(`${dealer.id}:${org.id}`);
+      for (const database of org.databases ?? []) {
+        const tenantId = `${dealer.id}:${org.id}:${database.id}`;
+        known.add(tenantId);
+        for (const site of database.sites ?? []) known.add(scopeKey(tenantId, site.id));
+      }
     }
-    if (flags.showAssignOrganisation) {
-      if (!selectedOrgIds.length) return false;
-      if (!selectedOrgIds.includes(site.orgId)) return false;
-    }
-    if (flags.showAssignDatabase && selectedDbIds.length && !selectedDbIds.includes(site.dbId)) return false;
-    return true;
-  });
-}
-
-export function collectAssignmentTenantIds(input: {
-  selectedTenantIds: string[];
-  siteTenantIds: string[];
-  dealerScopedTenantIds: string[];
-  orgScopedTenantIds: string[];
-  selectedDealerIds: string[];
-  selectedOrgIds: string[];
-  flags: AssignmentPickerFlags;
-  fallbackTenantId?: string;
-}): string[] {
-  const impliedFromDealers =
-    !input.flags.showAssignDatabase && input.selectedDealerIds.length ? input.dealerScopedTenantIds : [];
-  const impliedFromOrgs =
-    input.flags.showAssignOrganisation && !input.flags.showAssignDatabase && input.selectedOrgIds.length
-      ? input.orgScopedTenantIds
-      : [];
-  const ids = uniqStrings([
-    ...input.selectedTenantIds,
-    ...input.siteTenantIds,
-    ...impliedFromDealers,
-    ...impliedFromOrgs
-  ]);
-  if (ids.length) return ids;
-  const fallback = String(input.fallbackTenantId ?? "").trim();
-  return fallback ? [fallback] : [];
+  }
+  return scopes
+    .filter((key) => !known.has(key))
+    .map((key) => {
+      const [tenantId, siteId = ""] = key.split("|");
+      const siteName = stored.find((row) => row.tenantId === tenantId && row.siteId === siteId)?.siteName ?? "";
+      return { key, tenantId, siteId, siteName };
+    })
+    // Legacy flat ids ("default", "west-africa") are not full database paths; the server rejects them.
+    .filter((row) => row.tenantId.split(":").filter((part) => part.trim()).length >= 3);
 }
 
 export function resolveEditSaveTenantId(input: {

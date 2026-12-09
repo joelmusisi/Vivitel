@@ -1,3 +1,4 @@
+import { readGroupMembersForTenant } from "./securityGroupAccess";
 import { isLocationAlertType, resolveUserAlertDeliveryFromPayload, type UserAlertDelivery } from "./notificationAlertDelivery";
 import { locationRulesForEvent, readLocationAlertScope, type LocationAlertScope } from "./locationAlertRules";
 import {
@@ -245,7 +246,10 @@ async function listAlertRecipients(env: UserAlertDispatchEnv, tenantId: string, 
   const members = await env.VIVI_D1.prepare(`SELECT user_id AS userId FROM rbac_user_tenants WHERE tenant_id = ?1`)
     .bind(tenantId)
     .all<{ userId?: string }>();
-  const memberUsers = await readRbacUsersByIds(env.VIVI_D1, (members.results ?? []).map((row) => row?.userId));
+  // Security groups add people and sites to the ones given on each user.
+  const directUserIds = new Set((members.results ?? []).map((row) => String(row?.userId ?? "").trim()).filter(Boolean));
+  const groupMembers = await readGroupMembersForTenant(env.VIVI_D1, tenantId);
+  const memberUsers = await readRbacUsersByIds(env.VIVI_D1, [...directUserIds, ...groupMembers.map((row) => row.userId)]);
   const users = {
     results: [...memberUsers.values()]
       .filter((user) => user.status.toLowerCase() === "active")
@@ -258,6 +262,7 @@ async function listAlertRecipients(env: UserAlertDispatchEnv, tenantId: string, 
     .bind(tenantId)
     .all<{ userId?: string; siteName?: string }>();
 
+  const wholeDatabaseUsers = new Set(groupMembers.filter((row) => !row.siteId).map((row) => row.userId));
   const sitesByUser = new Map<string, Set<string>>();
   for (const row of siteRows.results ?? []) {
     const userId = String((row as any)?.userId ?? "").trim();
@@ -265,6 +270,13 @@ async function listAlertRecipients(env: UserAlertDispatchEnv, tenantId: string, 
     if (!userId) continue;
     if (!sitesByUser.has(userId)) sitesByUser.set(userId, new Set());
     if (siteName) sitesByUser.get(userId)!.add(siteName);
+  }
+
+  // Someone who has the whole database on their own account is not narrowed by a site from a group.
+  for (const userId of directUserIds) if (!sitesByUser.has(userId)) wholeDatabaseUsers.add(userId);
+  for (const { userId, siteName } of groupMembers) {
+    if (!sitesByUser.has(userId)) sitesByUser.set(userId, new Set());
+    if (siteName) sitesByUser.get(userId)!.add(siteName.toLowerCase());
   }
 
   const normalizedAssetSite = String(assetSite ?? "").trim().toLowerCase();
@@ -278,7 +290,7 @@ async function listAlertRecipients(env: UserAlertDispatchEnv, tenantId: string, 
     if (!userId || !email) continue;
 
     const assignedSites = sitesByUser.get(userId);
-    if (assignedSites && assignedSites.size > 0) {
+    if (!wholeDatabaseUsers.has(userId) && assignedSites && assignedSites.size > 0) {
       const allowed = [...assignedSites].some((siteName) => siteScopesMatch(siteName, normalizedAssetSite));
       if (!allowed) continue;
     }

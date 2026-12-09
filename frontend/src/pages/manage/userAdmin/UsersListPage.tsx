@@ -1,14 +1,25 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import SortableColumnHeader from "../../../components/SortableColumnHeader";
 import { useColumnSort } from "../../../hooks/useColumnSort";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
+import FooterPager from "../../../components/FooterPager";
 import { activateDemoAccount, canForAction, canForPath, getTenantId, isOwnSupportPrincipal } from "../../../utils/api";
 import { showToast } from "../../../utils/toast";
-import { SECURITY_GROUPS_PATH, USERS_PATH, ROLES_PATH } from "./paths";
+import { USERS_PATH } from "./paths";
 import { formatLastLogin, rbacApiJson, recoverUserAdminTenantId } from "./rbacApi";
-import type { RbacGroup, RbacRole, RbacUser } from "./types";
+import type { RbacGroup, RbacUser } from "./types";
 import "../../../index.css";
 import "../../../components/demo/TrialBanner.css";
+
+const PAGE_SIZE = 50;
+const FILTERS = [
+  { key: "all", name: "All" },
+  { key: "active", name: "Active" },
+  { key: "invited", name: "Invited" },
+  { key: "suspended", name: "Suspended" }
+] as const;
+type Filter = (typeof FILTERS)[number]["key"];
+const matchesFilter = (user: RbacUser, filter: Filter) => filter === "all" || String(user.status || "active").toLowerCase() === filter;
 
 export default function UsersListPage() {
   const navigate = useNavigate();
@@ -21,7 +32,9 @@ export default function UsersListPage() {
   const [users, setUsers] = useState<RbacUser[]>([]);
   const [groups, setGroups] = useState<RbacGroup[]>([]);
   const [groupUsers, setGroupUsers] = useState<{ groupId: string; userId: string }[]>([]);
-  const [roles, setRoles] = useState<RbacRole[]>([]);
+  const [filter, setFilter] = useState<Filter>("all");
+  const [page, setPage] = useState(1);
+  const [menuId, setMenuId] = useState("");
 
   const reload = async () => {
     setBusy(true);
@@ -33,13 +46,11 @@ export default function UsersListPage() {
         setError("Select a database to load users.");
         return;
       }
-      const [body, rolesBody, groupsBody] = await Promise.all([
+      const [body, groupsBody] = await Promise.all([
         rbacApiJson("/rbac/users", { method: "GET" }, { tenantRequired: true, tenantId: activeTenant }),
-        rbacApiJson("/rbac/roles", { method: "GET" }, { tenantId: activeTenant }).catch(() => null),
         rbacApiJson("/rbac/security-groups", { method: "GET" }, { tenantId: activeTenant }).catch(() => null)
       ]);
       setUsers(Array.isArray(body?.users) ? (body.users as RbacUser[]) : []);
-      setRoles(Array.isArray(rolesBody?.roles) ? (rolesBody.roles as RbacRole[]) : []);
       setGroups(Array.isArray(groupsBody?.groups) ? (groupsBody.groups as RbacGroup[]) : []);
       setGroupUsers(Array.isArray(groupsBody?.groupUsers) ? groupsBody.groupUsers : []);
     } catch (e: any) {
@@ -75,18 +86,20 @@ export default function UsersListPage() {
 
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return users;
     return users.filter((u) => {
+      if (!matchesFilter(u, filter)) return false;
+      if (!q) return true;
       const groupNames = (groupNameByUserId.get(u.id) ?? []).join(" ");
       return `${u.name} ${u.email} ${u.assignedRoleName ?? ""} ${groupNames}`.toLowerCase().includes(q);
     });
-  }, [search, users, groupNameByUserId]);
+  }, [search, users, filter, groupNameByUserId]);
 
   const getUserSortValue = useCallback(
     (user: RbacUser, key: string) => {
       if (key === "user") return user.name;
       if (key === "allocation") return user.assignedRoleName ?? "";
       if (key === "email") return user.email;
+      if (key === "status") return user.status;
       if (key === "groups") return (groupNameByUserId.get(user.id) ?? []).join(", ");
       // ISO timestamps sort chronologically as text.
       if (key === "rightsUpdated") return String(user.rightsUpdatedAt ?? "");
@@ -97,7 +110,11 @@ export default function UsersListPage() {
   );
   const userSort = useColumnSort({ rows: filteredUsers, getValue: getUserSortValue });
 
-  const openUser = (user: RbacUser) => navigate(`${USERS_PATH}/edit/${encodeURIComponent(user.id)}`, { state: { user } });
+  useEffect(() => setPage(1), [filter, search, tenantId]);
+  const pageCount = Math.max(1, Math.ceil(filteredUsers.length / PAGE_SIZE));
+  const pageRows = userSort.sortedRows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+
+  const openUser = (user: RbacUser) => navigate(`${USERS_PATH}/edit/${encodeURIComponent(user.id)}`);
 
   const activate = async (user: RbacUser) => {
     if (!canActivateDemo || !user.demo || user.demo.activated) return;
@@ -196,115 +213,139 @@ export default function UsersListPage() {
   };
 
   return (
-    <div className="page admin-page">
-      <div className="admin-topbar">
-        <div>
-          <div className="admin-title">Users</div>
-          <div className="admin-path">Control / User admin / Users</div>
-        </div>
-        <div className="admin-actions">
-          <Link className="admin-btn ghost" to={ROLES_PATH}>
-            Roles
-          </Link>
-          <Link className="admin-btn ghost" to={SECURITY_GROUPS_PATH}>
-            Security groups
-          </Link>
-          <button type="button" className="admin-btn ghost" onClick={() => void reload()} disabled={busy}>
-            Refresh
-          </button>
-          {canEdit && (
-            <button type="button" className="admin-btn" onClick={() => navigate(`${USERS_PATH}/create`)} disabled={busy}>
-              Create user
+    <div className="page admin-page rbac-page">
+      <div className="rbac-split">
+        <aside className="rbac-side" aria-label="User filter">
+          {FILTERS.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              className={`rbac-side-item${filter === item.key ? " is-active" : ""}`}
+              aria-pressed={filter === item.key}
+              onClick={() => setFilter(item.key)}
+            >
+              <span>{item.name}</span>
+              <span className="rbac-count">{users.filter((user) => matchesFilter(user, item.key)).length}</span>
             </button>
-          )}
-        </div>
-      </div>
-
-      <section className="admin-panel">
-        <div className="admin-panel-header">
-          <div>
-            <div className="admin-panel-title">Users{!busy ? ` (${filteredUsers.length})` : ""}</div>
-          </div>
-          <div className="admin-filter-row">
-            <input className="admin-search" placeholder="Search users, roles, groups" value={search} onChange={(e) => setSearch(e.target.value)} />
-          </div>
-        </div>
-
-        {error && <div className="admin-empty">{error}</div>}
-
-        <div className="admin-table" style={{ "--admin-cols": 7 } as React.CSSProperties}>
-          <div className="admin-row admin-row-head">
-            <SortableColumnHeader as="span" label="User" {...userSort.getHeaderProps("user")} />
-            <SortableColumnHeader as="span" label="Allocation" {...userSort.getHeaderProps("allocation")} />
-            <SortableColumnHeader as="span" label="Email" {...userSort.getHeaderProps("email")} />
-            <SortableColumnHeader as="span" label="Security groups" {...userSort.getHeaderProps("groups")} />
-            <SortableColumnHeader as="span" label="Last Updated Date" {...userSort.getHeaderProps("rightsUpdated")} />
-            <SortableColumnHeader as="span" label="Last login" {...userSort.getHeaderProps("lastLogin")} />
-            <span>Actions</span>
-          </div>
-          {userSort.sortedRows.map((u) => (
-            <div key={u.id} className="admin-row">
-              <span>
-                <a
-                  className="rbac-link"
-                  href={`${USERS_PATH}/edit/${encodeURIComponent(u.id)}`}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    openUser(u);
-                  }}
-                >
-                  {u.name || u.email}
-                </a>
-                {u.demo && !u.demo.activated ? (
-                  <label className="trial-switch" title={u.demo.expired ? "Trial ended" : `${u.demo.daysRemaining ?? 0} days left`}>
-                    <input
-                      type="checkbox"
-                      checked={false}
-                      disabled={!canActivateDemo || busy}
-                      onChange={() => void activate(u)}
-                    />
-                    <span>{u.demo.expired ? "Suspended" : "Demo"}</span>
-                  </label>
-                ) : u.demo?.activated ? (
-                  <span className="admin-pill">Active</span>
-                ) : null}
-              </span>
-              <span>{u.assignedRoleName || "—"}</span>
-              <span>{u.email}</span>
-              <span>{(groupNameByUserId.get(u.id) ?? []).join(", ") || "—"}</span>
-              <span title="When this user's roles, security groups, databases or sites last changed">
-                {formatLastLogin(u.rightsUpdatedAt ?? undefined)}
-              </span>
-              <span>{formatLastLogin(u.lastLoginAt ?? u.lastLogin)}</span>
-              <span className="admin-actions-col">
-                <button type="button" className="admin-action" onClick={() => openUser(u)}>
-                  Edit
-                </button>
-                <button type="button" className="admin-action ghost" onClick={() => void sendResetLink(u)} disabled={busy}>
-                  Send reset link
-                </button>
-                <button type="button" className="admin-action ghost" onClick={() => void impersonate(u)}>
-                  Impersonate
-                </button>
-              </span>
-            </div>
           ))}
-          {!busy && !error && filteredUsers.length === 0 ? (
-            <div className="admin-empty" style={{ marginTop: 12 }}>
-              {search.trim()
-                ? "No users match this search."
-                : tenantId
-                  ? "No users found for this database yet. Create roles and a security group first, then add users."
-                  : "Select a database to load users."}
+        </aside>
+
+        <section className="rbac-card">
+          <div className="rbac-card-head">
+            <div className="rbac-card-title">
+              Users <span className="rbac-count rbac-count--solid">{filteredUsers.length}</span>
             </div>
-          ) : null}
-        </div>
-        {!roles.length && tenantId && !busy ? (
-          <div className="admin-empty" style={{ marginTop: 8 }}>
-            Tip: open <Link to={ROLES_PATH}>Roles</Link> once to seed standard roles for this database.
+            <div className="rbac-card-tools">
+              <input
+                className="rbac-search"
+                type="search"
+                placeholder="Filter"
+                aria-label="Filter users"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+              <button type="button" className="rbac-icon-btn" aria-label="Refresh" title="Refresh" onClick={() => void reload()} disabled={busy}>
+                ↻
+              </button>
+              {canEdit ? (
+                <button
+                  type="button"
+                  className="rbac-icon-btn rbac-icon-btn--primary"
+                  aria-label="Create user"
+                  title="Create user"
+                  onClick={() => navigate(`${USERS_PATH}/create`)}
+                  disabled={busy}
+                >
+                  +
+                </button>
+              ) : null}
+            </div>
           </div>
-        ) : null}
-      </section>
+
+          {error ? <div className="admin-empty">{error}</div> : null}
+          <div className="rbac-table-wrap">
+            <table className="rbac-table">
+              <thead>
+                <tr>
+                  <SortableColumnHeader as="th" label="User" {...userSort.getHeaderProps("user")} />
+                  <SortableColumnHeader as="th" label="Email" {...userSort.getHeaderProps("email")} />
+                  <SortableColumnHeader as="th" label="Role" {...userSort.getHeaderProps("allocation")} />
+                  <SortableColumnHeader as="th" label="Security groups" {...userSort.getHeaderProps("groups")} />
+                  <SortableColumnHeader as="th" label="Status" {...userSort.getHeaderProps("status")} />
+                  <SortableColumnHeader as="th" label="Last Updated Date" {...userSort.getHeaderProps("rightsUpdated")} />
+                  <SortableColumnHeader as="th" label="Last login" {...userSort.getHeaderProps("lastLogin")} />
+                  <th className="rbac-col-menu" aria-label="Row actions" />
+                </tr>
+              </thead>
+              <tbody>
+                {pageRows.map((u) => (
+                  <tr key={u.id}>
+                    <td>
+                      <a
+                        className="rbac-link"
+                        translate="no"
+                        href={`${USERS_PATH}/edit/${encodeURIComponent(u.id)}`}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          openUser(u);
+                        }}
+                      >
+                        {u.name || u.email}
+                      </a>
+                      {u.demo && !u.demo.activated ? (
+                        <label className="trial-switch" title={u.demo.expired ? "Trial ended" : `${u.demo.daysRemaining ?? 0} days left`}>
+                          <input type="checkbox" checked={false} disabled={!canActivateDemo || busy} onChange={() => void activate(u)} />
+                          <span>{u.demo.expired ? "Suspended" : "Demo"}</span>
+                        </label>
+                      ) : null}
+                    </td>
+                    <td translate="no">{u.email}</td>
+                    <td>{u.assignedRoleName || "—"}</td>
+                    <td className="rbac-wrap" translate="no">
+                      {(groupNameByUserId.get(u.id) ?? []).join(", ") || "—"}
+                    </td>
+                    <td>
+                      <span className={`admin-pill ${String(u.status || "active").toLowerCase()}`}>{u.status || "active"}</span>
+                    </td>
+                    <td title="When this user's roles, security groups, databases or sites last changed">
+                      {formatLastLogin(u.rightsUpdatedAt ?? undefined)}
+                    </td>
+                    <td>{formatLastLogin(u.lastLoginAt ?? u.lastLogin)}</td>
+                    <td className="rbac-col-menu">
+                      <button
+                        type="button"
+                        className="rbac-menu-btn"
+                        aria-label={`Actions for ${u.name || u.email}`}
+                        aria-expanded={menuId === u.id}
+                        onClick={() => setMenuId((id) => (id === u.id ? "" : u.id))}
+                      >
+                        ⋯
+                      </button>
+                      {menuId === u.id ? (
+                        <div className="rbac-menu" role="menu" onClick={() => setMenuId("")}>
+                          <button type="button" role="menuitem" onClick={() => openUser(u)}>
+                            Edit
+                          </button>
+                          <button type="button" role="menuitem" onClick={() => void sendResetLink(u)} disabled={busy}>
+                            Send reset link
+                          </button>
+                          <button type="button" role="menuitem" onClick={() => void impersonate(u)}>
+                            Impersonate
+                          </button>
+                        </div>
+                      ) : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {!busy && !error && !filteredUsers.length ? (
+              <div className="admin-empty">{users.length ? "No users match." : "No users in this database yet."}</div>
+            ) : null}
+          </div>
+          <FooterPager page={page} pageCount={pageCount} onPage={setPage} />
+        </section>
+      </div>
     </div>
   );
 }

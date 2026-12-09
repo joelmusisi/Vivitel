@@ -605,6 +605,17 @@ const SQLITE_SCHEMA_SQL = `
     role_id TEXT NOT NULL,
     PRIMARY KEY (tenant_id, group_id, role_id)
   );
+  CREATE TABLE IF NOT EXISTS rbac_group_scopes (
+    tenant_id TEXT NOT NULL,
+    group_id TEXT NOT NULL,
+    scope_id TEXT NOT NULL,
+    site_id TEXT NOT NULL DEFAULT '',
+    site_name TEXT,
+    role_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, group_id, scope_id, site_id, role_id)
+  );
+
   CREATE TABLE IF NOT EXISTS rbac_user_tenants (
     tenant_id TEXT NOT NULL,
     user_id TEXT NOT NULL,
@@ -685,6 +696,7 @@ const SQLITE_INDEX_SQL = `
   CREATE INDEX IF NOT EXISTS idx_rbac_groups_tenant ON rbac_security_groups (tenant_id);
   CREATE INDEX IF NOT EXISTS idx_rbac_user_roles_user ON rbac_user_roles (user_id);
   CREATE INDEX IF NOT EXISTS idx_rbac_user_groups_user ON rbac_user_groups (user_id);
+  CREATE INDEX IF NOT EXISTS idx_rbac_group_scopes_scope ON rbac_group_scopes (scope_id);
   CREATE INDEX IF NOT EXISTS idx_rbac_user_tenants_user ON rbac_user_tenants (user_id);
   CREATE INDEX IF NOT EXISTS idx_rbac_user_sites_user ON rbac_user_sites (user_id);
   CREATE INDEX IF NOT EXISTS idx_rbac_role_perms_role ON rbac_role_permissions (role_id);

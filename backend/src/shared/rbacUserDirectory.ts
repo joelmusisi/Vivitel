@@ -121,7 +121,7 @@ export async function readSupportDeskRoleHolders(db: DirectoryDb): Promise<{ res
           OR lower(trim(COALESCE(rr.name, ''))) IN ('admin', 'own support', 'tenant admin', 'administrator')`
     )
     .all<{ userId: string; standardRoleKey: string; roleName: string }>();
-  const rows = assigned.results ?? [];
+  const rows = [...(assigned.results ?? []), ...(await readSupportDeskGroupGrants(db))];
   const users = await readRbacUsersByIds(db, rows.map((row) => row.userId));
   const results = rows.flatMap((row) => {
     const user = users.get(String(row.userId ?? ""));
@@ -129,4 +129,26 @@ export async function readSupportDeskRoleHolders(db: DirectoryDb): Promise<{ res
     return [{ id: user.id, name: user.name, email: user.email, standardRoleKey: row.standardRoleKey, roleName: row.roleName }];
   });
   return { results: results.sort((a, b) => compareSqliteText(a.name, b.name)) };
+}
+
+/** Admin / Own Support given as a permission of an active security group. */
+async function readSupportDeskGroupGrants(db: DirectoryDb) {
+  try {
+    const result = await db
+      .prepare(
+        `SELECT DISTINCT ug.user_id AS userId, COALESCE(rr.standard_role_key, '') AS standardRoleKey, COALESCE(rr.name, '') AS roleName
+         FROM rbac_group_scopes gs
+         INNER JOIN rbac_security_groups sg ON sg.id = gs.group_id AND sg.tenant_id = gs.tenant_id
+         INNER JOIN rbac_user_groups ug ON ug.tenant_id = gs.tenant_id AND ug.group_id = gs.group_id
+         INNER JOIN rbac_roles rr ON rr.id = gs.role_id AND rr.tenant_id = gs.tenant_id
+         WHERE lower(sg.status) = 'active'
+           AND (lower(trim(COALESCE(rr.standard_role_key, ''))) IN ('admin', 'own-support')
+             OR lower(trim(COALESCE(rr.name, ''))) IN ('admin', 'own support', 'tenant admin', 'administrator'))`
+      )
+      .all<{ userId: string; standardRoleKey: string; roleName: string }>();
+    return result.results ?? [];
+  } catch (error) {
+    if (/no such table:\s*rbac_group_scopes/i.test(String((error as Error)?.message ?? error))) return [];
+    throw error;
+  }
 }

@@ -32,6 +32,8 @@ export type WorkerRunOptions = {
   upstream?: (url: URL, call: OutgoingCall) => Response | Promise<Response> | undefined;
   /** Answers SQL from a test database; undefined keeps the built-in answers. */
   sqlRows?: (sql: string, params: unknown[]) => unknown[] | undefined;
+  /** Dealers, databases and sites. */
+  hierarchy?: unknown;
   /** Stored values the Worker finds at the start, for example a signed-in session. */
   storedValues?: Record<string, string>;
   /** Runs the scheduled job instead of a request. */
@@ -72,6 +74,7 @@ export async function runWorker(worker: any, options: WorkerRunOptions) {
     }
     if (url.pathname === "/operational/kv") return jsonResponse({ value: kv.get(url.searchParams.get("key") ?? "") ?? null });
     if (url.pathname === "/operational/kv/list") return jsonResponse({ keys: [], list_complete: true, cursor: "" });
+    if (url.pathname === "/operational/hierarchy" && options.hierarchy && !body) return jsonResponse({ hierarchy: options.hierarchy });
     if (url.pathname.startsWith("/operational/sql")) {
       if (Array.isArray(body?.statements)) return jsonResponse({ results: body.statements.map(sqlResult) });
       return jsonResponse({ ...sqlResult(body), count: 0, duration: 0 });

@@ -11,6 +11,8 @@ export type RbacUser = {
   rightsUpdatedAt?: string | null;
   assignedTenantId?: string;
   assignedTenantIds?: string[] | string;
+  /** Databases given on the user, without any from security groups. */
+  ownTenantIds?: string[];
   assignedSiteId?: string;
   assignedSiteName?: string;
   assignedSiteIds?: string[] | string;
@@ -52,6 +54,12 @@ export type RbacGroup = {
   createdAt?: string;
   updatedAt?: string;
 };
+
+/** One role a security group gives at one place (dealer, database or site, with everything below it). */
+export type GroupScopeRow = { groupId: string; scopeId: string; siteId: string; siteName?: string; roleId: string };
+
+/** Access a user has through a security group. */
+export type GroupGrantRow = GroupScopeRow & { groupName: string; groupTenantId: string; roleName: string; roleLevel?: number };
 
 export type RolePermRow = {
   roleId: string;

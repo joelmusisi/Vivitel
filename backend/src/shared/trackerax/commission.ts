@@ -1,4 +1,4 @@
-import { applyNotificationBinding } from "./alerts";
+import { applyStreamaxAlerts } from "./alerts";
 import { TrackeraxError, trackeraxEditDevice, trackeraxGet, trackeraxPost, type TrackeraxCallOptions } from "./client";
 import { listTrackeraxDevices } from "./devices";
 import type { TrackeraxConfig } from "./secrets";
@@ -137,5 +137,5 @@ export async function commissionStreamaxDevice(
 /** The asset is gone from Vivi: take the device out of its site group and switch off Vivi's alerts on it. */
 export async function releaseStreamaxDevice(config: TrackeraxConfig, deviceId: string, options?: TrackeraxCallOptions) {
   await trackeraxEditDevice(config, deviceId, { group_id: 0 }, options);
-  await applyNotificationBinding(config, deviceId, [], options);
+  await applyStreamaxAlerts(config, deviceId, [], undefined, options);
 }

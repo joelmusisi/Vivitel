@@ -1,95 +1,72 @@
 import { describe, expect, it } from "vitest";
-import {
-  collectAssignmentTenantIds,
-  filterDatabasesForAssignee,
-  filterSitesForAssignee,
-  resolveEditSaveTenantId
-} from "./userAssignmentScope";
-import type { DatabaseOption, SiteOption } from "./types";
+import { addPlaces, permissionsOfGroup, roleNeedsWholeDatabase } from "./groupPermissions";
+import { assignmentToScopes, buildScopeTree, flattenScopes, scopesToAssignment, toggleScope } from "./scopeTree";
+import { resolveEditSaveTenantId, scopesOutsideTree } from "./userAssignmentScope";
+import type { Dealer } from "./types";
 
-const dbs: DatabaseOption[] = [
-  { id: "db1", name: "DB 1", dealerId: "d1", orgId: "o1", tenantId: "d1:o1:db1" },
-  { id: "db2", name: "DB 2", dealerId: "d1", orgId: "o2", tenantId: "d1:o2:db2" },
-  { id: "db3", name: "DB 3", dealerId: "d2", orgId: "o3", tenantId: "d2:o3:db3" }
+const site = (id: string) => ({ id, name: id.toUpperCase() });
+const dealers: Dealer[] = [
+  {
+    id: "d1",
+    name: "D1",
+    organisations: [
+      { id: "o1", name: "O1", databases: [{ id: "a", name: "A", sites: [site("s1"), site("s2")] }, { id: "ab", name: "AB", sites: [site("s3")] }] }
+    ]
+  },
+  { id: "d2", name: "D2", organisations: [{ id: "o2", name: "O2", databases: [{ id: "c", name: "C", sites: [] }] }] }
 ];
+const A = "d1:o1:a";
+const AB = "d1:o1:ab";
 
-const sites: SiteOption[] = [
-  { id: "s1", name: "S1", dealerId: "d1", orgId: "o1", dbId: "db1", tenantId: "d1:o1:db1" },
-  { id: "s2", name: "S2", dealerId: "d1", orgId: "o2", dbId: "db2", tenantId: "d1:o2:db2" },
-  { id: "s3", name: "S3", dealerId: "d2", orgId: "o3", dbId: "db3", tenantId: "d2:o3:db3" }
-];
-
-describe("filterDatabasesForAssignee", () => {
-  it("shows every database when dealer and organisation pickers are hidden (advanced user)", () => {
-    expect(
-      filterDatabasesForAssignee(dbs, ["d1"], ["o1"], {
-        showAssignDealer: false,
-        showAssignOrganisation: false,
-        showAssignDatabase: true
-      }).map((row) => row.id)
-    ).toEqual(["db1", "db2", "db3"]);
+describe("choosing places in the hierarchy", () => {
+  it("drops places below one that is chosen, and nothing that only starts the same", () => {
+    expect(toggleScope([`${A}|s1`, AB], A)).toEqual([AB, A]);
+    expect(toggleScope([A, AB, "d2"], "d1")).toEqual(["d2", "d1"]);
+    expect(toggleScope(["d1"], "d1")).toEqual([]);
   });
 
-  it("limits databases to selected dealers when the dealer picker is visible", () => {
-    expect(
-      filterDatabasesForAssignee(dbs, ["d2"], [], {
-        showAssignDealer: true,
-        showAssignOrganisation: false,
-        showAssignDatabase: true
-      }).map((row) => row.id)
-    ).toEqual(["db3"]);
+  it("moves a hidden level's content up", () => {
+    const tree = buildScopeTree(dealers, { showDealer: false, showOrganisation: true, showDatabase: false });
+    expect(tree.map((node) => node.name)).toEqual(["O1", "O2"]);
+    expect(tree[0].children.map((node) => node.key)).toEqual([`${A}|s1`, `${A}|s2`, `${AB}|s3`]);
+  });
+
+  it("stores a dealer as its databases, a database in full and a site as a limit, and reads them back", () => {
+    expect(scopesToAssignment(["d1"], dealers)).toEqual({ tenantIds: [A, AB], siteAssignments: [] });
+    const chosen = [AB, `${A}|s2`];
+    const stored = scopesToAssignment(chosen, dealers);
+    expect(stored).toEqual({ tenantIds: [A, AB], siteAssignments: [{ tenantId: A, siteId: "s2", siteName: "S2" }] });
+    expect(assignmentToScopes(stored.tenantIds, stored.siteAssignments).sort()).toEqual([...chosen].sort());
+  });
+
+  it("keeps stored places that are not in the hierarchy on screen", () => {
+    const stored = [{ tenantId: A, siteId: "old", siteName: "Old yard" }];
+    expect(scopesOutsideTree([A, "x:y:z", `${A}|old`, "default"], dealers, stored)).toEqual([
+      { key: "x:y:z", tenantId: "x:y:z", siteId: "", siteName: "" },
+      { key: `${A}|old`, tenantId: A, siteId: "old", siteName: "Old yard" }
+    ]);
   });
 });
 
-describe("filterSitesForAssignee", () => {
-  it("lists sites under selected dealers when organisation and database pickers are hidden", () => {
-    expect(
-      filterSitesForAssignee(sites, ["d1"], [], ["db1", "db2"], {
-        showAssignDealer: true,
-        showAssignOrganisation: false,
-        showAssignDatabase: false
-      }).map((row) => row.id)
-    ).toEqual(["s1", "s2"]);
+describe("security group permissions", () => {
+  it("groups roles by place and only adds places that are new", () => {
+    const rows = ["r1", "r2"].map((roleId) => ({ groupId: "g", scopeId: A, siteId: "", roleId }));
+    const current = permissionsOfGroup([...rows, { groupId: "other", scopeId: AB, siteId: "", roleId: "r1" }], "g");
+    expect(current).toEqual([{ scopeId: A, siteId: "", siteName: "", roleIds: ["r1", "r2"] }]);
+    const nodes = new Map(flattenScopes(buildScopeTree(dealers)).map((node) => [node.key, node]));
+    const { next, added } = addPlaces(current, [A, `${AB}|s3`], nodes);
+    expect(added).toEqual([`${AB}|s3`]);
+    expect(next).toEqual([...current, { scopeId: AB, siteId: "s3", siteName: "S3", roleIds: [] }]);
   });
 
-  it("lists sites for selected databases across organisations when dealer/org pickers are hidden", () => {
-    expect(
-      filterSitesForAssignee(sites, ["d1"], ["o1"], ["db1", "db2"], {
-        showAssignDealer: false,
-        showAssignOrganisation: false,
-        showAssignDatabase: true
-      }).map((row) => row.id)
-    ).toEqual(["s1", "s2"]);
-  });
-});
-
-describe("collectAssignmentTenantIds", () => {
-  it("keeps selected databases and sites for advanced users", () => {
-    expect(
-      collectAssignmentTenantIds({
-        selectedTenantIds: ["d1:o2:db2"],
-        siteTenantIds: ["d1:o1:db1"],
-        dealerScopedTenantIds: ["d1:o1:db1", "d1:o2:db2"],
-        orgScopedTenantIds: [],
-        selectedDealerIds: ["d1"],
-        selectedOrgIds: ["o1"],
-        flags: { showAssignDealer: false, showAssignOrganisation: false, showAssignDatabase: true }
-      })
-    ).toEqual(["d1:o2:db2", "d1:o1:db1"]);
-  });
-
-  it("assigns every database under selected dealers for dealer support", () => {
-    expect(
-      collectAssignmentTenantIds({
-        selectedTenantIds: [],
-        siteTenantIds: ["d1:o1:db1"],
-        dealerScopedTenantIds: ["d1:o1:db1", "d1:o2:db2"],
-        orgScopedTenantIds: [],
-        selectedDealerIds: ["d1"],
-        selectedOrgIds: [],
-        flags: { showAssignDealer: true, showAssignOrganisation: false, showAssignDatabase: false }
-      })
-    ).toEqual(["d1:o1:db1", "d1:o2:db2"]);
+  it("knows which roles need a whole database", () => {
+    expect(["Admin", "Database Support", "Advanced User", "Basic User", "Dispatcher"].map((name) => roleNeedsWholeDatabase({ name }))).toEqual([
+      true,
+      true,
+      false,
+      false,
+      false
+    ]);
   });
 });
 

@@ -187,9 +187,3 @@ export const toggleId = (values: string[], id: string) => {
   if (!nextId) return values;
   return values.includes(nextId) ? values.filter((value) => value !== nextId) : [...values, nextId];
 };
-
-export const buildSelectedAllocationLabel = (sections: Array<{ label: string; values: string[] }>) => {
-  const visible = sections.filter((section) => section.values.length > 0);
-  if (!visible.length) return "Nothing selected yet.";
-  return visible.map((section) => `${section.label}: ${section.values.join(", ")}`).join(" | ");
-};

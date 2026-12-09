@@ -25,6 +25,7 @@ export const USER_PREF_KEYS = {
   tripTimelineEnd: "vivi.tripTimelineEnd",
   tripTimelineAsset: "vivi.tripTimelineAsset",
   tripTimelineSelectedNotifications: "vivi.tripTimeline.selectedNotifications",
+  tripTimelineNotificationList: "vivi.tripTimeline.notificationList",
   assetsColumnPrefs: "vivi.assets.columnPrefs"
 } as const;
 

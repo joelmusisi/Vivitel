@@ -52,6 +52,19 @@ const parseJson = <T>(raw: string | null | undefined): T | null => {
   }
 };
 
+/** Positions that do not come from Traccar. */
+export type PositionSource = {
+  episodesKey: string;
+  /** Whether this asset is the owner of the position. */
+  owns: (asset: Record<string, unknown>, device: { uniqueId?: string }) => boolean;
+  /** Rules the other platform already watches: one source per alert, so nobody is told twice. */
+  skips: (tenantId: string, asset: Record<string, unknown>, description: string) => boolean;
+  /** Called when a rule with "Record video" on fires. */
+  recordVideo?: (tenantId: string, asset: Record<string, unknown>, row: ServerLibraryRow, atMs: number) => Promise<void>;
+};
+
+const recordsVideo = (row: ServerLibraryRow) => Boolean((row as { notificationVideo?: { enabled?: boolean } }).notificationVideo?.enabled);
+
 /** VPS-backed key holding rule episode state between cron runs (not Cloudflare KV). */
 const EPISODES_KEY = "vivi:server-alert-episodes";
 /** Episodes not touched for this long are dropped (device gone or rule removed). */
@@ -71,8 +84,10 @@ export class ServerAlertEngine {
   private deviceBindings = new Map<string, Promise<Set<DeviceActionKind>>>();
 
   private readonly env: UserAlertDispatchEnv;
+  private readonly source: PositionSource | undefined;
 
-  constructor(rawEnv: UserAlertDispatchEnv, options: { routeStorage?: boolean } = {}) {
+  constructor(rawEnv: UserAlertDispatchEnv, options: { routeStorage?: boolean; source?: PositionSource } = {}) {
+    this.source = options.source;
     // Same storage routing as the Worker (routeCloudflareStorage): a Durable Object gets the
     // raw Cloudflare bindings, but assets, bindings and libraries live behind the VPS router.
     const env = { ...rawEnv } as UserAlertDispatchEnv;
@@ -168,7 +183,8 @@ export class ServerAlertEngine {
           const acts =
             libraryRowDeviceActions(row as any).length > 0
             && onSite.some((binding) => bindingCoversSiteEvent(binding, description, site));
-          return sends || acts;
+          const films = Boolean(this.source?.recordVideo) && recordsVideo(row) && onSite.some((binding) => bindingCoversSiteEvent(binding, description, site));
+          return sends || acts || films;
         });
         return { rows, catalog };
       })
@@ -181,7 +197,7 @@ export class ServerAlertEngine {
   async hasRulesFor(device: { uniqueId?: string } | undefined): Promise<boolean> {
     const imei = String(device?.uniqueId ?? "").replace(/\D+/g, "");
     if (!imei) return false;
-    for (const ref of (await this.loadAssets()).get(imei) ?? []) {
+    for (const ref of this.owners(await this.loadAssets(), imei, device)) {
       if ((await this.loadSiteRules(ref.tenantId, ref.site)).rows.length) return true;
     }
     return false;
@@ -195,11 +211,12 @@ export class ServerAlertEngine {
     if (!Number.isFinite(fixMs)) return 0;
     let fired = 0;
 
-    const refs = (await this.loadAssets()).get(imei) ?? [];
+    const refs = this.owners(await this.loadAssets(), imei, device);
     for (const ref of refs) {
       const { rows, catalog } = await this.loadSiteRules(ref.tenantId, ref.site);
       for (const row of rows) {
         const description = String(row.description ?? "").trim();
+        if (this.source?.skips(ref.tenantId, ref.asset, description)) continue;
         const episodeKey = `${deviceId}|${ref.tenantId}|${description.toLowerCase()}`;
         const matched = evaluateLibraryRow(row, position, catalog);
         const previous = this.episodes.get(episodeKey);
@@ -212,12 +229,16 @@ export class ServerAlertEngine {
         } else if (!matched && previous?.continuousOn?.length) {
           next.continuousOn = previous.continuousOn;
         }
-        await this.runDeviceActions(ref, row, deviceId, matched, fixMs, next);
+        // Buzzers and relays are Traccar commands: they cannot reach a device of another platform.
+        if (!this.source) await this.runDeviceActions(ref, row, deviceId, matched, fixMs, next);
         this.episodes.set(episodeKey, next);
         if (!step.fire) continue;
+        if (this.source?.recordVideo && recordsVideo(row)) {
+          await this.source.recordVideo(ref.tenantId, ref.asset, row, fixMs).catch((error) => console.warn("Alert video failed:", { description, error }));
+        }
         if (!resolveUserAlertDeliveryFromParameters((row.parameters ?? null) as Record<string, unknown> | null)) continue;
         fired += 1;
-        await this.fire(ref.tenantId, description, position, fixMs).catch((error) =>
+        await this.fire(ref.tenantId, description, position, fixMs, this.source ? { uniqueId: String(ref.asset.imei ?? "").trim(), name: ref.label } : undefined).catch((error) =>
           console.warn("Server alert dispatch failed:", { tenantId: ref.tenantId, description, error })
         );
       }
@@ -277,11 +298,17 @@ export class ServerAlertEngine {
     episode.continuousOn = held.size ? [...held] : undefined;
   }
 
-  private async fire(tenantId: string, description: string, position: any, fixMs: number) {
+  private owners(assets: Map<string, AssetRef[]>, imei: string, device: { uniqueId?: string } | undefined): AssetRef[] {
+    const refs = assets.get(imei) ?? [];
+    return this.source ? refs.filter((ref) => this.source!.owns(ref.asset, device ?? {})) : refs;
+  }
+
+  private async fire(tenantId: string, description: string, position: any, fixMs: number, device?: { uniqueId: string; name?: string }) {
     const knots = Number(position?.speed);
     await dispatchDeviceAlertEmailsForTraccarEvent(this.scopedEnv(tenantId), {
       tenantId,
       serverRule: true,
+      device,
       rules: [],
       notificationName: description,
       traccarEvent: {
@@ -371,4 +398,27 @@ export async function runServerAlertRules(
     await env.ViviTEL.put(EPISODES_KEY, JSON.stringify(after)).catch(() => undefined);
   }
   return { positions: positions.length, fired };
+}
+
+/** The same rules for devices of another platform, on the positions it reported since the last run. */
+export async function runServerAlertRulesForSource(
+  env: UserAlertDispatchEnv,
+  source: PositionSource,
+  devices: Array<{ uniqueId: string; name?: string; positions: (from: Date, to: Date) => Promise<any[]> }>
+): Promise<{ fired: number }> {
+  const engine = new ServerAlertEngine(env, { routeStorage: false, source });
+  engine.loadEpisodes(parseJson<Record<string, EngineEpisode>>(await env.ViviTEL.get(source.episodesKey).catch(() => null)));
+  const before = JSON.stringify(engine.exportEpisodes());
+  const to = new Date();
+  const from = new Date(to.getTime() - REPLAY_WINDOW_MS);
+  let fired = 0;
+  for (const device of devices) {
+    if (!(await engine.hasRulesFor(device))) continue;
+    // One unreachable device must not stop the others.
+    const positions = await device.positions(from, to).catch(() => []);
+    for (const position of positions) fired += await engine.onPosition(position, device);
+  }
+  const after = engine.exportEpisodes();
+  if (JSON.stringify(after) !== before) await env.ViviTEL.put(source.episodesKey, JSON.stringify(after)).catch(() => undefined);
+  return { fired };
 }

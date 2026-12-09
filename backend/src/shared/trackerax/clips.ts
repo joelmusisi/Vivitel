@@ -1,0 +1,586 @@
+import { CAMERA_EVENTS, specsForEvent, type StreamaxAlertSpec } from "./alerts";
+import { trackeraxDevice, TrackeraxError, trackeraxMedia, trackeraxMediaPath, trackeraxPost, type TrackeraxCallOptions } from "./client";
+import type { LinkedTenantAsset } from "./eventAlerts";
+import { fromAccountTime, readAccountSetup, toAccountTime, type AccountSetup, type StreamaxEvent } from "./history";
+import type { TrackeraxConfig } from "./secrets";
+
+/**
+ * Videos and photos of Streamax cameras for the Video Gallery. Vivi keeps its own list, per customer, and its own copy
+ * of each file: the platform deletes old ones. Three things fill the list: clips of events, files the camera uploaded
+ * by itself, and recordings somebody or a notification asked for, which Vivi fetches from the camera's card.
+ */
+export const CAMERA_CLIPS_TABLE_SQL =
+  "CREATE TABLE IF NOT EXISTS camera_clips (id TEXT NOT NULL, tenant_id TEXT NOT NULL, asset_id TEXT NOT NULL, device_id TEXT NOT NULL, status TEXT NOT NULL, at TEXT NOT NULL, updated_at TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (id, tenant_id))";
+
+/**
+ * waiting: still to be asked from the camera. requested: the camera is sending it. ready: on the platform.
+ * saved: in Vivi's storage. duplicate: the same file is already listed under its event.
+ */
+export type ClipStatus = "waiting" | "requested" | "ready" | "saved" | "failed" | "duplicate";
+
+export type Clip = {
+  id: string;
+  tenantId: string;
+  assetId: string;
+  platformDeviceId: string;
+  status: ClipStatus;
+  /** Time of the event, or the start of the recording. */
+  atMs: number;
+  updatedMs: number;
+  origin: "event" | "camera" | "rule" | "request";
+  /** Notifications it belongs to; the first one is shown. */
+  names: string[];
+  kind: "video" | "image";
+  channel?: number;
+  /** Where the file is on the platform. */
+  path?: string;
+  /** Part of the recording to fetch. */
+  fromMs?: number;
+  toMs?: number;
+  smallFile?: boolean;
+  createdMs: number;
+  nextTryMs?: number;
+  emptyAnswers?: number;
+  failures?: number;
+  /** The platform was asked to repeat the event's own upload. */
+  retried?: boolean;
+  /** Start of the recording the camera is sending, to find it back in the platform's list. */
+  recording?: string;
+  /** Requests made together: one per camera view. */
+  group?: string;
+  requestedBy?: string;
+  told?: boolean;
+  error?: string;
+  storageKey?: string;
+  contentType?: string;
+  size?: number;
+};
+
+type ClipRow = { id: string; tenant_id: string; asset_id: string; device_id: string; status: string; at: string; updated_at: string; data: string };
+type ClipDb = { prepare: (sql: string) => any };
+
+const COLUMNS = "id, tenant_id, asset_id, device_id, status, at, updated_at, data";
+const text = (value: unknown) => String(value ?? "").trim();
+const record = (value: unknown) => (value && typeof value === "object" && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
+
+const fromRow = (row: ClipRow): Clip[] => {
+  try {
+    return [{
+      ...JSON.parse(row.data),
+      id: row.id,
+      tenantId: row.tenant_id,
+      assetId: row.asset_id,
+      platformDeviceId: row.device_id,
+      status: row.status as ClipStatus,
+      atMs: Date.parse(row.at),
+      updatedMs: Date.parse(row.updated_at)
+    }];
+  } catch {
+    return [];
+  }
+};
+
+export function clipStore(db: ClipDb, tenantId: string) {
+  let ready: Promise<unknown> | null = null;
+  const prepare = async (sql: string) => {
+    ready ??= db.prepare(CAMERA_CLIPS_TABLE_SQL).run();
+    await ready;
+    return db.prepare(sql);
+  };
+  const read = async (where: string, params: unknown[]): Promise<Clip[]> => {
+    const listed = await (await prepare(`SELECT ${COLUMNS} FROM camera_clips WHERE tenant_id = ? AND ${where}`)).bind(tenantId, ...params).all();
+    return ((listed.results ?? []) as ClipRow[]).flatMap(fromRow);
+  };
+  return {
+    /** Still to come from a camera; what a person asked for first. */
+    pending: () => read("status IN ('waiting', 'requested') ORDER BY CASE WHEN id LIKE 'request:%' THEN 0 ELSE 1 END, at DESC LIMIT 500", []),
+    ready: () => read("status = 'ready' ORDER BY at DESC LIMIT 200", []),
+    /** The last time this camera filmed for another customer, or 0. Anything up to then is not this customer's. */
+    otherCustomerUntil: async (deviceId: string): Promise<number> => {
+      const row = await (await prepare("SELECT MAX(at) AS at FROM camera_clips WHERE device_id = ? AND tenant_id <> ?")).bind(deviceId, tenantId).all();
+      return Date.parse(String(row.results?.[0]?.at ?? "")) || 0;
+    },
+    between: (fromMs: number, toMs: number, limit = 1000) =>
+      read("at >= ? AND at <= ? ORDER BY at DESC LIMIT ?", [new Date(fromMs).toISOString(), new Date(toMs).toISOString(), limit]),
+    get: async (id: string) => (await read("id = ?", [id]))[0] ?? null,
+    group: (group: string) => read("id LIKE ?", [`request:${group}:%`]),
+    put: async (clip: Clip) => {
+      const { id, tenantId: _tenant, assetId, platformDeviceId, status, atMs, updatedMs: _updated, ...data } = clip;
+      await (await prepare(`INSERT OR REPLACE INTO camera_clips (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`))
+        .bind(id, tenantId, assetId, platformDeviceId, status, new Date(atMs).toISOString(), new Date().toISOString(), JSON.stringify(data))
+        .run();
+    }
+  };
+}
+export type ClipStore = ReturnType<typeof clipStore>;
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+export const MAX_REQUEST_MS = 10 * MINUTE;
+export const MAX_OPEN_REQUESTS = 20;
+/** A camera that stays offline this long will have written over the recording. */
+const GIVE_UP_MS = 7 * DAY;
+/** How far back missing clips of events are fetched from the camera's card. */
+export const RECOVERY_MS = 7 * DAY;
+/** The platform fetches a new event's clip itself; only after this is it missing. */
+const CLIP_ARRIVES_MS = 30 * MINUTE;
+/** Recovered clips per device and day: each one uses the vehicle's SIM data. */
+const RECOVERIES_PER_DAY = 20;
+
+const clipNames = (event: StreamaxEvent, specs: StreamaxAlertSpec[]) => {
+  const own = specsForEvent(specs, event).flatMap((spec) => spec.names);
+  const known = CAMERA_EVENTS[event.type] ?? CAMERA_EVENTS[event.alertType];
+  const names = [...own, ...(known ? [known] : [])];
+  return names.length ? [...new Set(names)] : [event.title || "Camera event"];
+};
+
+const isPhoto = (event: StreamaxEvent) => /_capture$/.test(event.type) || /_capture$/.test(event.alertType);
+
+/** Lists the clips of these events, and queues those that never arrived. `stores` are by tenant. */
+export async function collectEventClips(
+  events: StreamaxEvent[],
+  owners: Map<string, LinkedTenantAsset>,
+  stores: (owner: LinkedTenantAsset) => ClipStore,
+  now = Date.now()
+): Promise<{ found: number; recovering: number }> {
+  const byTenant = new Map<string, { owner: LinkedTenantAsset; events: StreamaxEvent[] }>();
+  for (const event of events) {
+    const owner = owners.get(event.platformDeviceId);
+    if (!owner) continue;
+    const entry = byTenant.get(owner.tenantId) ?? { owner, events: [] };
+    entry.events.push(event);
+    byTenant.set(owner.tenantId, entry);
+  }
+  const result = { found: 0, recovering: 0 };
+  for (const { owner, events: own } of byTenant.values()) {
+    const store = stores(owner);
+    const times = own.map((event) => event.timeMs);
+    const known = new Map((await store.between(Math.min(...times), Math.max(...times), 20_000)).map((clip) => [clip.id, clip]));
+    const recovered = new Map<string, number>();
+    const since = new Map<string, number>();
+    for (const deviceId of new Set(own.map((event) => event.platformDeviceId))) since.set(deviceId, await store.otherCustomerUntil(deviceId));
+    for (const clip of known.values()) {
+      if (clip.origin === "event" && clip.fromMs && now - clip.createdMs < DAY) recovered.set(clip.platformDeviceId, (recovered.get(clip.platformDeviceId) ?? 0) + 1);
+    }
+    // Newest first: the card keeps those longest.
+    for (const event of [...own].sort((a, b) => b.timeMs - a.timeMs)) {
+      if (event.timeMs <= since.get(event.platformDeviceId)!) continue;
+      const id = `event:${event.id}`;
+      const current = known.get(id);
+      const asset = owners.get(event.platformDeviceId)!.asset;
+      const specs = owner.settings.devices[event.platformDeviceId]?.specs ?? [];
+      const base: Clip = {
+        id,
+        tenantId: owner.tenantId,
+        assetId: text(asset.id),
+        platformDeviceId: event.platformDeviceId,
+        status: "ready",
+        atMs: event.timeMs,
+        updatedMs: now,
+        createdMs: current?.createdMs ?? now,
+        origin: "event",
+        names: clipNames(event, specs),
+        kind: isPhoto(event) ? "image" : "video"
+      };
+      if (event.hasClip) {
+        if (current && !["waiting", "requested"].includes(current.status) && !(current.status === "failed" && !current.path)) continue;
+        await store.put({ ...base, path: `/events/${event.id}/attachment` });
+        result.found += 1;
+        continue;
+      }
+      const age = now - event.timeMs;
+      if (current || isPhoto(event) || age < CLIP_ARRIVES_MS || age > RECOVERY_MS) continue;
+      const video = (specsForEvent(specs, event)[0] ?? specs.find((spec) => spec.type === event.alertType || spec.type === event.type))?.video;
+      const count = recovered.get(event.platformDeviceId) ?? 0;
+      if (!video || count >= RECOVERIES_PER_DAY) continue;
+      recovered.set(event.platformDeviceId, count + 1);
+      await store.put({
+        ...base,
+        status: "waiting",
+        channel: video.channel || (/^(dms_|sos)/.test(event.type) || /^(dms_|sos)/.test(event.alertType) ? driverChannel(asset) : 1),
+        fromMs: event.timeMs - video.before * 1000,
+        toMs: event.timeMs + video.after * 1000
+      });
+      result.recovering += 1;
+    }
+  }
+  return result;
+}
+
+const driverChannel = (asset: Record<string, unknown>) => Math.min(3, Math.max(1, Number(asset.channelCount) || 3));
+
+const MEDIA_PAGES = 10;
+
+/** Files the camera uploaded by itself, without an event. */
+export async function collectCameraFiles(
+  config: TrackeraxConfig,
+  owner: LinkedTenantAsset,
+  store: ClipStore,
+  now = Date.now(),
+  options?: TrackeraxCallOptions
+): Promise<number> {
+  const deviceId = text(owner.asset.platformDeviceId);
+  const [setup, sinceMs] = [await readAccountSetup(config, options), await store.otherCustomerUntil(deviceId)];
+  let found = 0;
+  for (let page = 1; page <= MEDIA_PAGES; page += 1) {
+    const body = record(await trackeraxDevice(config, deviceId, "media", null, options, { page }));
+    const files = (Array.isArray(body.data) ? body.data : []).map(record);
+    const listed = files.flatMap((file) => {
+      const name = text(file.file) || text(file.name);
+      const path = trackeraxMediaPath(file.url);
+      const atMs = fromAccountTime(file.created_at, setup);
+      const kind = text(file.type);
+      const visible = kind === "image" || (kind === "video" && (file.playable !== false || file.convertible === true));
+      return name && path && Number.isFinite(atMs) && atMs > sinceMs && visible ? [{ name, path, atMs, kind: kind as "video" | "image" }] : [];
+    });
+    if (listed.length) {
+      const times = listed.map((file) => file.atMs);
+      const near = (await store.between(Math.min(...times) - 15 * MINUTE, Math.max(...times) + 5 * MINUTE, 20_000)).filter((clip) => clip.platformDeviceId === deviceId);
+      for (const file of listed) {
+        const id = `file:${deviceId}:${file.name}`;
+        if (near.some((clip) => clip.id === id)) continue;
+        const channel = Number(file.name.match(/(?:^|[^a-z])ch[_-]?(\d)(?!\d)/i)?.[1]) || undefined;
+        // The file of an event or a request lies in the same folder; it is listed under that already.
+        const same = near.some((clip) =>
+          clip.origin !== "camera" && clip.kind === file.kind && (!channel || !clip.channel || clip.channel === channel)
+          && file.atMs >= (clip.fromMs ?? clip.atMs) - 2 * MINUTE && file.atMs <= (clip.toMs ?? clip.atMs) + 2 * MINUTE);
+        await store.put({
+          id,
+          tenantId: owner.tenantId,
+          assetId: text(owner.asset.id),
+          platformDeviceId: deviceId,
+          status: same ? "duplicate" : "ready",
+          atMs: file.atMs,
+          updatedMs: now,
+          createdMs: now,
+          origin: "camera",
+          names: [file.kind === "image" ? "Camera photo" : "Camera recording"],
+          kind: file.kind,
+          ...(channel ? { channel } : {}),
+          path: file.path
+        });
+        if (!same) found += 1;
+      }
+    }
+    if (!(Number(record(body.pagination).last_page) > page)) break;
+  }
+  return found;
+}
+
+type Recording = { channel: number; startMs: number; endMs: number; item: Record<string, unknown> };
+
+/** "261209143000" → milliseconds; `offset` is how far that clock is ahead of UTC. */
+const compactTime = (value: unknown, offsetMinutes: number) => {
+  const match = text(value).match(/^(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/);
+  return match ? Date.UTC(2000 + Number(match[1]), Number(match[2]) - 1, Number(match[3]), Number(match[4]), Number(match[5]), Number(match[6])) - offsetMinutes * MINUTE : NaN;
+};
+
+const readRecordings = (body: Record<string, unknown>, setup: AccountSetup): Recording[] =>
+  (Array.isArray(body.items) ? body.items : []).map(record).flatMap((item) => {
+    const utc = [compactTime(item.utc_start, 0), compactTime(item.utc_end, 0)];
+    const [startMs, endMs] = utc.every(Number.isFinite) ? utc : [compactTime(item.start, setup.offsetMinutes), compactTime(item.end, setup.offsetMinutes)];
+    return Number.isFinite(startMs) && endMs > startMs ? [{ channel: Number(item.channel) || 0, startMs, endMs, item }] : [];
+  });
+
+const pick = (item: Record<string, unknown>, ...names: string[]) => names.map((name) => item[name]).find((value) => value !== undefined && value !== null && value !== "");
+
+/** The recordings to fetch: those that cover the wanted time, in the wanted quality when the camera keeps both. */
+export function chooseRecordings(list: Recording[], clip: Pick<Clip, "channel" | "fromMs" | "toMs" | "smallFile">): Recording[] {
+  const covering = list.filter((row) => (!row.channel || row.channel === clip.channel) && row.startMs < clip.toMs! && row.endMs > clip.fromMs!);
+  const stream = (row: Recording) => Number(pick(row.item, "stream_type", "streamType")) || 0;
+  const wanted = clip.smallFile ? 2 : 1;
+  const inQuality = covering.filter((row) => stream(row) === wanted);
+  const chosen = inQuality.length ? inQuality : covering;
+  return chosen
+    .filter((row, index) => chosen.findIndex((other) => other.startMs === row.startMs) === index)
+    .sort((a, b) => a.startMs - b.startMs)
+    .slice(0, 4);
+}
+
+export type ClipWork = {
+  config: TrackeraxConfig;
+  options?: TrackeraxCallOptions;
+  pollMs?: number;
+  waitMs?: number;
+  /** Whether this camera is still the one of this customer's asset. */
+  owns: (clip: Clip) => boolean;
+  /** Copies a file into Vivi's storage. Without one, the platform's copy stays in use. */
+  save?: (clip: Clip, file: Response) => Promise<{ storageKey: string; size: number; contentType: string }>;
+  now?: number;
+};
+
+const later = (clip: Clip, now: number, ms: number): Clip => ({ ...clip, nextTryMs: now + ms });
+const failed = (clip: Clip, error: string): Clip => ({ ...clip, status: "failed", error });
+
+/** Asks the camera what it recorded, then for the recordings themselves. Returns the clips to store. */
+export async function askCamera(work: ClipWork, clip: Clip): Promise<Clip[]> {
+  const { config, options } = work;
+  const now = work.now ?? Date.now();
+  const eventId = clip.id.match(/^event:(\d+)$/)?.[1];
+  if (eventId && !clip.retried) {
+    const answer = await trackeraxPost(config, "/events/video_retry", { id: Number(eventId) }, options).catch((error) => {
+      if (error instanceof TrackeraxError && !error.refused && error.status !== 502) throw error;
+      return { ok: 0 } as Record<string, unknown>;
+    });
+    const accepted = answer.ok === true || Number(answer.ok) === 1;
+    // The platform links the file by itself; when it does not, the recording is fetched below.
+    if (accepted) return [later({ ...clip, retried: true }, now, HOUR)];
+    clip = { ...clip, retried: true };
+  }
+  const tooOld = now - clip.createdMs > GIVE_UP_MS;
+  const setup = await readAccountSetup(config, options);
+  const before = text(record(await trackeraxDevice(config, clip.platformDeviceId, "video/recording_list", null, options)).received_at);
+  const asked = record(
+    await trackeraxDevice(config, clip.platformDeviceId, "video/recording_list_start", {
+      channel: clip.channel ?? 1,
+      start_time: toAccountTime(clip.fromMs! - MINUTE, setup),
+      end_time: toAccountTime(clip.toMs! + MINUTE, setup)
+    }, options)
+  );
+  const offline = () => (tooOld ? [failed(clip, "The camera was not online in time to send this video.")] : [later(clip, now, 10 * MINUTE)]);
+  if (asked.ok === false) return offline();
+
+  let answer: Record<string, unknown> | null = null;
+  for (const deadline = Date.now() + (work.waitMs ?? 20_000); ; ) {
+    const body = record(await trackeraxDevice(config, clip.platformDeviceId, "video/recording_list", null, options));
+    const mine = asked.seq != null && body.seq != null ? Number(asked.seq) === Number(body.seq) : text(body.received_at) !== before;
+    if (body.fresh !== false && mine && text(body.received_at)) {
+      answer = body;
+      break;
+    }
+    if (Date.now() >= deadline) break;
+    await new Promise((resolve) => setTimeout(resolve, work.pollMs ?? 2_000));
+  }
+  if (!answer) return offline();
+
+  const recordings = chooseRecordings(readRecordings(answer, setup), clip);
+  if (!recordings.length) {
+    const emptyAnswers = (clip.emptyAnswers ?? 0) + 1;
+    // The recording in progress is listed only when the camera closes the file.
+    return emptyAnswers >= 4 ? [failed({ ...clip, emptyAnswers }, "The camera has no recording of this time.")] : [later({ ...clip, emptyAnswers }, now, 15 * MINUTE)];
+  }
+
+  const out: Clip[] = [];
+  for (const [index, recording] of recordings.entries()) {
+    const start = Math.max(recording.startMs, clip.fromMs!);
+    const end = Math.min(recording.endMs, clip.toMs!);
+    const utcStart = text(recording.item.utc_start);
+    const utcEnd = text(recording.item.utc_end);
+    const reply = record(
+      await trackeraxDevice(config, clip.platformDeviceId, "video/file_download_start", {
+        channel: clip.channel ?? 1,
+        start_time: toAccountTime(recording.startMs, setup),
+        end_time: toAccountTime(recording.endMs, setup),
+        media_type: Number(pick(recording.item, "media_type", "mediaType") ?? 0),
+        stream_type: Number(pick(recording.item, "stream_type", "streamType") ?? 0),
+        storage_type: Number(pick(recording.item, "storage_type", "storageType") ?? 0),
+        ...(utcStart && utcEnd ? { utc_start: utcStart, utc_end: utcEnd } : {}),
+        ...(Number(pick(recording.item, "file_size", "fileSize")) > 0 ? { file_size: Number(pick(recording.item, "file_size", "fileSize")) } : {}),
+        ...(start > recording.startMs || end < recording.endMs ? { clip_start: toAccountTime(start, setup), clip_end: toAccountTime(end, setup) } : {})
+      }, options)
+    );
+    const accepted = reply.ok !== false || /already/i.test(text(reply.error));
+    // The queue of this camera or the day's limit is full: the rest is asked later.
+    if (!accepted) return out.length ? out : offline();
+    out.push({
+      ...clip,
+      id: index ? `${clip.id}:part${index + 1}` : clip.id,
+      status: "requested",
+      atMs: eventId ? clip.atMs : start,
+      recording: String(recording.startMs),
+      nextTryMs: now + 2 * MINUTE
+    });
+  }
+  return out;
+}
+
+const RETRY_CODES = new Set(["timeout_upload", "timeout_waiting", "send_failed", "broken", "quota", "upload_failed"]);
+
+/** Clips the camera is sending: which of them arrived. */
+export async function checkUploads(work: ClipWork, deviceId: string, clips: Clip[]): Promise<Clip[]> {
+  const now = work.now ?? Date.now();
+  const setup = await readAccountSetup(work.config, work.options);
+  const body = record(await trackeraxDevice(work.config, deviceId, "video/downloads", null, work.options));
+  const items = (Array.isArray(body.items) ? body.items : []).map(record);
+  return clips.flatMap((clip): Clip[] => {
+    const item = items.find((row) => {
+      const utc = compactTime(row.utc_start, 0);
+      const start = Number.isFinite(utc) ? utc : fromAccountTime(row.start_time, setup);
+      return Number(row.channel) === clip.channel && Math.abs(start - Number(clip.recording)) < 2_000;
+    });
+    const again = (reason: string): Clip[] => {
+      const failures = (clip.failures ?? 0) + 1;
+      return [failures >= 3 ? failed({ ...clip, failures }, reason) : later({ ...clip, status: "waiting", failures }, now, 15 * MINUTE)];
+    };
+    if (!item) {
+      // The platform forgets a request after a day.
+      return now - clip.updatedMs > 26 * HOUR ? again("The camera did not send this video.") : [];
+    }
+    const path = trackeraxMediaPath(item.url);
+    if (text(item.status) === "done" && path) return [{ ...clip, status: "ready", path }];
+    if (text(item.status) !== "failed") return [];
+    return RETRY_CODES.has(text(item.error_code)) ? again("The camera did not send this video.") : [failed(clip, "The camera refused to send this video.")];
+  });
+}
+
+/** Copies a file into Vivi's storage. */
+export async function saveClip(work: ClipWork & Required<Pick<ClipWork, "save">>, clip: Clip, listed: Clip[]): Promise<Clip> {
+  const now = work.now ?? Date.now();
+  const file = await trackeraxMedia(work.config, clip.path!, null, work.options);
+  if (file.status === 404) {
+    await file.body?.cancel().catch(() => undefined);
+    const failures = (clip.failures ?? 0) + 1;
+    return failures >= 5 ? failed({ ...clip, failures }, "This video is no longer available.") : later({ ...clip, failures }, now, 10 * MINUTE);
+  }
+  const type = text(file.headers.get("content-type")).toLowerCase().split(";")[0];
+  if (file.status !== 200 || /json|html/.test(type)) {
+    await file.body?.cancel().catch(() => undefined);
+    throw new TrackeraxError(`The Streamax server answered with an error (${file.status}) to a video.`, 502);
+  }
+  const stored = await work.save(clip, file);
+  const kind = stored.contentType.startsWith("image/") ? "image" : "video";
+  // The camera's own list holds event files too, sometimes with the time they were sent.
+  const twin = clip.origin === "camera" && stored.size > 0 && listed.some((other) => other.id !== clip.id && other.platformDeviceId === clip.platformDeviceId && other.status === "saved" && other.size === stored.size);
+  return { ...clip, ...stored, kind, status: twin ? "duplicate" : "saved" };
+}
+
+const ASKS_PER_RUN = 5;
+const SAVES_PER_RUN = 6;
+
+/** One round for one customer: ask cameras, look what arrived, save. Returns the requests that came to an end. */
+export async function workOnClips(work: ClipWork, store: ClipStore, budget = { asks: ASKS_PER_RUN, saves: SAVES_PER_RUN }): Promise<Clip[]> {
+  const now = work.now ?? Date.now();
+  const ended: Clip[] = [];
+  const due = (clip: Clip) => (clip.nextTryMs ?? 0) <= now;
+  const all = await store.pending();
+  const open = all.filter((clip) => due(clip) && work.owns(clip));
+  const put = async (clip: Clip) => {
+    await store.put(clip);
+    if (clip.origin === "request" && !clip.told && ["ready", "saved", "failed"].includes(clip.status)) ended.push(clip);
+  };
+  const attempt = async (what: () => Promise<void>) => {
+    try {
+      await what();
+    } catch (error) {
+      // Tried again in the next run: one camera must not stop the others.
+      console.warn("Camera video failed:", String((error as Error)?.message ?? error));
+    }
+  };
+
+  for (const clip of all) if (!work.owns(clip)) await put(failed(clip, "This camera is no longer linked to the asset."));
+
+  const sending = new Map<string, Clip[]>();
+  for (const clip of open) if (clip.status === "requested") sending.set(clip.platformDeviceId, [...(sending.get(clip.platformDeviceId) ?? []), clip]);
+  for (const [deviceId, clips] of sending) await attempt(async () => {
+    for (const clip of await checkUploads(work, deviceId, clips)) await put(clip);
+  });
+
+  // One question at a time per camera: it keeps only its last answer. What a person asked for goes first.
+  const waiting = open.filter((clip) => clip.status === "waiting").sort((a, b) => Number(b.origin === "request") - Number(a.origin === "request") || b.atMs - a.atMs);
+  for (const clip of waiting) {
+    if (budget.asks <= 0) break;
+    budget.asks -= 1;
+    await attempt(async () => {
+      for (const next of await askCamera(work, clip)) await put(next);
+    });
+  }
+
+  const { save } = work;
+  if (!save) return ended;
+  for (const clip of (await store.ready()).filter((row) => row.path && due(row))) {
+    if (budget.saves <= 0) break;
+    budget.saves -= 1;
+    await attempt(async () => {
+      const near = clip.origin === "camera" ? await store.between(clip.atMs - DAY, clip.atMs + HOUR, 2_000) : [];
+      try {
+        await put(await saveClip({ ...work, save }, clip, near));
+      } catch (error) {
+        // Still playable from the platform; the next ones must not wait for it.
+        await store.put(later(clip, now, 30 * MINUTE));
+        throw error;
+      }
+    });
+  }
+  return ended;
+}
+
+/** One clip per view for a time somebody picked. */
+export function requestedClips(input: {
+  tenantId: string;
+  asset: Record<string, unknown>;
+  channels: number[];
+  fromMs: number;
+  toMs: number;
+  smallFile?: boolean;
+  group: string;
+  origin: "request" | "rule";
+  names: string[];
+  requestedBy?: string;
+  now?: number;
+}): Clip[] {
+  const now = input.now ?? Date.now();
+  return input.channels.map((channel) => ({
+    id: `${input.origin}:${input.group}:${channel}`,
+    tenantId: input.tenantId,
+    assetId: text(input.asset.id),
+    platformDeviceId: text(input.asset.platformDeviceId),
+    status: "waiting",
+    atMs: input.fromMs,
+    updatedMs: now,
+    createdMs: now,
+    origin: input.origin,
+    names: input.names,
+    kind: "video",
+    channel,
+    fromMs: input.fromMs,
+    toMs: input.toMs,
+    group: input.group,
+    ...(input.smallFile ? { smallFile: true } : {}),
+    ...(input.requestedBy ? { requestedBy: input.requestedBy } : {})
+  }));
+}
+
+const encoder = new TextEncoder();
+const toBase64Url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const fromBase64Url = (value: string) => Uint8Array.from(atob(value.replace(/-/g, "+").replace(/_/g, "/")), (char) => char.charCodeAt(0));
+/** Keeps these signatures apart from sign-in sessions and live video made with the same key. */
+const signedText = (body: string) => encoder.encode(`camera-clip:${body}`);
+
+/** A player cannot send the sign-in header: the address itself is the permission to see one clip. */
+export async function signClipTicket(key: CryptoKey, tenantId: string, clipId: string, expiresAt: number): Promise<string> {
+  const body = toBase64Url(encoder.encode(JSON.stringify([tenantId, clipId, expiresAt])));
+  return `${body}.${toBase64Url(new Uint8Array(await crypto.subtle.sign("HMAC", key, signedText(body))))}`;
+}
+
+export async function readClipTicket(key: CryptoKey, token: string, now = Date.now()): Promise<{ tenantId: string; clipId: string } | null> {
+  try {
+    const [body, signature, extra] = token.split(".");
+    if (!body || !signature || extra !== undefined) return null;
+    if (!(await crypto.subtle.verify("HMAC", key, fromBase64Url(signature), signedText(body)))) return null;
+    const [tenantId, clipId, expiresAt] = JSON.parse(new TextDecoder().decode(fromBase64Url(body)));
+    return Number(expiresAt) > now ? { tenantId: String(tenantId), clipId: String(clipId) } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A file for the player, with seeking and without any header or address of where it came from. */
+export function clipResponse(source: Response, contentType: string, downloadName: string): Response {
+  if (source.status === 416) return new Response(null, { status: 416 });
+  if (source.status !== 200 && source.status !== 206) return new Response(null, { status: source.status === 404 ? 404 : 502 });
+  const headers: Record<string, string> = {
+    "content-type": contentType,
+    "cache-control": "private, max-age=3600",
+    "accept-ranges": "bytes",
+    "access-control-allow-origin": "*",
+    "x-content-type-options": "nosniff"
+  };
+  for (const name of ["content-length", "content-range"]) {
+    const value = source.headers.get(name);
+    if (value) headers[name] = value;
+  }
+  if (downloadName) headers["content-disposition"] = `attachment; filename="${downloadName.replace(/[^A-Za-z0-9._-]+/g, "-")}"`;
+  return new Response(source.body, { status: source.status, headers });
+}

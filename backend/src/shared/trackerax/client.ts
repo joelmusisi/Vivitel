@@ -4,14 +4,14 @@ import type { TrackeraxConfig } from "./secrets";
  * The only TrackeraX reads Vivi makes. TrackeraX also deletes and changes things over GET
  * (for example /destroy_device), so "GET only" is not enough: every path must be listed here.
  */
-export const TRACKERAX_READ_PATHS = ["/get_devices_light", "/get_devices_latest", "/get_devices_map", "/devices_groups", "/get_alerts", "/edit_device_data"] as const;
+export const TRACKERAX_READ_PATHS = ["/get_devices_light", "/get_devices_latest", "/get_devices_map", "/devices_groups", "/get_alerts", "/get_geofences", "/get_history", "/get_events", "/edit_setup_data", "/edit_device_data"] as const;
 export type TrackeraxReadPath = (typeof TRACKERAX_READ_PATHS)[number];
 
 /**
- * The only changes: add a device, group or alert, and switch an alert on or off. `trackeraxEditDevice` changes
- * a device. Vivi never deletes there: a deleted device loses its history for good.
+ * The only changes: add a device, group, alert or geofence, change an alert or geofence, and switch an alert on
+ * or off; and ask a camera again for an event's clip. `trackeraxEditDevice` changes a device. Vivi never deletes there: a deleted device loses its history for good.
  */
-export const TRACKERAX_WRITE_PATHS = ["/add_device", "/devices_groups/store", "/add_alert", "/change_active_alert"] as const;
+export const TRACKERAX_WRITE_PATHS = ["/add_device", "/devices_groups/store", "/add_alert", "/edit_alert", "/change_active_alert", "/add_geofence", "/edit_geofence", "/events/video_retry"] as const;
 export type TrackeraxWritePath = (typeof TRACKERAX_WRITE_PATHS)[number];
 
 export const TRACKERAX_TIMEOUT_MS = 8_000;
@@ -23,7 +23,9 @@ export const TRACKERAX_TIMEOUT_MS = 8_000;
 export class TrackeraxError extends Error {
   constructor(
     message: string,
-    readonly status: number
+    readonly status: number,
+    /** The server read the request and said no to its values, so the same request never works. */
+    readonly refused = false
   ) {
     super(message);
     this.name = "TrackeraxError";
@@ -81,7 +83,8 @@ async function call(
     const fields = refusedFields(text);
     throw new TrackeraxError(
       fields ? `The Streamax server did not accept: ${fields}.` : `The Streamax server answered with an error (${status}) to ${path.split("/")[1]}.`,
-      502
+      502,
+      Boolean(fields) || status === 422
     );
   }
 
@@ -92,7 +95,7 @@ async function call(
     body = null;
   }
   if (!body || typeof body !== "object") throw unreadable();
-  if ((body as Record<string, unknown>).status === 0) throw new TrackeraxError("The Streamax server rejected the request.", 502);
+  if ((body as Record<string, unknown>).status === 0) throw new TrackeraxError("The Streamax server rejected the request.", 502, true);
   return body;
 }
 
@@ -168,17 +171,49 @@ export async function trackeraxEditDevice(
   await call(config, "/edit_device", { device_id: deviceId }, { ...unchanged, ...fields }, options);
 }
 
-const DEVICE_READ = /^live_stream_status\/[1-8]$/;
-const DEVICE_WRITE = ["live_stream_start", "live_stream_stop"];
+const DEVICE_READ = /^(live_stream_status\/[1-8]|media|video\/recording_list|video\/downloads)$/;
+const DEVICE_WRITE = ["live_stream_start", "live_stream_stop", "video/recording_list_start", "video/file_download_start"];
 
-/** Live-video calls of one device. A payload makes it a start or stop; without one it only reads the status. */
+/** Video calls of one device. A payload makes it a request to the camera; without one it only reads. */
 export async function trackeraxDevice(
   config: TrackeraxConfig,
   deviceId: string,
   action: string,
   payload: Record<string, unknown> | null,
-  options: TrackeraxCallOptions = {}
+  options: TrackeraxCallOptions = {},
+  query: Record<string, string | number> = {}
 ): Promise<unknown> {
   if (!/^\d+$/.test(deviceId) || !(payload ? DEVICE_WRITE.includes(action) : DEVICE_READ.test(action))) throw notAllowed();
-  return call(config, `/devices/${deviceId}/${action}`, {}, payload, options);
+  return call(config, `/devices/${deviceId}/${action}`, query, payload, options);
+}
+
+const MEDIA_PATH = /^\/(events\/\d+\/attachment|devices\/\d+\/media\/file\/[A-Za-z0-9%_=+.-]+|device_media\/camera\/file\/\d+\/[A-Za-z0-9%_=+.-]+)$/;
+
+/** The path of a camera file from an address the platform sent, without its host and key; "" when it is anything else. */
+export function trackeraxMediaPath(address: unknown): string {
+  try {
+    const path = new URL(String(address ?? ""), "https://platform.invalid").pathname.replace(/^\/api(?=\/)/, "");
+    return MEDIA_PATH.test(path) ? path : "";
+  } catch {
+    return "";
+  }
+}
+
+/** A camera file as the platform sends it. `range` is the player's own Range header. */
+export async function trackeraxMedia(
+  config: TrackeraxConfig,
+  path: string,
+  range: string | null = null,
+  options: TrackeraxCallOptions = {}
+): Promise<Response> {
+  if (!MEDIA_PATH.test(path)) throw notAllowed();
+  const url = new URL(`${config.baseUrl}${path}`);
+  url.searchParams.set("inline", "1");
+  url.searchParams.set("user_api_hash", config.apiHash);
+  const fetchImpl: TrackeraxFetch = options.fetchImpl ?? ((target, init) => fetch(target, init));
+  try {
+    return await fetchImpl(url.toString(), { method: "GET", headers: range ? { range } : {}, redirect: "manual", signal: AbortSignal.timeout(options.timeoutMs ?? 120_000) });
+  } catch {
+    throw new TrackeraxError("The Streamax server could not be reached.", 502);
+  }
 }

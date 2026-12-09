@@ -295,8 +295,12 @@ export async function dispatchDeviceAlertEmailsForTraccarEvent(
     traccarEvent: { id?: number; type?: string; eventTime?: string; deviceId?: number; attributes?: Record<string, unknown> };
     notificationName?: string;
     rules?: ViviNotificationRule[];
-    /** Fired by Vivitel's own rule evaluation (ServerAlertEngine), not by a Traccar event. */
+    /** Fired by Vivitel's own rule evaluation (ServerAlertEngine) or the Streamax platform, not by a Traccar event. */
     serverRule?: boolean;
+    /** The device, when it is not on Traccar. */
+    device?: { uniqueId: string; name?: string };
+    /** Every Vivi notification the event stands for, when there is more than one. */
+    notificationNames?: string[];
   }
 ): Promise<{ dispatched: boolean; emailed: number; reason?: string }> {
   const tenantId = String(input.tenantId ?? "").trim();
@@ -314,17 +318,18 @@ export async function dispatchDeviceAlertEmailsForTraccarEvent(
   const bindings = await loadDeviceAlertBindings(env, tenantId);
   if (!bindings.length) return { dispatched: false, emailed: 0, reason: "no device alerts" };
 
-  const deviceResp = await traccarFetch(env, `/api/devices?id=${encodeURIComponent(String(deviceId))}`);
-  const device = Array.isArray(deviceResp.body) ? (deviceResp.body[0] as Record<string, unknown>) : null;
+  const deviceResp = input.device ? null : await traccarFetch(env, `/api/devices?id=${encodeURIComponent(String(deviceId))}`);
+  const device: Record<string, unknown> | null =
+    input.device ?? (Array.isArray(deviceResp?.body) ? (deviceResp!.body[0] as Record<string, unknown>) : null);
   const imei = String(device?.uniqueId ?? "").trim();
   const assets = await findAssetsByImei(env, tenantId, imei);
   const attrs = (input.traccarEvent.attributes ?? {}) as Record<string, unknown>;
   const eventType = String(input.traccarEvent.type ?? "").trim();
   const serverRule = input.serverRule === true;
   let rules = serverRule
-    ? []
+    ? input.rules ?? []
     : input.rules ?? (await loadViviNotificationRules(env).catch(() => [] as ViviNotificationRule[]));
-  if (rules.some((rule) => rule.locationAlert)) {
+  if (!serverRule && rules.some((rule) => rule.locationAlert)) {
     // Location alerts: only the ones linked to this device whose location (and speed) the event is in.
     const geofenceId = Number((input.traccarEvent as any).geofenceId ?? attrs.geofenceId ?? attrs.geofence ?? 0);
     rules = locationRulesForEvent(rules, {
@@ -342,7 +347,7 @@ export async function dispatchDeviceAlertEmailsForTraccarEvent(
       .map((rule) => [String(rule.description ?? "").trim().toLowerCase(), rule] as const)
   );
   const candidateNames = serverRule
-    ? [String(input.notificationName ?? "").trim()].filter(Boolean)
+    ? (input.notificationNames ?? [input.notificationName]).map((name) => String(name ?? "").trim()).filter(Boolean)
     : deviceAlertNotificationNames({ eventType, attributes: attrs, rules, explicitName: input.notificationName });
   if (!candidateNames.length) return { dispatched: false, emailed: 0, reason: "missing notification name" };
 

@@ -37,7 +37,8 @@ const servers = (state: { alerts?: unknown; onTraccar?: boolean; onPlatform?: bo
     const path = url.pathname.replace("/api", "");
     if (path === "/get_devices_light") return json({ data: state.onPlatform ? [{ id: 9, imei: ID, name: "ABC 123" }] : [], pagination: {} });
     if (path === "/get_alerts") return json({ status: 1, items: { alerts: state.alerts === undefined ? [] : state.alerts } });
-    if (path === "/add_alert" || path === "/change_active_alert") return json({ status: 1 });
+    if (["/add_alert", "/edit_alert", "/change_active_alert"].includes(path)) return json({ status: 1 });
+    if (path === "/edit_setup_data") return json({ item: { utc_offset_minutes: 180, unit_of_distance: "km" } });
     if (path === "/devices_groups") return json(state.groups ?? { pagination: { last_page: 1 } });
     if (path === "/edit_device_data") return json({ item: { name: "ABC 123", imei: ID } });
     if (path === "/edit_device") return json({ status: 1 });
@@ -49,7 +50,9 @@ const servers = (state: { alerts?: unknown; onTraccar?: boolean; onPlatform?: bo
 const run = (options: Partial<WorkerRunOptions> & { path: string }) =>
   runWorker(worker, { host: US, headers, groups, bindings, env: ON, upstream: servers(), ...options });
 const to = (calls: OutgoingCall[], origin: string) => calls.filter((call) => new URL(call.url).origin === origin);
-const writes = (calls: OutgoingCall[], origin: string) => to(calls, origin).filter((call) => call.method !== "GET");
+/** Video alerts every camera gets are tested in clips.test.ts and left out here. */
+const isCameraDefault = (call: OutgoingCall) => /"video_seconds_before":10/.test(call.body);
+const writes = (calls: OutgoingCall[], origin: string) => to(calls, origin).filter((call) => call.method !== "GET" && !isCameraDefault(call));
 const storedSave = (calls: OutgoingCall[]) =>
   writes(calls, STORAGE_ORIGIN).map((call) => new URL(call.url)).find((url) => url.pathname === "/d1/assets")!;
 
@@ -193,28 +196,33 @@ describe("compiling a notification binding", () => {
   const linked = { devicePlatform: "streamax", platformDeviceId: "42", platformImei: ID };
   const compile = (events: string[], state: { alerts?: unknown } = {}, options: Partial<WorkerRunOptions> = {}, kind = "streamax") =>
     commission(kind, { bindings: bindings.map((row) => (row.id === "n" && row.site === "Depot" ? { ...row, monitoredEvents: events } : row)), upstream: servers(state), ...options }, kind === "streamax" ? linked : {});
-  const changes = (calls: OutgoingCall[]) => writes(calls, PLATFORM).map((call) => [new URL(call.url).pathname.replace("/api/", ""), JSON.parse(call.body)]);
+  const allChanges = (calls: OutgoingCall[]) => to(calls, PLATFORM).filter((call) => call.method !== "GET").map((call) => [new URL(call.url).pathname.replace("/api/", ""), JSON.parse(call.body)] as [string, any]);
+  const changes = (calls: OutgoingCall[]) => allChanges(calls).filter(([, body]) => body.video_seconds_before !== 10);
 
   it("adds one alert per event, for this device only, and lets Vivi do the telling", async () => {
     const result = await compile(["Ai: Driver fatigue - eye closing", "Ai: Driver fatigue - yawning", "Mobile phone use"]);
     expect(result.status).toBe(200);
-    expect(changes(result.calls)).toEqual([
-      ["add_alert", { name: "VIVI:42:dms_drowsy", type: "dms_drowsy", active: 1, devices: [42] }],
-      ["add_alert", { name: "VIVI:42:dms_phone", type: "dms_phone", active: 1, devices: [42] }]
+    const video = { download_video: 1, media_type: "photo_video", video_seconds_before: 10, video_seconds_after: 10 };
+    expect(allChanges(result.calls).slice(0, 2)).toEqual([
+      ["add_alert", { name: "VIVI:42:dms_drowsy", type: "dms_drowsy", active: 1, devices: [42], ...video }],
+      ["add_alert", { name: "VIVI:42:dms_phone", type: "dms_phone", active: 1, devices: [42], ...video }]
     ]);
+    const all = allChanges(result.calls);
+    expect(all.filter(([path, body]) => path !== "add_alert" || body.devices.join() !== "42" || "notifications" in body)).toEqual([]);
+    expect(new Set(all.map(([, body]) => body.name)).size).toBe(all.length);
   });
 
   it("switches off what was removed, back on what returned, and leaves everything else alone", async () => {
     const alerts = [
-      { id: 1, name: "VIVI:42:dms_phone", active: 1 },
-      { id: 2, name: "VIVI:42:dms_smoking", active: 1 },
-      { id: 3, name: "VIVI:42:sos", active: 0 },
-      { id: 4, name: "VIVI:421:dms_smoking", active: 1 },
+      { id: 1, name: "VIVI:42:ignition", active: 1 },
+      { id: 2, name: "VIVI:42:video_occlusion", active: 1 },
+      { id: 3, name: "VIVI:42:video_storage_fault", active: 0 },
+      { id: 4, name: "VIVI:421:video_occlusion", active: 1 },
       { id: 5, name: "Made by hand", active: 1 }
     ];
-    const result = await compile(["Mobile phone use", "Alarm: Panic Pressed"], { alerts });
+    const result = await compile(["Ignition On", "Ai: Storage exception"], { alerts });
     expect(changes(result.calls)).toEqual([["change_active_alert", { id: 2, active: 0 }], ["change_active_alert", { id: 3, active: 1 }]]);
-    expect(changes((await compile(["Mobile phone use"], { alerts: [alerts[0]] })).calls)).toEqual([]);
+    expect(changes((await compile(["Ignition On"], { alerts: [alerts[0]] })).calls)).toEqual([]);
   });
 
   it("names the events this platform cannot raise instead of guessing a limit", async () => {

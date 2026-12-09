@@ -37,6 +37,7 @@ describe("createBackendDb operational schema", () => {
           "rbac_user_roles",
           "rbac_user_groups",
           "rbac_group_roles",
+          "rbac_group_scopes",
           "rbac_user_tenants",
           "rbac_user_sites",
           "rbac_role_permissions",

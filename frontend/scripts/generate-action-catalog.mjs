@@ -59,7 +59,7 @@ for (const mod of fs.readdirSync(modulesDir)) {
 // User admin pages are routed through a nested router, not routes.tsx entries.
 const userAdminDir = path.join(src, "pages/manage/userAdmin");
 const userAdminPages = {
-  "/Control/user-admin/users": ["UsersListPage.tsx", "UserEditorPage.tsx", "UserAccessPage.tsx"],
+  "/Control/user-admin/users": ["UsersListPage.tsx", "UserEditorPage.tsx"],
   "/Control/user-admin/roles": ["RolesListPage.tsx", "RoleEditorPage.tsx"],
   "/Control/user-admin/security-groups": ["SecurityGroupsListPage.tsx", "SecurityGroupEditorPage.tsx"]
 };
@@ -144,7 +144,8 @@ const EDIT_RE =
   /^(add|create|new|save|edit|update|duplicate|import|upload|assign|auto assign|bind|commission|activate|resend|send|submit|place order|register|request|restart|format|calibrate|compile|configure|setup|schedule|plan|confirm (delivery|data)|mark|re open|reopen|resolve|escalate|ack|complete|receive|report incident|impersonate|make available|make unavailable|make un available|suspend|share live|change password|change username|top up|agree and save|fill from|attach|reply|use as base|fresh route|from previous route|draw|finish drawing|immobilizer|insert token|undock|dock stream|customise|timeline settings|enable|disable|clear all$)\b/;
 
 // Single words that are tabs, filters or toggles rather than actions.
-const CHROME = new Set(["enable", "disable"]);
+// "Add permissions" only fills in the security group editor; saving the group is what needs the right.
+const CHROME = new Set(["enable", "disable", "add permissions"]);
 
 const classify = (key) => {
   if (!key || CHROME.has(key)) return null;

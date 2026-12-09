@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { rangeToMilliseconds, timelineWindowFromAnchor } from "./tripTimelineRows";
+import { buildVisibleTimelineRows, carrySelection, rangeToMilliseconds, timelineWindowFromAnchor } from "./tripTimelineRows";
 
 describe("timeline windows", () => {
   it("keeps a 24h window on the selected day", () => {
@@ -27,5 +27,15 @@ describe("EAT timeline clock", () => {
     expect(zonedParts(localWallClockToZone(pickedMidnight, "Africa/Nairobi"), "Africa/Nairobi")).toMatchObject({ year: 2026, month: 10, day: 24, hour: 0, minute: 0 });
     const picked0630 = new Date(2026, 9, 23, 6, 30, 0).getTime();
     expect(zonedParts(localWallClockToZone(picked0630, "Africa/Nairobi"), "Africa/Nairobi")).toMatchObject({ day: 23, hour: 6, minute: 30 });
+  });
+});
+
+describe("selected notifications while the list loads or changes", () => {
+  it("shows no placeholder row before the names are known", () => {
+    expect(buildVisibleTimelineRows(["1", "2", "13"], [])).toEqual([]);
+  });
+
+  it("keeps the same notifications selected when the list changes", () => {
+    expect(carrySelection(["1", "3"], ["Fatigue", "Panic", "Smoking"], ["Crash", "Fatigue", "Smoking"])).toEqual(["2", "3"]);
   });
 });

@@ -1,0 +1,243 @@
+import Database from "better-sqlite3";
+import { beforeEach, describe, expect, it } from "vitest";
+import worker from "../../worker";
+import { CAMERA_EVENTS } from "./alerts";
+import { clipStore, collectCameraFiles, collectEventClips, readClipTicket, requestedClips, signClipTicket, workOnClips, type Clip, type ClipWork } from "./clips";
+import { trackeraxMediaPath } from "./client";
+import type { LinkedTenantAsset } from "./eventAlerts";
+import { resetStreamaxHistoryCaches, type StreamaxEvent } from "./history";
+import { desiredStreamaxSettings, readSettingsState, viewChannels, type SettingsSource } from "./settings";
+import { API_KEY, runWorker } from "./workerTestSupport";
+
+const config = { baseUrl: "https://platform.test/api", apiHash: "secret-account-key" };
+const NOW = Date.parse("2026-12-09T12:00:00Z");
+const minutes = (count: number) => count * 60_000;
+
+let sqlite: InstanceType<typeof Database>;
+const db = () => {
+  const statement = (sql: string, params: unknown[] = []): any => ({
+    bind: (...values: unknown[]) => statement(sql, values),
+    run: async () => void sqlite.prepare(sql).run(...params),
+    all: async () => ({ results: sqlite.prepare(sql).all(...params) })
+  });
+  return { prepare: (sql: string) => statement(sql) };
+};
+const store = (tenantId = "a:b:c") => clipStore(db(), tenantId);
+const everything = (tenantId = "a:b:c") => store(tenantId).between(0, NOW * 2);
+
+const source = (library: object[] = [], monitoredEvents: string[] = []): SettingsSource => ({
+  tenantId: "a:b:c", groups: [], locationBindings: [], traccarNotifications: [], traccarGeofences: [], kphPerUnit: 1,
+  notificationBindings: [{ id: "n", name: "n", site: "Depot", monitoredEvents }], library: library as any
+});
+const asset = { id: "truck-1", site: "Depot", registration: "ABC 123", imei: "X1", platformDeviceId: "42", platformImei: "X1", devicePlatform: "streamax", channelCount: 3 };
+
+const owner = (tenantId = "a:b:c", library: object[] = []): LinkedTenantAsset => {
+  const settings = readSettingsState(null);
+  settings.devices["42"] = { signature: "", specs: desiredStreamaxSettings(asset, source(library)).specs, notApplied: [] };
+  return { tenantId, env: {} as any, asset, settings };
+};
+const event = (id: number, type: string, agoMinutes: number, hasClip: boolean): StreamaxEvent => ({
+  id, type, platformDeviceId: "42", alertName: `VIVI:42:${type}`, alertType: type, title: "", timeMs: NOW - minutes(agoMinutes), latitude: null, longitude: null,
+  speedKph: null, course: null, address: "", geofenceId: 0, geofenceName: "", hasClip
+});
+const collect = (events: StreamaxEvent[], who = owner()) => collectEventClips(events, new Map([["42", who]]), (entry) => store(entry.tenantId), NOW);
+
+const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+type Answers = Record<string, (url: URL, body: any) => unknown>;
+const work = (answers: Answers, asked: Array<[string, any]> = [], extra: Partial<ClipWork> = {}): ClipWork => ({
+  config, now: NOW, pollMs: 1, waitMs: 20, owns: () => true,
+  save: async (clip, file) => ({ storageKey: `camera-clips/${clip.id}`, size: (await file.arrayBuffer()).byteLength, contentType: file.headers.get("content-type")! }),
+  options: {
+    fetchImpl: async (address, init) => {
+      const url = new URL(address);
+      const path = url.pathname.replace("/api", "");
+      const body = init.body ? JSON.parse(String(init.body)) : null;
+      if (init.method === "POST") asked.push([path, body]);
+      if (path === "/edit_setup_data") return json({ item: { utc_offset_minutes: 180, unit_of_distance: "km" } });
+      const answer = answers[path]?.(url, body);
+      return answer instanceof Response ? answer : answer === undefined ? new Response("{}", { status: 404 }) : json(answer);
+    }
+  },
+  ...extra
+});
+const mp4 = (size = 10) => new Response(new Uint8Array(size), { headers: { "content-type": "video/mp4" } });
+
+beforeEach(() => {
+  sqlite = new Database(":memory:");
+  resetStreamaxHistoryCaches();
+});
+
+describe("which events are filmed", () => {
+  const specs = (library: object[] = [], monitored: string[] = []) => new Map(desiredStreamaxSettings(asset, source(library, monitored)).specs.map((spec) => [spec.key, spec]));
+
+  it("films what the camera notices by itself, without telling anybody", () => {
+    const all = specs();
+    for (const type of ["adas_ldw", "accident", "dms_phone", "adas_road_sign_overrun", "dms_seatbelt"]) {
+      expect(all.get(type)).toMatchObject({ video: { before: 10, after: 10 }, cameraDefault: true });
+    }
+    expect([...all.keys()].sort()).toEqual(Object.keys(CAMERA_EVENTS).sort());
+  });
+
+  it("follows the library: off for a switched-off camera alarm, with the seconds and view chosen", () => {
+    const row = (enabled: boolean, extra = {}) => ({ description: "VIVI Smoking", availability: "Available", notificationVideo: { enabled, beforeSeconds: 5, afterSeconds: 20, ...extra } });
+    expect(specs([row(false)]).has("dms_smoking")).toBe(false);
+    expect(specs([row(true)]).get("dms_smoking")!.video).toEqual({ before: 5, after: 20 });
+    expect(specs([row(true, { views: ["Driver"] })], ["VIVI Smoking"]).get("dms_smoking")!).toMatchObject({ video: { before: 5, after: 20, channel: 3 } });
+    expect(specs([row(true, { views: ["Driver", "Road"] })], ["VIVI Smoking"]).get("dms_smoking")!.video!.channel).toBe(0);
+    const ignition = { description: "Ignition On", availability: "Available", notificationVideo: { enabled: true, beforeSeconds: 3, afterSeconds: 3, views: ["Road"] } };
+    expect(specs([ignition], ["Ignition On"]).get("ignition")!.video).toEqual({ before: 3, after: 3, channel: 1 });
+    expect(specs([{ ...ignition, notificationVideo: { enabled: false } }], ["Ignition On"]).get("ignition")!.video).toBeUndefined();
+  });
+
+  it("opens the camera behind each view", () => {
+    expect(viewChannels(["Driver", "Road", "In Cab"], 3)).toEqual([1, 2, 3]);
+    expect(viewChannels(["In Cab", "Driver"], 2)).toEqual([2]);
+    expect(viewChannels(["Nothing"], 3)).toEqual([]);
+  });
+});
+
+describe("clips of events", () => {
+  it("lists them once, and fetches those that never arrived", async () => {
+    const events = [event(1, "adas_ldw", 5, true), event(2, "dms_phone", 600, false), event(3, "accident", 5, false), event(4, "adas_ldw", 60 * 24 * 9, false), event(5, "ignition", 600, false)];
+    expect(await collect(events)).toEqual({ found: 1, recovering: 1 });
+    expect(await collect(events)).toEqual({ found: 0, recovering: 0 });
+    const clips = new Map((await everything()).map((clip) => [clip.id, clip]));
+    expect(clips.get("event:1")).toMatchObject({ status: "ready", names: ["VIVI Lane Departure Warning"], path: "/events/1/attachment", assetId: "truck-1" });
+    expect(clips.get("event:2")).toMatchObject({ status: "waiting", channel: 3, toMs: NOW - minutes(600) + 10_000 });
+    expect(await collect([event(2, "dms_phone", 600, true)])).toEqual({ found: 1, recovering: 0 });
+  });
+
+  it("never shows a camera's past with one customer to the next", async () => {
+    await collect([event(1, "adas_ldw", 50, true)], owner("x:y:z"));
+    await collect([event(1, "adas_ldw", 50, true), event(2, "adas_ldw", 60, true), event(3, "adas_ldw", 5, true)]);
+    expect((await everything()).map((clip) => clip.id)).toEqual(["event:3"]);
+    expect((await everything("x:y:z")).map((clip) => clip.id)).toEqual(["event:1"]);
+  });
+
+  it("asks the platform to repeat the upload before using the camera's card", async () => {
+    await collect([event(2, "dms_phone", 600, false)]);
+    const asked: Array<[string, any]> = [];
+    await workOnClips(work({ "/events/video_retry": () => ({ status: 1, ok: 1 }) }, asked), store());
+    expect(asked).toEqual([["/events/video_retry", { id: 2 }]]);
+    expect(await everything()).toMatchObject([{ status: "waiting", retried: true, nextTryMs: NOW + minutes(60) }]);
+  });
+});
+
+describe("files the camera uploaded by itself", () => {
+  const file = (name: string, created_at: string, extra = {}) => ({ name, file: `X1/${name}`, type: "video", playable: true, created_at, url: `/api/devices/42/media/file/${name.replace(/\W/g, "")}`, ...extra });
+
+  it("lists them, but not the file of an event a second time", async () => {
+    await collect([event(1, "adas_ldw", 5, true)]);
+    const answers: Answers = { "/devices/42/media": () => ({ data: [file("ch1_a.mp4", "2026-12-09 14:54:50"), file("ch2_b.mp4", "2026-12-09 10:00:00"), file("x.pdf", "2026-12-09 10:00:00", { type: "document" })], pagination: { last_page: 1 } }) };
+    expect(await collectCameraFiles(config, owner(), store(), NOW, work(answers).options)).toBe(1);
+    const own = (await everything()).filter((clip) => clip.origin === "camera");
+    expect(own.map((clip) => [clip.status, clip.channel, new Date(clip.atMs).toISOString()])).toEqual([["duplicate", 1, "2026-12-09T11:54:50.000Z"], ["ready", 2, "2026-12-09T07:00:00.000Z"]]);
+  });
+});
+
+describe("a video somebody asked for", () => {
+  const request = (extra = {}) => requestedClips({ tenantId: "a:b:c", asset, channels: [1], fromMs: Date.parse("2026-12-09T10:00:00Z"), toMs: Date.parse("2026-12-09T10:02:00Z"), group: "g1", origin: "request", names: ["Requested video"], now: NOW, ...extra });
+  const recording = (extra = {}) => ({ channel: 1, start: "261209125500", end: "261209130500", utc_start: "261209095500", utc_end: "261209100500", streamType: 1, mediaType: 0, storageType: 1, fileSize: 900, ...extra });
+  const camera = (items: object[], downloads: () => object[] = () => []): Answers => {
+    let seen = 0;
+    return {
+      "/devices/42/video/recording_list_start": () => ({ ok: true }),
+      "/devices/42/video/recording_list": () => ({ fresh: true, received_at: `2026-12-09 15:00:0${Math.min(1, seen++)}`, items }),
+      "/devices/42/video/file_download_start": () => ({ ok: true }),
+      "/devices/42/video/downloads": () => ({ items: downloads() }),
+      "/device_media/camera/file/7/abc": () => mp4()
+    };
+  };
+
+  it("is cut from the camera's recording as chosen, fetched and saved", async () => {
+    for (const clip of request()) await store().put(clip);
+    const asked: Array<[string, any]> = [];
+    await workOnClips(work(camera([recording({ streamType: 2 }), recording(), recording({ channel: 2 })]), asked), store());
+    expect(asked[0][1]).toMatchObject({ channel: 1, start_time: "2026-12-09 12:59:00", end_time: "2026-12-09 13:03:00" });
+    expect(asked[1]).toEqual(["/devices/42/video/file_download_start", {
+      channel: 1, start_time: "2026-12-09 12:55:00", end_time: "2026-12-09 13:05:00", media_type: 0, stream_type: 1, storage_type: 1,
+      utc_start: "261209095500", utc_end: "261209100500", file_size: 900, clip_start: "2026-12-09 13:00:00", clip_end: "2026-12-09 13:02:00"
+    }]);
+    expect(asked).toHaveLength(2);
+
+    const done = { channel: 1, utc_start: "261209095500", status: "done", url: "https://platform.test/api/device_media/camera/file/7/abc?inline=1&user_api_hash=secret-account-key" };
+    const ended = await workOnClips(work(camera([], () => [done]), [], { now: NOW + minutes(5) }), store());
+    expect(ended.map((clip) => clip.group)).toContain("g1");
+    const [clip] = await everything();
+    expect(clip).toMatchObject({ status: "saved", size: 10, contentType: "video/mp4", path: "/device_media/camera/file/7/abc" });
+    expect(JSON.stringify(clip)).not.toContain("secret-account-key");
+  });
+
+  it("takes the small recording when that was chosen", async () => {
+    for (const clip of request({ smallFile: true })) await store().put(clip);
+    const asked: Array<[string, any]> = [];
+    await workOnClips(work(camera([recording(), recording({ streamType: 2 })]), asked), store());
+    expect(asked.filter(([path]) => path.endsWith("file_download_start")).map(([, body]) => body.stream_type)).toEqual([2]);
+  });
+
+  it("waits for a camera that is offline, and says so when there is no recording", async () => {
+    for (const clip of request()) await store().put(clip);
+    await workOnClips(work({ ...camera([]), "/devices/42/video/recording_list_start": () => ({ ok: false, error: "offline" }) }), store());
+    expect(await everything()).toMatchObject([{ status: "waiting", nextTryMs: NOW + minutes(10) }]);
+    for (let round = 1; round <= 4; round += 1) await workOnClips(work(camera([]), [], { now: NOW + round * minutes(30) }), store());
+    expect(await everything()).toMatchObject([{ status: "failed", error: "The camera has no recording of this time." }]);
+  });
+
+  it("never asks a camera that now belongs to somebody else", async () => {
+    for (const clip of request()) await store().put(clip);
+    const asked: Array<[string, any]> = [];
+    await workOnClips(work(camera([recording()]), asked, { owns: () => false }), store());
+    expect(asked).toEqual([]);
+    expect(await everything()).toMatchObject([{ status: "failed" }]);
+  });
+});
+
+describe("addresses", () => {
+  it("takes only camera files from the platform", () => {
+    expect(trackeraxMediaPath("https://x/api/events/5/attachment?user_api_hash=k")).toBe("/events/5/attachment");
+    for (const bad of ["/api/destroy_device", "/api/events/5/attachment/../../x", "/api/devices/4/media", "", null]) expect(trackeraxMediaPath(bad)).toBe("");
+  });
+
+  it("opens one clip of one customer until it expires", async () => {
+    const key = await crypto.subtle.generateKey({ name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+    const ticket = await signClipTicket(key, "a:b:c", "event:1", NOW + 1000);
+    expect(await readClipTicket(key, ticket, NOW)).toEqual({ tenantId: "a:b:c", clipId: "event:1" });
+    expect(await readClipTicket(key, ticket, NOW + 2000)).toBeNull();
+    expect(await readClipTicket(key, `x${ticket}`, NOW)).toBeNull();
+  });
+});
+
+describe("through the Worker", () => {
+  const env = { TRACKERAX_ENABLED: "true", TRACKERAX_API_HASH: "secret-account-key" };
+  const sqlRows = (sql: string, params: unknown[]) => {
+    if (!/camera_clips/.test(sql)) return undefined;
+    const statement = sqlite.prepare(sql);
+    return statement.reader ? statement.all(...params) : (statement.run(...params), []);
+  };
+  const run = (path: string, body?: unknown, tenant = "a:b:c", upstream?: any) =>
+    runWorker(worker, { path, body, host: "us.vivitelematics.ca", headers: { "x-api-key": API_KEY, "x-tenant-id": tenant }, env, assets: [asset], sqlRows, upstream });
+  const period = `from=${new Date(NOW - minutes(600)).toISOString()}&to=${new Date(NOW).toISOString()}`;
+
+  it("lists and plays a clip without showing where it comes from", async () => {
+    await collect([event(1, "adas_ldw", 5, true)]);
+    const listed = await run(`/api/camera-clips?${period}`);
+    expect(listed.body.clips).toMatchObject([{ registration: "ABC 123", site: "Depot", names: ["VIVI Lane Departure Warning"], status: "ready" }]);
+    expect(listed.raw).not.toMatch(/trackerax|secret-account-key|attachment/i);
+    const address = new URL(listed.body.clips[0].url);
+    const upstream = (url: URL) => (url.pathname === "/api/events/1/attachment" ? mp4() : undefined);
+    expect((await run(address.pathname, undefined, "", upstream)).status).toBe(200);
+    expect((await run(`${address.pathname}x`, undefined, "", upstream)).status).toBe(404);
+    expect((await run(`/api/camera-clips?${period}`, undefined, "x:y:z")).body.clips ?? []).toEqual([]);
+  });
+
+  it("stores a request with the time, views and quality chosen, and refuses what makes no sense", async () => {
+    const ask = (extra: object) => run("/api/camera-clips/request", { assetId: "truck-1", from: "2026-01-02T10:00:00Z", to: "2026-01-02T10:02:00Z", views: ["Road", "Driver"], quality: "small", ...extra });
+    expect((await ask({})).body).toEqual({ ok: true, requested: 2, views: 2 });
+    expect((await ask({})).body).toEqual({ ok: true, requested: 0, views: 2 });
+    const clips: Clip[] = await everything();
+    expect(clips.map((clip) => [clip.channel, clip.smallFile, clip.toMs! - clip.fromMs!, clip.status]).sort()).toEqual([[1, true, 120_000, "waiting"], [3, true, 120_000, "waiting"]]);
+    for (const bad of [{ views: [] }, { to: "2026-01-02T09:00:00Z" }, { to: "2026-01-02T11:00:00Z" }, { assetId: "other" }, { from: "2999-01-01T00:00:00Z", to: "2999-01-01T00:01:00Z" }]) {
+      expect((await ask(bad)).status).toBeGreaterThanOrEqual(400);
+    }
+  });
+});

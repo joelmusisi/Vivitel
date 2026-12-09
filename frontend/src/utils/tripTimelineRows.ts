@@ -160,6 +160,13 @@ export function buildNotificationIdToRowKey(
   return map;
 }
 
+/** Ids are positions in the list, so a changed list would move the selection onto other notifications. */
+export function carrySelection(selectedIds: string[], before: string[], after: string[]): string[] {
+  const token = (name: string) => name.trim().toLowerCase();
+  const wanted = new Set(selectedIds.map((id) => token(before[Number(id) - 1] ?? "")).filter(Boolean));
+  return after.map((name, index) => (wanted.has(token(name)) ? String(index + 1) : "")).filter(Boolean);
+}
+
 /** Lanes for every selected notification — known rows keep order; others get a discrete custom lane. */
 export function buildVisibleTimelineRows(
   selectedIds: string[],
@@ -180,7 +187,9 @@ export function buildVisibleTimelineRows(
     }
     if (seenCustom.has(rowKey)) continue;
     seenCustom.add(rowKey);
-    const label = nameById.get(id) || `Notification ${id}`;
+    // Names load after the saved selection: no row until its real name is known.
+    const label = nameById.get(id);
+    if (!label) continue;
     const similar = similarTimelineRow(label);
     customRows.push({
       key: rowKey,

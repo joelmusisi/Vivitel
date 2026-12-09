@@ -13,23 +13,14 @@ import {
   buildPermissionCategories,
   profileForRole,
   resolveRoleGrants,
-  summariseRole,
-  type ColumnSummary
+  summariseRole
 } from "./rolePermissionModel";
+import { StatusBadge } from "./ResolvedPermissions";
 import type { RbacRole, RolePermRow } from "./types";
 import "../../../index.css";
 import FooterPager from "../../../components/FooterPager";
 
 const PAGE_SIZE = 50;
-
-const StatusBadge = ({ state, label }: { state: ColumnSummary; label: string }) => (
-  <span className={`rbac-status rbac-status--${state}`}>
-    <span className="rbac-status-dot" aria-hidden="true">
-      {state === "all" ? "✓" : state === "none" ? "×" : "!"}
-    </span>
-    {label}
-  </span>
-);
 
 const csvCell = (value: string | number) => `"${String(value).replace(/"/g, '""')}"`;
 

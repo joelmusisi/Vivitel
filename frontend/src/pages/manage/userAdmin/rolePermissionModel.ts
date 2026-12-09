@@ -122,6 +122,26 @@ export const resolveRoleGrants = (rows: RolePermRow[], pagePaths: string[]): Rol
   return { pages, buttons };
 };
 
+/** Several roles together: whatever any of them opens is open. */
+export const mergeRoleGrants = (list: RoleGrants[]): RoleGrants => {
+  const merged: RoleGrants = { pages: {}, buttons: {} };
+  for (const grants of list) {
+    for (const [path, flags] of Object.entries(grants.pages)) {
+      const current = merged.pages[path] ?? NO_FLAGS;
+      merged.pages[path] = {
+        view: current.view || flags.view,
+        edit: current.edit || flags.edit,
+        delete: current.delete || flags.delete
+      };
+    }
+    for (const [path, buttons] of Object.entries(grants.buttons)) {
+      const current = (merged.buttons[path] ??= {});
+      for (const [key, on] of Object.entries(buttons)) current[key] = Boolean(current[key]) || on;
+    }
+  }
+  return merged;
+};
+
 /** Whether a row grants a column; null when the row has no checkbox in that column. */
 export const rowColumnState = (row: PermissionRowDef, grants: RoleGrants, column: PermissionColumn): boolean | null => {
   const flags = grants.pages[row.path] ?? NO_FLAGS;

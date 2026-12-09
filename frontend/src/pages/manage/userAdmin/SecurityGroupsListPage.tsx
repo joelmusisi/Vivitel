@@ -1,201 +1,219 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import SortableColumnHeader from "../../../components/SortableColumnHeader";
+import FooterPager from "../../../components/FooterPager";
 import { useColumnSort } from "../../../hooks/useColumnSort";
-import { Link, useNavigate } from "react-router-dom";
 import { canForPath, getTenantId } from "../../../utils/api";
-import { ROLES_PATH, SECURITY_GROUPS_PATH, USERS_PATH } from "./paths";
+import { permissionsOfGroup, placeName } from "./groupPermissions";
+import { SECURITY_GROUPS_PATH } from "./paths";
 import { rbacApiJson } from "./rbacApi";
-import type { RbacGroup, RbacRole, RbacUser } from "./types";
+import { useHierarchy } from "./useHierarchy";
+import type { GroupScopeRow, RbacGroup } from "./types";
 import "../../../index.css";
+
+const PAGE_SIZE = 50;
+const FILTERS = [
+  { key: "all", name: "All" },
+  { key: "with", name: "With Users" },
+  { key: "without", name: "Without Users" }
+] as const;
+type Filter = (typeof FILTERS)[number]["key"];
+type Row = { group: RbacGroup; users: number; places: string[] };
+type Loaded = { groups: RbacGroup[]; groupRoles: Array<{ groupId: string }>; groupUsers: Array<{ groupId: string }>; groupScopes: GroupScopeRow[] };
+const NOTHING: Loaded = { groups: [], groupRoles: [], groupUsers: [], groupScopes: [] };
+
+const matchesFilter = (row: Row, filter: Filter) => filter === "all" || (filter === "with") === row.users > 0;
 
 export default function SecurityGroupsListPage() {
   const navigate = useNavigate();
-  const tenantId = getTenantId();
+  const tenantId = String(getTenantId() ?? "").trim();
   const canEdit = canForPath(SECURITY_GROUPS_PATH, "edit");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
-  const [groups, setGroups] = useState<RbacGroup[]>([]);
-  const [groupRoles, setGroupRoles] = useState<{ groupId: string; roleId: string }[]>([]);
-  const [groupUsers, setGroupUsers] = useState<{ groupId: string; userId: string }[]>([]);
-  const [roles, setRoles] = useState<RbacRole[]>([]);
-  const [users, setUsers] = useState<RbacUser[]>([]);
+  const [filter, setFilter] = useState<Filter>("all");
+  const [page, setPage] = useState(1);
+  const [menuId, setMenuId] = useState("");
+  const [loaded, setLoaded] = useState<Loaded>(NOTHING);
+  const { nodes } = useHierarchy(tenantId);
 
-  const reload = async () => {
-    setBusy(true);
+  const reload = useCallback(async () => {
     setError(null);
+    if (!tenantId) {
+      setLoaded(NOTHING);
+      return;
+    }
+    setBusy(true);
     try {
-      const activeTenant = String(getTenantId() ?? tenantId ?? "").trim();
-      if (!activeTenant) {
-        setGroups([]);
-        setError("Select a database to load security groups.");
-        return;
-      }
-      const [groupsBody, rolesBody, usersBody] = await Promise.all([
-        rbacApiJson("/rbac/security-groups", { method: "GET" }, { tenantRequired: true, tenantId: activeTenant }),
-        rbacApiJson("/rbac/roles", { method: "GET" }, { tenantId: activeTenant }).catch(() => null),
-        rbacApiJson("/rbac/users", { method: "GET" }, { tenantRequired: true, tenantId: activeTenant }).catch(() => null)
-      ]);
-      setGroups(Array.isArray(groupsBody?.groups) ? (groupsBody.groups as RbacGroup[]) : []);
-      setGroupRoles(Array.isArray(groupsBody?.groupRoles) ? groupsBody.groupRoles : []);
-      setGroupUsers(Array.isArray(groupsBody?.groupUsers) ? groupsBody.groupUsers : []);
-      setRoles(Array.isArray(rolesBody?.roles) ? (rolesBody.roles as RbacRole[]) : []);
-      setUsers(Array.isArray(usersBody?.users) ? (usersBody.users as RbacUser[]) : []);
+      const body = await rbacApiJson("/rbac/security-groups", { method: "GET" }, { tenantRequired: true, tenantId });
+      setLoaded({
+        groups: body?.groups ?? [],
+        groupRoles: body?.groupRoles ?? [],
+        groupUsers: body?.groupUsers ?? [],
+        groupScopes: body?.groupScopes ?? []
+      });
     } catch (e: any) {
+      setLoaded(NOTHING);
       setError(String(e?.message ?? e));
-      setGroups([]);
     } finally {
       setBusy(false);
     }
-  };
+  }, [tenantId]);
 
   useEffect(() => {
     void reload();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tenantId]);
+  }, [reload]);
 
-  const roleNameById = useMemo(() => new Map(roles.map((r) => [r.id, r.name])), [roles]);
-  const userNameById = useMemo(() => new Map(users.map((u) => [u.id, u.name || u.email])), [users]);
-
-  const filteredGroups = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return groups;
-    return groups.filter((g) => {
-      const roleNames = groupRoles.filter((r) => r.groupId === g.id).map((r) => roleNameById.get(r.roleId) ?? "").join(" ");
-      const memberNames = groupUsers.filter((u) => u.groupId === g.id).map((u) => userNameById.get(u.userId) ?? "").join(" ");
-      return `${g.name} ${g.description ?? ""} ${g.status} ${roleNames} ${memberNames}`.toLowerCase().includes(q);
-    });
-  }, [search, groups, groupRoles, groupUsers, roleNameById, userNameById]);
-
-  const getGroupSortValue = useCallback(
-    (group: RbacGroup, key: string) => {
-      if (key === "group") return `${group.name} ${group.description ?? ""}`;
-      if (key === "roles") {
-        return groupRoles
-          .filter((r) => r.groupId === group.id)
-          .map((r) => roleNameById.get(r.roleId) ?? r.roleId)
-          .filter(Boolean)
-          .join(", ");
-      }
-      if (key === "members") {
-        return groupUsers
-          .filter((u) => u.groupId === group.id)
-          .map((u) => userNameById.get(u.userId) ?? u.userId)
-          .filter(Boolean)
-          .join(", ");
-      }
-      if (key === "status") return group.status;
-      return "";
-    },
-    [groupRoles, groupUsers, roleNameById, userNameById]
+  const rows = useMemo<Row[]>(
+    () =>
+      loaded.groups.map((group) => {
+        const places = permissionsOfGroup(loaded.groupScopes, group.id).map((row) => placeName(row, nodes));
+        if (loaded.groupRoles.some((row) => row.groupId === group.id)) places.push("Members' own sites");
+        return { group, places, users: loaded.groupUsers.filter((row) => row.groupId === group.id).length };
+      }),
+    [loaded, nodes]
   );
-  const groupSort = useColumnSort({ rows: filteredGroups, getValue: getGroupSortValue });
+  const visible = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return rows.filter(
+      (row) =>
+        matchesFilter(row, filter) &&
+        (!query || `${row.group.name} ${row.group.description ?? ""} ${row.places.join(" ")}`.toLowerCase().includes(query))
+    );
+  }, [rows, filter, search]);
+  const getValue = useCallback((row: Row, key: string) => {
+    if (key === "places") return row.places.join(", ");
+    if (key === "users") return row.users;
+    if (key === "status") return row.group.status;
+    return row.group.name;
+  }, []);
+  const sort = useColumnSort({ rows: visible, getValue });
+  useEffect(() => setPage(1), [filter, search, tenantId]);
+  const pageCount = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
+  const pageRows = sort.sortedRows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const open = (id: string) => navigate(`${SECURITY_GROUPS_PATH}/edit/${encodeURIComponent(id)}`);
 
   return (
-    <div className="page admin-page">
-      <div className="admin-topbar">
-        <div>
-          <div className="admin-title">Security groups</div>
-          <div className="admin-path">Control / User admin / Security groups</div>
-        </div>
-        <div className="admin-actions">
-          <Link className="admin-btn ghost" to={ROLES_PATH}>
-            Roles
-          </Link>
-          <Link className="admin-btn ghost" to={USERS_PATH}>
-            Users
-          </Link>
-          <button type="button" className="admin-btn ghost" onClick={() => void reload()} disabled={busy}>
-            Refresh
-          </button>
-          {canEdit && (
+    <div className="page admin-page rbac-page">
+      <div className="rbac-split">
+        <aside className="rbac-side" aria-label="Security group filter">
+          {FILTERS.map((item) => (
             <button
+              key={item.key}
               type="button"
-              className="admin-btn"
-              onClick={() => navigate(`${SECURITY_GROUPS_PATH}/create`)}
-              disabled={busy || !tenantId}
+              className={`rbac-side-item${filter === item.key ? " is-active" : ""}`}
+              aria-pressed={filter === item.key}
+              onClick={() => setFilter(item.key)}
             >
-              Create security group
+              <span>{item.name}</span>
+              <span className="rbac-count">{rows.filter((row) => matchesFilter(row, item.key)).length}</span>
             </button>
-          )}
-        </div>
-      </div>
+          ))}
+        </aside>
 
-      <section className="admin-panel">
-        <div className="admin-panel-header">
-          <div>
-            <div className="admin-panel-title">Security groups{!busy ? ` (${filteredGroups.length})` : ""}</div>
-            <div className="admin-modal-sub">
-              Assign roles to a group, then add users. Members inherit only those roles.
+        <section className="rbac-card">
+          <div className="rbac-card-head">
+            <div className="rbac-card-title">
+              Security groups <span className="rbac-count rbac-count--solid">{visible.length}</span>
+            </div>
+            <div className="rbac-card-tools">
+              <input
+                className="rbac-search"
+                type="search"
+                placeholder="Filter"
+                aria-label="Filter security groups"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+              <button type="button" className="rbac-icon-btn" aria-label="Refresh" title="Refresh" onClick={() => void reload()} disabled={busy}>
+                ↻
+              </button>
+              {canEdit ? (
+                <button
+                  type="button"
+                  className="rbac-icon-btn rbac-icon-btn--primary"
+                  aria-label="Create security group"
+                  title="Create security group"
+                  onClick={() => navigate(`${SECURITY_GROUPS_PATH}/create`)}
+                  disabled={busy || !tenantId}
+                >
+                  +
+                </button>
+              ) : null}
             </div>
           </div>
-          <div className="admin-filter-row">
-            <input className="admin-search" placeholder="Search groups, roles, members" value={search} onChange={(e) => setSearch(e.target.value)} />
-          </div>
-        </div>
 
-        {error && <div className="admin-empty">{error}</div>}
-
-        <div className="admin-table" style={{ "--admin-cols": 5 } as React.CSSProperties}>
-          <div className="admin-row admin-row-head">
-            <SortableColumnHeader as="span" label="Group" {...groupSort.getHeaderProps("group")} />
-            <SortableColumnHeader as="span" label="Roles" {...groupSort.getHeaderProps("roles")} />
-            <SortableColumnHeader as="span" label="Members" {...groupSort.getHeaderProps("members")} />
-            <SortableColumnHeader as="span" label="Status" {...groupSort.getHeaderProps("status")} />
-            <span>Actions</span>
-          </div>
-          {groupSort.sortedRows.map((g) => {
-            const roleLabels = groupRoles
-              .filter((r) => r.groupId === g.id)
-              .map((r) => roleNameById.get(r.roleId) ?? r.roleId)
-              .filter(Boolean);
-            const memberLabels = groupUsers
-              .filter((u) => u.groupId === g.id)
-              .map((u) => userNameById.get(u.userId) ?? u.userId)
-              .filter(Boolean);
-            return (
-              <div key={g.id} className="admin-row">
-                <span>
-                  <a
-                    className="rbac-link"
-                    href={`${SECURITY_GROUPS_PATH}/edit/${encodeURIComponent(g.id)}`}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      navigate(`${SECURITY_GROUPS_PATH}/edit/${encodeURIComponent(g.id)}`);
-                    }}
-                  >
-                    {g.name}
-                  </a>
-                  {g.description ? <div className="admin-modal-sub">{g.description}</div> : null}
-                </span>
-                <span>{roleLabels.join(", ") || "—"}</span>
-                <span>
-                  {memberLabels.length ? `${memberLabels.slice(0, 3).join(", ")}${memberLabels.length > 3 ? ` +${memberLabels.length - 3}` : ""}` : "—"}
-                </span>
-                <span className={`admin-pill ${String(g.status || "").toLowerCase()}`}>{g.status}</span>
-                <span className="admin-actions-col">
-                  <button
-                    type="button"
-                    className="admin-action"
-                    onClick={() => navigate(`${SECURITY_GROUPS_PATH}/edit/${encodeURIComponent(g.id)}`)}
-                  >
-                    Edit
-                  </button>
-                </span>
+          {error ? <div className="admin-empty">{error}</div> : null}
+          <div className="rbac-table-wrap">
+            <table className="rbac-table">
+              <thead>
+                <tr>
+                  <SortableColumnHeader as="th" label="Security group" {...sort.getHeaderProps("group")} />
+                  <SortableColumnHeader as="th" label="Organisation group" {...sort.getHeaderProps("places")} />
+                  <SortableColumnHeader as="th" label="User count" {...sort.getHeaderProps("users")} />
+                  <SortableColumnHeader as="th" label="Status" {...sort.getHeaderProps("status")} />
+                  <th className="rbac-col-menu" aria-label="Row actions" />
+                </tr>
+              </thead>
+              <tbody>
+                {pageRows.map(({ group, places, users }) => (
+                  <tr key={group.id}>
+                    <td className="rbac-wrap">
+                      <a
+                        className="rbac-link"
+                        translate="no"
+                        href={`${SECURITY_GROUPS_PATH}/edit/${encodeURIComponent(group.id)}`}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          open(group.id);
+                        }}
+                      >
+                        {group.name}
+                      </a>
+                      {group.description ? <div className="rbac-field-note">{group.description}</div> : null}
+                    </td>
+                    <td className="rbac-wrap" title={places.join("\n")}>
+                      {places.length ? `${places.slice(0, 2).join(", ")}${places.length > 2 ? ` +${places.length - 2}` : ""}` : "No access"}
+                    </td>
+                    <td>{users}</td>
+                    <td>
+                      <span className={`admin-pill ${String(group.status || "").toLowerCase()}`}>{group.status}</span>
+                    </td>
+                    <td className="rbac-col-menu">
+                      <button
+                        type="button"
+                        className="rbac-menu-btn"
+                        aria-label={`Actions for ${group.name}`}
+                        aria-expanded={menuId === group.id}
+                        onClick={() => setMenuId((id) => (id === group.id ? "" : group.id))}
+                      >
+                        ⋯
+                      </button>
+                      {menuId === group.id ? (
+                        <div className="rbac-menu" role="menu">
+                          <button type="button" role="menuitem" onClick={() => open(group.id)}>
+                            Edit
+                          </button>
+                        </div>
+                      ) : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {!busy && !error && !visible.length ? (
+              <div className="admin-empty">
+                {!tenantId
+                  ? "Select a database to load security groups."
+                  : rows.length
+                    ? "No security groups match."
+                    : "No security groups yet."}
               </div>
-            );
-          })}
-          {!busy && !error && filteredGroups.length === 0 ? (
-            <div className="admin-empty" style={{ marginTop: 12 }}>
-              {search.trim()
-                ? "No security groups match this search."
-                : tenantId
-                  ? "No security groups yet. Create a group, assign roles, then add users."
-                  : "Select a database to load security groups."}
-            </div>
-          ) : null}
-        </div>
-      </section>
+            ) : null}
+          </div>
+          <FooterPager page={page} pageCount={pageCount} onPage={setPage} />
+        </section>
+      </div>
     </div>
   );
 }

@@ -31,6 +31,7 @@ import {
   cmsv6StandaloneDeviceId,
   type Cms808EvidenceItem
 } from "../utils/cms808";
+import { loadCameraClips, type CameraClipItem } from "../utils/cameraClips";
 import { isCms808Server } from "../utils/regionServers";
 import "../index.css";
 
@@ -144,7 +145,7 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
     return new Date(now.getFullYear(), now.getMonth(), now.getDate() - 2, 0, 0);
   });
   const [endDateObj, setEndDateObj] = useState(() => new Date());
-  const [rawEvidenceItems, setRawEvidenceItems] = useState<Cms808EvidenceItem[]>([]);
+  const [rawEvidenceItems, setRawEvidenceItems] = useState<CameraClipItem[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerTarget, setPickerTarget] = useState<"start" | "end">("start");
   const [pickerDateObj, setPickerDateObj] = useState(() => new Date());
@@ -152,7 +153,8 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
   const [activePicker, setActivePicker] = useState<"date" | "time">("date");
   const posterFor = (item: Cms808EvidenceItem): string | undefined => {
     let best: Cms808EvidenceItem | undefined;
-    let bestGap = Infinity;
+    // A saved clip never borrows a picture from another moment.
+    let bestGap = item.id.startsWith("clip:") ? 60_000 : Infinity;
     for (const candidate of rawEvidenceItems) {
       if (candidate.mediaKind !== "image" || !candidate.url || candidate.deviceId !== item.deviceId) continue;
       const gap = Math.abs(candidate.atMs - item.atMs);
@@ -418,8 +420,16 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
     let cancelled = false;
     const loadEvidence = async () => {
       setEvidenceStatus("Loading live evidence…");
-      const vehicles = await loadCms808VehiclesForActiveHierarchy().catch(() => []);
+      const [vehicles, savedClips] = await Promise.all([
+        loadCms808VehiclesForActiveHierarchy().catch(() => []),
+        loadCameraClips(startDateObj, endDateObj).catch(() => [])
+      ]);
       if (cancelled) return;
+      const clips = savedClips.filter(
+        (clip) =>
+          matchesStoredSiteSelection(clip.site, readStoredSelectionScope()) &&
+          (selectedAssets.length ? selectedAssets.includes(compactAssetId(clip.deviceId)) : scopeLabel !== "Selected")
+      );
       const selectedVehicles = vehicles.filter((vehicle) => {
         if (scopeLabel === "Selected" && !selectedAssets.length) return false;
         if (!selectedAssets.length) return true;
@@ -430,7 +440,7 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
             : textOf(vehicle.devIdno) === id;
         });
       }).slice(0, 4);
-      if (!selectedVehicles.length) {
+      if (!selectedVehicles.length && !clips.length) {
         setRawEvidenceItems([]);
         setEvidenceStatus("No live cameras for this site.");
         return;
@@ -462,7 +472,7 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
         })
       );
       if (cancelled) return;
-      const photos = batches.flat();
+      const photos: CameraClipItem[] = [...clips, ...batches.flat()];
       setRawEvidenceItems(photos);
       setBrokenMediaIds({});
       setEvidenceStatus(
@@ -489,12 +499,13 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
   useEffect(() => {
     const query = searchQuery.trim().toLowerCase();
     const filtered = rawEvidenceItems.filter((item) => {
-      if (selectedEvents.length) {
+      if (selectedEvents.length && !item.requested) {
+        const labels = (item.names ?? [item.alarmType]).map((name) => name.toLowerCase());
         const eventNames = selectedEvents.map((eventId) => {
           const match = eventRows.find((row) => row.id === eventId);
           return textOf(match?.name || match?.type || eventId).toLowerCase();
         });
-        if (!eventNames.some((name) => item.alarmType.toLowerCase().includes(name) || name.includes(item.alarmType.toLowerCase()))) {
+        if (!eventNames.some((name) => labels.some((label) => label.includes(name) || name.includes(label)))) {
           return false;
         }
       }

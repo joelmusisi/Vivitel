@@ -28,6 +28,7 @@ import { resolveAssetDriverName, resolveTripDriverName } from "../utils/assetDri
 import { matchesStoredSiteSelection, readStoredSelectionScope } from "../utils/selectionScope";
 import { beginSaving, endSavingDone, endSavingError } from "../utils/saveFeedback";
 import { findTimelineAsset, noTimelineTripsMessage } from "../utils/timelineAsset";
+import { requestAssetVideo } from "../utils/cameraClips";
 import {
   buildFuelTrendFromRoute,
   extractFuelLitersFromPayload,
@@ -463,6 +464,7 @@ import {
 import {
   buildNotificationIdToRowKey,
   buildVisibleTimelineRows,
+  carrySelection,
   rangeToMilliseconds,
   timelineWindowFromAnchor,
   type TimelineRowDefinition,
@@ -574,6 +576,11 @@ const buildDefaultVideoWindow = (anchorValue: string) => {
   };
 };
 
+function readStoredNotificationList(site: string): NotificationRow[] {
+  const stored = readUserPrefJson<{ site?: string; rows?: NotificationRow[] }>(USER_PREF_KEYS.tripTimelineNotificationList);
+  return stored?.site === site && Array.isArray(stored.rows) ? stored.rows.filter((row) => row?.description) : [];
+}
+
 export default function TripTimeline() {
   const timeZone = useSiteTimeZone();
   const zoneLabel = timeZoneShortName(timeZone);
@@ -664,7 +671,9 @@ export default function TripTimeline() {
   const [videoFrom, setVideoFrom] = useState(nowIso);
   const [videoTo, setVideoTo] = useState(nowIso);
   const [videoViews, setVideoViews] = useState<string[]>([]);
-  const [videoResolution, setVideoResolution] = useState("HD (1080p)");
+  const [videoResolution, setVideoResolution] = useState("best");
+  const [videoBusy, setVideoBusy] = useState(false);
+  const [videoError, setVideoError] = useState("");
   const [videoPickerOpen, setVideoPickerOpen] = useState(false);
   const [videoPickerTarget, setVideoPickerTarget] = useState<"from" | "to">("from");
   const [videoPickerDateObj, setVideoPickerDateObj] = useState(() => new Date());
@@ -687,8 +696,9 @@ export default function TripTimeline() {
   });
   const [assetSelectorOptions, setAssetSelectorOptions] = useState<Array<{ label: string; registration: string; imei: string }>>([]);
   const assetDriverByKeyRef = useRef<Map<string, string>>(new Map());
-  const [notificationCatalog, setNotificationCatalog] = useState<NotificationRow[]>([]);
-  const notificationCatalogRef = useRef<NotificationRow[]>([]);
+  // The list as last seen for this site, so a reload shows the names at once.
+  const [notificationCatalog, setNotificationCatalog] = useState<NotificationRow[]>(() => readStoredNotificationList(readActiveSiteName()));
+  const notificationCatalogRef = useRef<NotificationRow[]>(notificationCatalog);
   const [trips, setTrips] = useState<TimelineTrip[]>([]);
   const [notificationEvents, setNotificationEvents] = useState<NotificationEvent[]>([]);
   const [rawTimelineNotifications, setRawTimelineNotifications] = useState<RawTimelineNotification[]>([]);
@@ -1747,6 +1757,10 @@ export default function TripTimeline() {
           // Standalone CMSV6 cameras (off ZA) have no Traccar device; trips load from CMSV6 below.
           if (cmsv6StandaloneBypassesTraccar(timelineAsset)) return async () => null;
 
+          // Streamax cameras can have letters in their identifier, so they are looked up by the number the server gave them.
+          const streamaxId = match?.devicePlatform === "streamax" ? Number(match?.platformDeviceId) : 0;
+          if (streamaxId > 0) return async () => 1_900_000_000 + streamaxId;
+
           const directDeviceId = Number(match?.traccarDeviceId ?? match?.deviceId);
           if (Number.isFinite(directDeviceId) && directDeviceId > 0) return async () => directDeviceId;
 
@@ -2558,6 +2572,24 @@ export default function TripTimeline() {
     return [...metaRows, ...rows].join("\n");
   };
 
+  const submitVideoRequest = async () => {
+    setVideoBusy(true);
+    setVideoError("");
+    try {
+      const assets = await getAssetsFromApi<any>();
+      const selection = readStoredSelectionScope();
+      const onSite = (Array.isArray(assets) ? assets : []).filter((row) => matchesStoredSiteSelection(String(row?.site ?? "").trim(), selection));
+      const asset = findTimelineAsset(onSite, { imei: toImei(selectedImei || selectedRegistration), registration: selectedRegistration, label: selectedAsset });
+      await requestAssetVideo(asset ?? null, { from: new Date(videoFrom), to: new Date(videoTo), views: videoViews, smallFile: videoResolution === "small" });
+      setShowVideoModal(false);
+      showDownloadNotice("Video requested. It appears in the Video Gallery when the camera has sent it.");
+    } catch (error) {
+      setVideoError(String((error as Error)?.message ?? "") || "The video request was not accepted.");
+    } finally {
+      setVideoBusy(false);
+    }
+  };
+
   const handleMoreMenuAction = (label: string) => {
     setShowMoreMenu(false);
     if (label === "Timeline settings") {
@@ -2582,7 +2614,9 @@ export default function TripTimeline() {
       const defaultWindow = buildDefaultVideoWindow(selectedDateTime || nowIso);
       setVideoFrom(defaultWindow.from);
       setVideoTo(defaultWindow.to);
-      setVideoResolution("HD (1080p)");
+      setVideoResolution("best");
+      setVideoError("");
+      setVideoViews((current) => (current.length ? current : ["Road"]));
       setShowVideoModal(true);
       return;
     }
@@ -2626,13 +2660,23 @@ export default function TripTimeline() {
   useEffect(() => {
     let cancelled = false;
     const reloadBoundNotifications = async () => {
+      const site = readActiveSiteName();
+      const show = (rows: NotificationRow[]) => {
+        const before = notificationCatalogRef.current.map((row) => row.description);
+        const after = rows.map((row) => row.description);
+        notificationCatalogRef.current = rows;
+        if (before.length && after.length) setSelectedNotifications((current) => carrySelection(current, before, after));
+        setNotificationCatalog(rows);
+      };
       try {
-        const options = await loadBoundNotificationOptionsForSite(readActiveSiteName());
-        if (cancelled) return;
+        const options = await loadBoundNotificationOptionsForSite(site);
+        if (cancelled || readActiveSiteName() !== site) return;
         registerBoundNotificationAliases(options);
-        setNotificationCatalog(boundOptionsToNotificationRows(options));
+        const rows = boundOptionsToNotificationRows(options);
+        writeUserPrefJson(USER_PREF_KEYS.tripTimelineNotificationList, { site, rows });
+        show(rows);
       } catch {
-        if (!cancelled) setNotificationCatalog([]);
+        if (!cancelled && readActiveSiteName() === site) show(readStoredNotificationList(site));
       }
     };
     void reloadBoundNotifications();
@@ -3375,24 +3419,22 @@ export default function TripTimeline() {
                 Driver
               </label>
               <label className="trip-video-field">
-                <span>Download resolution</span>
+                <span>Quality</span>
                 <select
                   value={videoResolution}
                   onChange={(e) => setVideoResolution(e.target.value)}
                 >
-                  <option>HD (1080p)</option>
-                  <option>4K (2160p)</option>
+                  <option value="best">Best, as recorded</option>
+                  <option value="small">Smaller file, if the camera keeps one</option>
                 </select>
               </label>
               <div className="trip-video-note">
-                HD is the default for all saved and downloaded video. Choose 4K only when you need a higher-resolution export.
+                Choose at most 10 minutes. The camera sends the video over its own connection, so shorter clips arrive sooner.
               </div>
               <div className="trip-video-note">
-                New video download requests default to a 2-minute clip window. Adjust the start or end time only when the export needs a different span.
+                The video is saved in the Video Gallery. This can take some time, and the camera must be online.
               </div>
-              <div className="trip-video-note">
-                You will receive an email confirmation when the video is ready for viewing. Please note, this may take some time.
-              </div>
+              {videoError ? <div className="trip-video-note" role="alert" style={{ color: "#b91c1c" }}>{videoError}</div> : null}
             </div>
             <div className="trip-video-actions">
               <button type="button" className="trip-video-cancel" onClick={() => setShowVideoModal(false)}>
@@ -3401,12 +3443,10 @@ export default function TripTimeline() {
               <button
                 type="button"
                 className="trip-video-submit"
-                onClick={() => {
-                  setShowVideoModal(false);
-                  showDownloadNotice("Video download request submitted.");
-                }}
+                disabled={videoBusy}
+                onClick={() => void submitVideoRequest()}
               >
-                Submit
+                {videoBusy ? "Submitting…" : "Submit"}
               </button>
             </div>
           </div>
