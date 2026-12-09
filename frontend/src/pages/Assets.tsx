@@ -573,6 +573,20 @@ const BULK_SEARCH_META = {
   placeholder: "e.g.\nWVWZZZ1JZ3W386752\nAB12 CDE\n866907050769800"
 };
 
+/** "Not available" and "Decommissioned" both take the asset out of use; anything else is available. */
+const assetStatusToAvailability = (assetStatus: unknown): "available" | "unavailable" => {
+  const value = String(assetStatus ?? "").trim().toLowerCase();
+  return value === "not available" || value === "decommissioned" ? "unavailable" : "available";
+};
+
+/** The Asset Status to show when an asset is opened: the saved one, unless it disagrees with availability. */
+const availabilityToAssetStatus = (asset: Record<string, unknown>): string => {
+  const saved = String(asset.assetStatus ?? "").trim() || "Available";
+  const unavailable = String(asset.status ?? "").trim().toLowerCase() === "unavailable";
+  if (unavailable) return assetStatusToAvailability(saved) === "unavailable" ? saved : "Not available";
+  return assetStatusToAvailability(saved) === "unavailable" ? "Available" : saved;
+};
+
 const STATUS_FILTERS = [
   "Available",
   "Not available",
@@ -2763,7 +2777,7 @@ export default function Assets() {
       additionalMobileDevice: asset.mobileDevice ?? "",
       trackingIcon: "",
       assetColour: "",
-      assetStatus: asset.status === "unavailable" ? "Not available" : String((asset as any).assetStatus ?? "Available"),
+      assetStatus: availabilityToAssetStatus(asset),
       expiryMode: String((asset as any).expiryMode ?? "never"),
       expiryDate: String((asset as any).expiryDate ?? ""),
       statusNotes: String((asset as any).statusNotes ?? ""),
@@ -2869,7 +2883,7 @@ export default function Assets() {
       additionalMobileDevice: asset.mobileDevice ?? "",
       trackingIcon: "",
       assetColour: "",
-      assetStatus: asset.status === "unavailable" ? "Not available" : String((asset as any).assetStatus ?? "Available"),
+      assetStatus: availabilityToAssetStatus(asset),
       expiryMode: String((asset as any).expiryMode ?? "never"),
       expiryDate: String((asset as any).expiryDate ?? ""),
       statusNotes: String((asset as any).statusNotes ?? ""),
@@ -3400,7 +3414,7 @@ export default function Assets() {
     const channels = buildSelectedCameraChannels(mobileRow.cameraComponents);
     return {
       id: assetId,
-      status: formValues.assetStatus === "Not available" ? "unavailable" : "available",
+      status: assetStatusToAvailability(formValues.assetStatus),
       assetDescription: formValues.assetDescription || "",
       fleetNumber: formValues.fleetNumber || "",
       imei: imei || "",
@@ -4753,7 +4767,7 @@ export default function Assets() {
       null;
     const payload: Asset = {
       id: assetId,
-      status: formValues.assetStatus === "Not available" ? "unavailable" : "available",
+      status: assetStatusToAvailability(formValues.assetStatus),
       assetDescription: formValues.assetDescription || "",
       fleetNumber: formValues.fleetNumber || "",
       imei: imei || "",
@@ -4843,7 +4857,8 @@ export default function Assets() {
     }
     formValues.odometer = String(mobileRow.odometer ?? "").trim();
     payload.odometer = String(mobileRow.odometer ?? "").trim();
-    payload.status = String(mobileRow.status ?? "").trim().toLowerCase() === "unavailable" ? "unavailable" : payload.status;
+    // Asset Status on the form decides. (The device row only holds the status the asset had when it was
+    // opened, so copying it back here made "Available" turn into "Not available" again on every save.)
     payload.firmware = String(mobileRow.firmware ?? "").trim();
     payload.standaloneMode = standaloneMode;
     payload.hasCamera = hasCamera;
