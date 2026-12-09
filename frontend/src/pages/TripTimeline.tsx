@@ -29,6 +29,7 @@ import { matchesStoredSiteSelection, readStoredSelectionScope } from "../utils/s
 import { beginSaving, endSavingDone, endSavingError } from "../utils/saveFeedback";
 import { findTimelineAsset, noTimelineTripsMessage } from "../utils/timelineAsset";
 import { requestAssetVideo } from "../utils/cameraClips";
+import { isCms808Server } from "../utils/regionServers";
 import {
   buildFuelTrendFromRoute,
   extractFuelLitersFromPayload,
@@ -47,6 +48,7 @@ import {
   CMS808_KNOWN_VEHICLE,
   cmsv6StandaloneBypassesTraccar,
   loadCms808TimelineTripsForDevice,
+  loadCms808VehiclesForActiveHierarchy,
   loadCms808MileageDetail,
   type Cms808TimelineTrip,
   mapCms808MileageRowsToTimelineTrips,
@@ -564,6 +566,12 @@ const toLocalDateTimeInputValue = (value: Date) => {
   const date = new Date(value);
   const pad = (v: number) => String(v).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+};
+
+const toZonedInputValue = (ms: number, timeZone: string) => {
+  const p = zonedParts(ms, timeZone);
+  const pad = (v: number) => String(v).padStart(2, "0");
+  return `${p.year}-${pad(p.month)}-${pad(p.day)}T${pad(p.hour)}:${pad(p.minute)}`;
 };
 
 const buildDefaultVideoWindow = (anchorValue: string) => {
@@ -1757,10 +1765,6 @@ export default function TripTimeline() {
           // Standalone CMSV6 cameras (off ZA) have no Traccar device; trips load from CMSV6 below.
           if (cmsv6StandaloneBypassesTraccar(timelineAsset)) return async () => null;
 
-          // Streamax cameras can have letters in their identifier, so they are looked up by the number the server gave them.
-          const streamaxId = match?.devicePlatform === "streamax" ? Number(match?.platformDeviceId) : 0;
-          if (streamaxId > 0) return async () => 1_900_000_000 + streamaxId;
-
           const directDeviceId = Number(match?.traccarDeviceId ?? match?.deviceId);
           if (Number.isFinite(directDeviceId) && directDeviceId > 0) return async () => directDeviceId;
 
@@ -2573,6 +2577,8 @@ export default function TripTimeline() {
   };
 
   const submitVideoRequest = async () => {
+    // The form shows the site's clock, like the timeline, whatever the computer's own time zone is.
+    const siteTime = (value: string) => new Date(localWallClockToZone(Date.parse(value), timeZone));
     setVideoBusy(true);
     setVideoError("");
     try {
@@ -2580,7 +2586,12 @@ export default function TripTimeline() {
       const selection = readStoredSelectionScope();
       const onSite = (Array.isArray(assets) ? assets : []).filter((row) => matchesStoredSiteSelection(String(row?.site ?? "").trim(), selection));
       const asset = findTimelineAsset(onSite, { imei: toImei(selectedImei || selectedRegistration), registration: selectedRegistration, label: selectedAsset });
-      await requestAssetVideo(asset ?? null, { from: new Date(videoFrom), to: new Date(videoTo), views: videoViews, smallFile: videoResolution === "small" });
+      // A vehicle of the 808 server can be missing from the asset list.
+      const plate = String(selectedRegistration || selectedAsset).trim().toLowerCase();
+      const vehicle = !asset && isCms808Server() && plate
+        ? (await loadCms808VehiclesForActiveHierarchy().catch(() => [])).find((row) => String(row.vehiIdno ?? "").trim().toLowerCase() === plate)
+        : undefined;
+      await requestAssetVideo(asset ?? (vehicle ? { cameraSerial: vehicle.devIdno } : null), { from: siteTime(videoFrom), to: siteTime(videoTo), views: videoViews, smallFile: videoResolution === "small" });
       setShowVideoModal(false);
       showDownloadNotice("Video requested. It appears in the Video Gallery when the camera has sent it.");
     } catch (error) {
@@ -2611,7 +2622,11 @@ export default function TripTimeline() {
       return;
     }
     if (label === "Download video") {
-      const defaultWindow = buildDefaultVideoWindow(selectedDateTime || nowIso);
+      // A period marked on the timeline is the one wanted, up to the 10 minutes a camera sends at once.
+      const marked = selectedRangeMs ? { from: selectedRangeMs.fromMs, to: Math.min(selectedRangeMs.toMs, selectedRangeMs.fromMs + 10 * 60_000) } : null;
+      const defaultWindow = marked
+        ? { from: toZonedInputValue(marked.from, timeZone), to: toZonedInputValue(Math.max(marked.to, marked.from + 60_000), timeZone) }
+        : buildDefaultVideoWindow(selectedDateTime || nowIso);
       setVideoFrom(defaultWindow.from);
       setVideoTo(defaultWindow.to);
       setVideoResolution("best");

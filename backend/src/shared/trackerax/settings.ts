@@ -2,7 +2,7 @@ import { resolveBindingByRef } from "../bindingResolve";
 import { resolveUserAlertDeliveryFromPayload } from "../notificationAlertDelivery";
 import { siteScopesMatch } from "../scopeIsolation";
 import { isServerEvaluatedLibraryRow, type ServerLibraryRow } from "../serverAlertRules";
-import { libraryNotificationIsAvailable } from "../siteNotificationScope";
+import { libraryNotificationIsAvailable, selectionIncludesAsset } from "../siteNotificationScope";
 import { applyStreamaxAlerts, CAMERA_EVENT_VIDEO, CAMERA_EVENTS, mergeAlertSpecs, slug, streamaxAlertFor, streamaxAlertType, type StreamaxAlertSpec, type StreamaxVideo } from "./alerts";
 import type { TrackeraxCallOptions } from "./client";
 import { ensureStreamaxGeofences, type Area, type KnownAreas } from "./geofences";
@@ -38,18 +38,6 @@ const parse = (value: unknown): any => {
   } catch {
     return null;
   }
-};
-
-/** The names under which an alert may have stored this asset. */
-const assetLabels = (asset: Row) => {
-  const description = text(asset.assetDescription ?? asset.description ?? asset.name);
-  const registration = text(asset.registration ?? asset.plate);
-  return [[description, registration].filter(Boolean).join(" - "), description, registration, text(asset.imei)].filter(Boolean).map((label) => label.toLowerCase());
-};
-
-const selects = (selected: unknown, labels: string[]) => {
-  const list = (Array.isArray(selected) ? selected : []).map((item) => text(item).toLowerCase()).filter(Boolean);
-  return !list.length || list.some((item) => labels.includes(item));
 };
 
 /** Streamax cameras are wired road, cabin, driver; a camera with two channels sees the driver from the cabin. */
@@ -99,10 +87,9 @@ const groupOf = (asset: Row, groups: Row[]) => {
 /** Notifications monitored for this asset: its group's binding and every alert on its site that includes it. */
 export function monitoredNames(asset: Row, source: Pick<SettingsSource, "groups" | "notificationBindings">): string[] {
   const site = text(asset.site);
-  const labels = assetLabels(asset);
   const ref = text(groupOf(asset, source.groups)?.notificationBinding);
   const own = ref ? resolveBindingByRef(source.notificationBindings as any, ref, site) : null;
-  const bindings = source.notificationBindings.filter((binding) => siteScopesMatch(text(binding.site), site) && selects(binding.selectedAssets, labels));
+  const bindings = source.notificationBindings.filter((binding) => siteScopesMatch(text(binding.site), site) && (same(binding.sendFor, "Drivers") || selectionIncludesAsset(binding.selectedAssets, asset)));
   const names = [own as Row | null, ...bindings].flatMap((binding) => (Array.isArray(binding?.monitoredEvents) ? binding!.monitoredEvents : [])).map(text).filter(Boolean);
   return names.filter((name, index) => names.findIndex((other) => same(other, name)) === index);
 }
@@ -118,7 +105,7 @@ export type DesiredSettings = { specs: StreamaxAlertSpec[]; areas: Area[]; notAp
 
 export function desiredStreamaxSettings(asset: Row, source: SettingsSource): DesiredSettings {
   const site = text(asset.site);
-  const labels = assetLabels(asset);
+  const includesSite = (selected: unknown) => !Array.isArray(selected) || !selected.some(text) || selected.some((item) => same(item, site));
   const specs: StreamaxAlertSpec[] = [];
   const areas = new Map<number, Area>();
   const notApplied: string[] = [];
@@ -144,7 +131,7 @@ export function desiredStreamaxSettings(asset: Row, source: SettingsSource): Des
     locationAlertNames.add(name.toLowerCase());
     const config = parse(attrs.viviConfig)?.parameters ?? {};
     const bySite = !same(config.assetMode, "individual");
-    if (!(bySite ? selects(config.selectedAssets, [site.toLowerCase()]) : selects(config.selectedAssets, labels))) continue;
+    if (!(bySite ? includesSite(config.selectedAssets) : selectionIncludesAsset(config.selectedAssets, asset))) continue;
     const type = LOCATION_TYPES[text(row.type)];
     const chosen = (Array.isArray(config.selectedLocations) ? config.selectedLocations : []).map(findLocation).filter(Boolean) as Row[];
     const limit = Number(attrs.viviSpeedKph ?? config.speedKph);

@@ -8275,6 +8275,10 @@ async function upsertEntity(env: Env, table: string, tenantId: string, body: Rec
   const withId = { ...body, id };
   // Drivers are site-scoped KV (fleet:drivers) — never D1. Callers persist via driverKvMirror.
   if (table === "drivers") return { ok: true, id } as const;
+  // Pages work out the history number of a Streamax camera themselves; stored, it would outlive the link.
+  if (table === "assets" && isStreamaxHistoryId((withId as Record<string, unknown>).traccarDeviceId)) {
+    delete (withId as Record<string, unknown>).traccarDeviceId;
+  }
   const payload = table === "assets" ? withAssetStoragePrefix(tenantId, withId) : withId;
   // Operational rows go to the VPS (SQLite) / B2 — never Cloudflare D1.
   const vpsResult = await upsertEntityOnVps(env, table, tenantId, payload);

@@ -37,7 +37,7 @@ import {
   nativeTraccarTypeForLibraryRow,
   type ServerLibraryRow
 } from "./serverAlertRules";
-import { libraryNotificationIsAvailable, bindingCoversSiteEvent } from "./siteNotificationScope";
+import { alertSelectionAllows, bindingCoversSiteEvent, libraryNotificationIsAvailable } from "./siteNotificationScope";
 import { resolveUserAlertDeliveryFromParameters } from "./notificationAlertDelivery";
 import { locationRulesForEvent } from "./locationAlertRules";
 import {
@@ -172,19 +172,10 @@ async function findAssetsByImei(env: UserAlertDispatchEnv, tenantId: string, ime
 function bindingMatchesEvent(
   binding: DeviceAlertBinding,
   notificationName: string,
-  assetLabel: string,
-  driverName: string,
-  assetSite: string
+  asset: Record<string, unknown>,
+  driverName: string
 ) {
-  if (!bindingCoversSiteEvent(binding, notificationName, assetSite)) return false;
-
-  const selectedAssets = (binding.selectedAssets ?? []).map((item) => normalize(item));
-  if (selectedAssets.length && !selectedAssets.includes(normalize(assetLabel))) return false;
-
-  const selectedDrivers = (binding.selectedDrivers ?? []).map((item) => normalize(item));
-  if (selectedDrivers.length && !selectedDrivers.includes(normalize(driverName))) return false;
-
-  return true;
+  return bindingCoversSiteEvent(binding, notificationName, String(asset.site ?? "").trim()) && alertSelectionAllows(binding, asset, driverName);
 }
 
 function buildEmailEventFromContext(input: {
@@ -385,7 +376,7 @@ export async function dispatchDeviceAlertEmailsForTraccarEvent(
     const names = namesForSite(assetSite);
     return bindings.flatMap((binding) => {
       const notificationName = names.find((name) =>
-        bindingMatchesEvent(binding, name, assetLabel, driverName, assetSite)
+        bindingMatchesEvent(binding, name, asset, driverName)
       );
       return notificationName ? [{ binding, asset, assetLabel, driverName, notificationName }] : [];
     });

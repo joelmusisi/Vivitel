@@ -33,10 +33,17 @@ Two switches: `TRACKERAX_ENABLED` (read, positions, live video) and `DEVICE_ROUT
 - **New devices by type.** A new Streamax device is created on its platform in its site's group. A new 808 or VIVI Vision device is registered on 808. A device already on Traccar stays there. A failure is reported and never falls back to Traccar.
 - **Positions** of linked Streamax devices, every two minutes.
 - **Live video**, relayed by Vivi through a signed address for one device and one channel. The account key and the platform's name never reach the browser.
-- **Notification bindings.** Compiling a configuration group applies its binding to each Streamax device: one alert per device and event. An event removed from the binding is switched off. Speed and idle events are not applied, because they need a limit. They are returned as "not applied".
+- **Notification bindings.** Compiling a configuration group applies its binding to each Streamax device: one alert per device and event. An event removed from the binding is switched off. An event the platform has no equal for is returned as "not applied".
 - **Immobilizer** requests for Streamax devices are refused, because nothing would reach the vehicle.
 
-Not built: sending Streamax alerts on to people (email, SMS, app), recordings, trip history and reports for Streamax, all of this on `uk` (it saves assets through GPS IoT), and GPS IoT on `za`.
+Added on branch `security-group-site-access`, not yet tried with the live account or a real camera:
+
+- **History.** Trips, routes, stops and events of linked Streamax devices, answered through the same interface the pages already use. Only for assets of the caller's database and sites. The platform's clock and units are converted.
+- **Settings follow Vivi.** Every two minutes, changed notifications, location alerts and locations are applied, including speed and idle limits. Vivi adds and changes its own alerts and geofences there and never deletes any.
+- **Alerts to people** (email, in app, SMS) go out from Vivi for events the platform raised.
+- **Camera videos.** Event clips, files the camera uploads itself and requested recordings are kept in `camera_clips` and, when B2 is set up, copied there. Camera events are filmed by default; this uses the vehicles' SIM data.
+
+Not built: all of this on `uk` (it saves assets through GPS IoT), and GPS IoT on `za`.
 
 ## Separation
 
@@ -81,7 +88,7 @@ Vivi stays the only place where the hierarchy is managed. TrackeraX groups have 
 
 1. Release the show-only list and run it on each database.
 2. Bring one Streamax unit online. Test commissioning, position, live video and a compiled notification with a real account key.
-3. Build alert delivery to people, then recordings, trips and reports.
+3. With the same unit, test trips, an alert email, an event clip and a requested video.
 4. Build Streamax and 808 on `uk`, and GPS IoT on `za`.
 5. Existing devices, only if you choose, one site at a time.
 

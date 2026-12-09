@@ -26,6 +26,7 @@ describe("the asset behind the trip timeline", () => {
     expect(noTimelineTripsMessage(null, "ABC 12")).toMatch(/ABC 12 was not found in this site/);
     expect(noTimelineTripsMessage({ imei: "" }, "x")).toMatch(/has no device IMEI/);
     expect(noTimelineTripsMessage({ imei: "12345" }, "x")).toMatch(/not valid/);
-    expect(noTimelineTripsMessage({ imei: "00D203ADD3", devicePlatform: "streamax" }, "x")).toMatch(/not available for this camera/);
+    expect(noTimelineTripsMessage({ imei: "00D203ADD3", devicePlatform: "streamax" }, "x")).toMatch(/not linked yet/);
+    expect(noTimelineTripsMessage({ imei: "00D203ADD3", devicePlatform: "streamax", platformDeviceId: 5 }, "x")).toMatch(/No trips found/);
   });
 });

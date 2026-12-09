@@ -12,7 +12,8 @@ import {
   getDriversFromApi,
   saveBindingDetailed
 } from "../../utils/api";
-import { isUserNotificationBinding } from "../../utils/notificationLibraryStore";
+import { isUserNotificationBinding, loadNotificationLibraryItems } from "../../utils/notificationLibraryStore";
+import { resolveUserAlertDeliveryForRow } from "../../utils/notificationAlertDelivery";
 import {
   DEVICE_ALERT_EMAIL_FROM,
   SAMPLE_DEVICE_ALERT_EMAIL_EVENT
@@ -336,6 +337,8 @@ export default function DeviceAlertsAdmin() {
   const [wizardError, setWizardError] = useState("");
 
   const [assetOptions, setAssetOptions] = useState<Record<string, unknown>[]>([]);
+  /** Notifications of the site that send nothing as they are set now. */
+  const [silentNotifications, setSilentNotifications] = useState<Set<string>>(new Set());
   const [driverOptions, setDriverOptions] = useState<Record<string, unknown>[]>([]);
   const [notificationOptions, setNotificationOptions] = useState<string[]>([]);
   const [notificationFilter, setNotificationFilter] = useState("");
@@ -423,6 +426,18 @@ export default function DeviceAlertsAdmin() {
         collectMonitoredNotificationsFromBindings(
           Array.isArray(bindings) ? bindings : [],
           activeSite
+        )
+      );
+      const library = activeSite ? await loadNotificationLibraryItems(activeSite).catch(() => []) : [];
+      setSilentNotifications(
+        new Set(
+          library
+            .filter((row) => {
+              const delivery = resolveUserAlertDeliveryForRow(row);
+              const available = String(row.availability ?? "").trim().toLowerCase() === "available";
+              return !available || !delivery || !(delivery.email || delivery.inApp || delivery.sms);
+            })
+            .map((row) => String(row.description ?? "").trim().toLowerCase())
         )
       );
     } finally {
@@ -645,6 +660,7 @@ export default function DeviceAlertsAdmin() {
     : "Not refreshed yet";
 
   const canLeaveDetailsStep = wizardDraft.name.trim().length > 0;
+  const silentSelected = wizardDraft.selectedNotifications.filter((label) => silentNotifications.has(label.trim().toLowerCase()));
   const hasSelectedNotifications = wizardDraft.selectedNotifications.length > 0;
   const hasAlertRecipients = wizardDraft.emailRecipients.length > 0 || wizardDraft.pushRecipients.length > 0;
 
@@ -1107,6 +1123,11 @@ export default function DeviceAlertsAdmin() {
                       );
                     })}
                   </div>
+                  {silentSelected.length > 0 && (
+                    <div className="sat-hint" role="status" style={{ color: "#b45309" }}>
+                      Nothing is sent yet for: {silentSelected.map((label) => notificationDisplayName(label)).join(", ")}. Open Control → Libraries → Notifications, set each one to Available and turn on "Send active message".
+                    </div>
+                  )}
                 </div>
               )}
 

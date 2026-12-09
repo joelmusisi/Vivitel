@@ -1,4 +1,6 @@
 import { liveChannelFor } from "../utils/streamaxChannel";
+import { requestAssetVideo } from "../utils/cameraClips";
+import { showToast } from "../utils/toast";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -8,7 +10,6 @@ import {
   getBindings,
   getCamerasFromApi,
   peekCachedAssets,
-  callCmsv6,
   saveBinding,
   type Cmsv6Vehicle,
   type LiveVideoSessionResponse
@@ -90,6 +91,11 @@ type StreamPopupState = {
   message?: string;
   playerKind?: "video" | "iframe";
 };
+
+/** Streamax cameras are asked for a view; the server knows its channel. */
+const STREAMAX_VIEWS = ["Road", "In Cab", "Driver"];
+
+const canRequestVideo = (asset: StreamAsset) => Boolean(asset.streamax) || isCms808Server() || isCms808StreamId(asset.streamId);
 
 type VideoRequestState = {
   asset: StreamAsset;
@@ -916,33 +922,15 @@ export default function LiveVideoStreaming({ embed = false }: LiveVideoStreaming
     setVideoRequestBusy(true);
     setVideoRequestMessage("");
     try {
-      const device = String(videoRequest.asset.cameraId || videoRequest.asset.id || "").replace(/^cms808:/i, "");
-      const fromDate = new Date(fromMs);
-      const toDate = new Date(toMs);
-      const seconds = (date: Date) => date.getHours() * 3600 + date.getMinutes() * 60 + date.getSeconds();
-      const cmsTime = (date: Date) => {
-        const pad = (value: number) => String(value).padStart(2, "0");
-        return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-      };
-      const result = await callCmsv6<{ ok?: boolean; error?: string; message?: string }>("/cmsv6/video/download", {
-        method: "POST",
-        body: JSON.stringify({
-          did: device,
-          fbtm: cmsTime(fromDate),
-          fetm: cmsTime(toDate),
-          sbtm: cmsTime(fromDate),
-          setm: cmsTime(toDate),
-          chn: videoRequest.channel - 1,
-          vtp: 0,
-          len: Math.ceil((toMs - fromMs) / 1000),
-          dtp: 0,
-          begSeconds: seconds(fromDate),
-          endSeconds: seconds(toDate)
-        })
-      });
-      if (result?.ok === false) throw new Error(result.error || result.message || "The video request was not accepted.");
+      const { asset, channel } = videoRequest;
+      await requestAssetVideo(
+        asset.streamax
+          ? { id: asset.id, devicePlatform: "streamax" }
+          : { cameraSerial: String(asset.cameraId || asset.id || "").replace(/^cms808:/i, ""), standaloneMode: true },
+        { from: new Date(fromMs), to: new Date(toMs), views: [STREAMAX_VIEWS[channel - 1] ?? "Road"], channel }
+      );
       setVideoRequest(null);
-      setVideoRequestMessage("Video request submitted. It will remain pending until the device is online.");
+      showToast("Video requested. It appears in the Video Gallery when the camera has sent it.", "success");
     } catch (error) {
       setVideoRequestMessage(String((error as Error)?.message ?? error ?? "Unable to submit the video request."));
     } finally {
@@ -1216,16 +1204,10 @@ export default function LiveVideoStreaming({ embed = false }: LiveVideoStreaming
                   <button
                     className="live-stream-action"
                     type="button"
-                    disabled={!(isCms808Server() || isCms808StreamId(asset.streamId))}
-                    title={
-                      isCms808Server() || isCms808StreamId(asset.streamId)
-                        ? "Request a video clip of up to 2 minutes"
-                        : "Video requests are available for CMSV6 (808) cameras"
-                    }
+                    disabled={!canRequestVideo(asset)}
+                    title={canRequestVideo(asset) ? "Request a video clip of up to 2 minutes" : "This camera cannot send recordings"}
                     onClick={() => {
-                      if (isCms808Server() || isCms808StreamId(asset.streamId)) {
-                        openVideoRequest(asset, 1, tableChannelLabels[0] || "Road Cam");
-                      }
+                      if (canRequestVideo(asset)) openVideoRequest(asset, 1, asset.streamax ? STREAMAX_VIEWS[0] : tableChannelLabels[0] || "Road Cam");
                     }}
                   >
                     Request
@@ -1371,13 +1353,13 @@ export default function LiveVideoStreaming({ embed = false }: LiveVideoStreaming
                 onChange={(event) => {
                   const channel = Number(event.target.value);
                   setVideoRequest((current) =>
-                    current ? { ...current, channel, channelLabel: getChannelLabel(channel) } : current
+                    current ? { ...current, channel, channelLabel: current.asset.streamax ? STREAMAX_VIEWS[channel - 1] : getChannelLabel(channel) } : current
                   );
                 }}
               >
-                {Array.from({ length: 5 }, (_, index) => (
+                {Array.from({ length: videoRequest.asset.streamax ? STREAMAX_VIEWS.length : 5 }, (_, index) => (
                   <option key={index + 1} value={index + 1}>
-                    CH{index + 1} — {getChannelLabel(index + 1)}
+                    {videoRequest.asset.streamax ? STREAMAX_VIEWS[index] : `CH${index + 1} — ${getChannelLabel(index + 1)}`}
                   </option>
                 ))}
               </select>

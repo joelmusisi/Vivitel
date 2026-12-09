@@ -2342,6 +2342,9 @@ const pickText = (...values: unknown[]) => {
   return "";
 };
 
+/** Same number as DEVICE_ID_BASE in the backend. */
+const STREAMAX_DEVICE_ID_BASE = 1_900_000_000;
+
 export function canonicalizeAssetRecord<T = Record<string, unknown>>(raw: T): T {
   const row = raw && typeof raw === "object" ? { ...(raw as Record<string, unknown>) } : {};
   const imei = pickText(row.imei, row.uniqueId);
@@ -2381,6 +2384,10 @@ export function canonicalizeAssetRecord<T = Record<string, unknown>>(raw: T): T 
   if (Number.isFinite(assetIdRaw) && assetIdRaw > 0) row.assetId = assetIdRaw;
   const description = formatAssetDescription(row);
   if (description) row.assetDescription = description;
+  // Streamax cameras have no Traccar device: the server answers their history under this number.
+  const streamaxId = row.devicePlatform === "streamax" ? Math.trunc(Number(row.platformDeviceId)) : 0;
+  if (streamaxId > 0) row.traccarDeviceId = STREAMAX_DEVICE_ID_BASE + streamaxId;
+  else if (Number(row.traccarDeviceId) > STREAMAX_DEVICE_ID_BASE) delete row.traccarDeviceId;
   return row as T;
 }
 
@@ -2707,6 +2714,16 @@ export async function getAssetsFromApiForTenant<T = unknown>(tenantIdOverride: s
   }
   if (!tenantId) return load();
   return dedupeAssetFetch(tenantId, load);
+}
+
+/** Asks a Streamax camera for a recording. The server decides who may; its reason is thrown. */
+export async function requestCameraClips(body: Record<string, unknown>): Promise<void> {
+  const result = await fetchJsonForTenant<{ ok?: boolean }>(
+    "/api/camera-clips/request",
+    { method: "POST", body: JSON.stringify(body) },
+    readActiveTenantId() || getTenantId()
+  );
+  if (!result.ok || !result.body?.ok) throw new Error(extractErrorMessage(result.body, "The video request was not accepted."));
 }
 
 /** Import / remap Traccar devices into the active (or override) tenant as assets. */

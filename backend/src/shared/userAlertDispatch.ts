@@ -37,7 +37,7 @@ import { siteScopesMatch } from "./scopeIsolation";
 import { buildScopedKvKey } from "./scopeIsolation";
 import { readRealtimeStateFromVps, resolveVpsOrigin, type VpsProxyEnv } from "./vpsOperationalProxy";
 import { isServerEvaluatedLibraryRow, type ServerLibraryRow } from "./serverAlertRules";
-import { bindingCoversSiteEvent, libraryNotificationIsAvailable, siteMonitorsNotification } from "./siteNotificationScope";
+import { alertSelectionAllows, bindingCoversSiteEvent, libraryNotificationIsAvailable, siteMonitorsNotification } from "./siteNotificationScope";
 import { withBuiltInDefaultNotifications } from "./builtInDefaultNotifications";
 
 export type ViviUserAlertActionDecision = "yes" | "no";
@@ -596,6 +596,7 @@ type AlertPerson = {
 type NotificationBindingRow = {
   site?: string;
   monitoredEvents?: string[];
+  sendFor?: string;
   selectedAssets?: string[];
   selectedDrivers?: string[];
   emailRecipients?: AlertPerson[];
@@ -641,16 +642,6 @@ export function explicitAlertRecipients(binding: NotificationBindingRow): {
     }
   }
   return { email: legacyEmail, push: legacyPush };
-}
-
-/** An alert limited to chosen assets or drivers must not notify for any other asset or driver. */
-function bindingSelectionAllows(binding: NotificationBindingRow, assetLabel: string, driverName: string): boolean {
-  const norm = (v: unknown) => String(v ?? "").trim().toLowerCase();
-  const assets = (binding.selectedAssets ?? []).map(norm).filter(Boolean);
-  if (assets.length && !assets.includes(norm(assetLabel))) return false;
-  const drivers = (binding.selectedDrivers ?? []).map(norm).filter(Boolean);
-  if (drivers.length && !drivers.includes(norm(driverName))) return false;
-  return true;
 }
 
 export function bindingHasExplicitRecipients(binding: NotificationBindingRow): boolean {
@@ -981,7 +972,7 @@ export async function dispatchViviUserAlertsForTraccarEvent(
   const audienceBindings = siteBindings.filter(
     (binding) =>
       bindingHasExplicitRecipients(binding)
-      && bindingSelectionAllows(binding, assetLabel, driver || "Unknown")
+      && alertSelectionAllows(binding, asset, driver || "Unknown")
       && ready.some((rule) => bindingCoversSiteEvent(binding, rule.description, site))
   );
   if (!audienceBindings.length) return { dispatched: false, reason: "no recipients configured" };

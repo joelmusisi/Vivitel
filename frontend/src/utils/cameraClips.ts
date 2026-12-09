@@ -1,4 +1,5 @@
-import { callCmsv6, fetchJson } from "./api";
+import { callCmsv6, fetchJson, requestCameraClips } from "./api";
+import { isCms808Server } from "./regionServers";
 import { cms808FormatDateTime, cmsv6StandaloneDeviceId, type Cms808EvidenceItem } from "./cms808";
 
 const text = (value: unknown) => String(value ?? "").trim();
@@ -9,12 +10,13 @@ type ClipRow = {
 };
 
 /** A saved camera video. `names` are all notifications it belongs to; a requested one belongs to none. */
-export type CameraClipItem = Cms808EvidenceItem & { names?: string[]; requested?: boolean };
+export type CameraClipItem = Cms808EvidenceItem & { names?: string[]; requested?: boolean; failed?: boolean };
 
 /** Videos and photos of Streamax cameras that Vivi saved, and the requests still on their way. */
 export async function loadCameraClips(from: Date, to: Date): Promise<CameraClipItem[]> {
   const result = await fetchJson<{ clips?: ClipRow[] }>(`/api/camera-clips?${new URLSearchParams({ from: from.toISOString(), to: to.toISOString() })}`);
-  return (result?.clips ?? []).map((clip) => {
+  if (!result) throw new Error("The saved videos could not be loaded.");
+  return (result.clips ?? []).map((clip) => {
     const state = clip.status === "pending" ? " - waiting for the camera" : clip.status === "failed" ? ` - ${clip.error || "not available"}` : "";
     return {
       id: `clip:${clip.id}`,
@@ -26,6 +28,7 @@ export async function loadCameraClips(from: Date, to: Date): Promise<CameraClipI
       alarmType: `${clip.names[0] ?? "Camera video"}${state}`,
       names: clip.names,
       requested: clip.origin === "request",
+      failed: clip.status === "failed",
       site: clip.site,
       driver: clip.driver || "Unknown",
       vehicleLabel: [clip.registration, clip.description].filter(Boolean).join(" - "),
@@ -36,7 +39,7 @@ export async function loadCameraClips(from: Date, to: Date): Promise<CameraClipI
   });
 }
 
-export type VideoRequest = { from: Date; to: Date; views: string[]; smallFile?: boolean };
+export type VideoRequest = { from: Date; to: Date; views: string[]; smallFile?: boolean; /** Camera channel from 1, where the page lets people choose it. 808 cameras only. */ channel?: number };
 
 const CMSV6_CHANNELS: Record<string, number> = { Road: 0, "In Cab": 1, Driver: 2 };
 
@@ -48,20 +51,24 @@ export async function requestAssetVideo(asset: Record<string, unknown> | null, r
   if (!(length > 0)) throw new Error("Choose an end time after the start time.");
   if (length > 10 * 60_000) throw new Error("Choose at most 10 minutes of video.");
   if (asset.devicePlatform === "streamax") {
-    const result = await fetchJson<{ ok?: boolean; error?: string }>("/api/camera-clips/request", {
-      method: "POST",
-      body: JSON.stringify({ assetId: asset.id, from: request.from.toISOString(), to: request.to.toISOString(), views: request.views, quality: request.smallFile ? "small" : "best" })
+    await requestCameraClips({
+      assetId: asset.id,
+      from: request.from.toISOString(),
+      to: request.to.toISOString(),
+      views: request.views,
+      quality: request.smallFile ? "small" : "best"
     });
-    if (!result?.ok) throw new Error(result?.error || "The video request was not accepted.");
     return;
   }
-  const device = cmsv6StandaloneDeviceId(asset);
+  // On the 808 server every vehicle is an 808 camera.
+  const device = cmsv6StandaloneDeviceId(asset) || (isCms808Server() ? (text(asset.cameraSerial) || text(asset.imei)).replace(/^cms808:/i, "") : "");
   if (!device) throw new Error("This asset has no camera that can send recordings.");
   const [from, to] = [cms808FormatDateTime(request.from), cms808FormatDateTime(request.to)];
   for (const view of request.views) {
+    const channel = request.channel ? request.channel - 1 : CMSV6_CHANNELS[view] ?? 0;
     const result = await callCmsv6<{ ok?: boolean; error?: string; message?: string }>("/cmsv6/video/download", {
       method: "POST",
-      body: JSON.stringify({ did: device, devIdno: device, fbtm: from, fetm: to, sbtm: from, setm: to, chn: CMSV6_CHANNELS[view] ?? 0, vtp: 0, len: Math.ceil(length / 1000), dtp: 0 })
+      body: JSON.stringify({ did: device, devIdno: device, fbtm: from, fetm: to, sbtm: from, setm: to, chn: channel, vtp: 0, len: Math.ceil(length / 1000), dtp: 0 })
     });
     if (!result || result.ok === false) throw new Error(result?.error || result?.message || "The video request was not accepted.");
   }

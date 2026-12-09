@@ -31,7 +31,7 @@ export function findTimelineAsset<T extends object>(
 export function noTimelineTripsMessage(asset: object | null | undefined, name: string): string {
   if (!asset) return `${name} was not found in this site. Press Select to choose an asset.`;
   const row = asset as AssetRow;
-  if (row.devicePlatform === "streamax") return "Trip history is not available for this camera yet.";
+  if (row.devicePlatform === "streamax") return text(row.platformDeviceId) ? "No trips found for this asset in this period." : "This camera is not linked yet. Save it again on the Assets page.";
   if (!text(row.imei ?? row.uniqueId)) return "This asset has no device IMEI. Add it on the Assets page.";
   if (!/^\d{14,17}$/.test(digits(row.imei ?? row.uniqueId))) return "The device IMEI of this asset is not valid. Correct it on the Assets page.";
   return "No trips found for this asset in this period.";

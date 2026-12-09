@@ -245,7 +245,7 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
   const [assetsFilter, setAssetsFilter] = useState("");
   const [driversFilter, setDriversFilter] = useState("");
   const [eventsFilter, setEventsFilter] = useState("");
-  const [evidenceItems, setEvidenceItems] = useState<Cms808EvidenceItem[]>([]);
+  const [evidenceItems, setEvidenceItems] = useState<CameraClipItem[]>([]);
   const [evidenceStatus, setEvidenceStatus] = useState("");
   const [sortBy, setSortBy] = useState<"Date" | "Driver" | "Notification">("Date");
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
@@ -422,10 +422,10 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
       setEvidenceStatus("Loading live evidence…");
       const [vehicles, savedClips] = await Promise.all([
         loadCms808VehiclesForActiveHierarchy().catch(() => []),
-        loadCameraClips(startDateObj, endDateObj).catch(() => [])
+        loadCameraClips(startDateObj, endDateObj).catch(() => null)
       ]);
       if (cancelled) return;
-      const clips = savedClips.filter(
+      const clips = (savedClips ?? []).filter(
         (clip) =>
           matchesStoredSiteSelection(clip.site, readStoredSelectionScope()) &&
           (selectedAssets.length ? selectedAssets.includes(compactAssetId(clip.deviceId)) : scopeLabel !== "Selected")
@@ -439,15 +439,14 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
             ? cms808MatchesAsset(vehicle, { ...asset, cameraSerial: asset.id, imei: asset.id })
             : textOf(vehicle.devIdno) === id;
         });
-      }).slice(0, 4);
+      });
       if (!selectedVehicles.length && !clips.length) {
         setRawEvidenceItems([]);
-        setEvidenceStatus("No live cameras for this site.");
+        setEvidenceStatus(savedClips ? "No videos for this site in this period." : "The saved videos could not be loaded. Refresh to try again.");
         return;
       }
 
-      const batches = await Promise.all(
-        selectedVehicles.map(async (vehicle) => {
+      const evidenceOf = async (vehicle: (typeof selectedVehicles)[number]) => {
           const device = textOf(vehicle.devIdno || vehicle.deviceId);
           if (!device && !textOf(vehicle.vehiIdno)) return [] as Cms808EvidenceItem[];
           const rows = await loadCms808Evidence(vehicle, startDateObj, endDateObj).catch(() => []);
@@ -469,12 +468,17 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
               site: item.location || item.site || asset?.site || cms808SiteName()
             };
           });
-        })
-      );
-      if (cancelled) return;
-      const photos: CameraClipItem[] = [...clips, ...batches.flat()];
+      };
+      const photos: CameraClipItem[] = [...clips];
       setRawEvidenceItems(photos);
       setBrokenMediaIds({});
+      // Every camera of the selection, a few at a time; what has arrived is shown already.
+      for (let start = 0; start < selectedVehicles.length; start += 4) {
+        const batch = await Promise.all(selectedVehicles.slice(start, start + 4).map(evidenceOf));
+        if (cancelled) return;
+        photos.push(...batch.flat());
+        setRawEvidenceItems([...photos]);
+      }
       setEvidenceStatus(
         photos.length
           ? `${photos.length} live evidence item${photos.length === 1 ? "" : "s"}`
@@ -578,7 +582,7 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
   };
 
   const evidenceByDate = useMemo(() => {
-    const groups = new Map<string, { label: string; sortKey: string; items: Cms808EvidenceItem[] }>();
+    const groups = new Map<string, { label: string; sortKey: string; items: CameraClipItem[] }>();
     for (const item of evidenceItems) {
       const stamp = item.atMs || Date.parse(item.at.includes("T") ? item.at : item.at.replace(" ", "T")) || 0;
       const day = Number.isFinite(stamp) && stamp > 0 ? new Date(stamp) : null;
@@ -766,7 +770,9 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
                   return (
                     <article key={item.id} className="video-evidence-card">
                       <div className="video-evidence-media">
-                        {item.mediaKind === "video" ? (
+                        {item.id.startsWith("clip:") && !item.url ? (
+                          <div className="video-evidence-media-empty">{item.failed ? "This video is not available." : "Waiting for the camera to send this video."}</div>
+                        ) : item.mediaKind === "video" ? (
                           <div
                             className="video-evidence-thumb"
                             style={{ position: "relative", width: "100%", height: "100%", background: "#334155", cursor: "pointer", overflow: "hidden" }}
