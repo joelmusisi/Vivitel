@@ -182,9 +182,9 @@ import { isStreamaxHistoryId, loadStreamaxEvents, loadStreamaxPositions, readAcc
 import { answerStreamaxHistory, answerStreamaxProxy, type StreamaxProxyDeps } from "./shared/trackerax/proxy";
 import { desiredStreamaxSettings, libraryVideo, readSettingsState, settingsStateKey, syncStreamaxSettings, viewChannels, type SettingsSource } from "./shared/trackerax/settings";
 import { slug } from "./shared/trackerax/alerts";
-import { TrackeraxError, trackeraxMedia } from "./shared/trackerax/client";
+import { TrackeraxError, trackeraxMedia, trackeraxTakePhoto } from "./shared/trackerax/client";
 import { loadTrackeraxPositions } from "./shared/trackerax/devices";
-import { clipResponse, clipStore, collectCameraFiles, collectEventClips, MAX_OPEN_REQUESTS, MAX_REQUEST_MS, readClipTicket, requestedClips, signClipTicket, workOnClips, type Clip, type ClipWork } from "./shared/trackerax/clips";
+import { clipResponse, clipStore, collectCameraFiles, collectEventClips, MAX_OPEN_REQUESTS, MAX_REQUEST_MS, readClipTicket, requestedClips, signClipTicket, takeTripStartSnaps, workOnClips, type Clip, type ClipWork, type TripState } from "./shared/trackerax/clips";
 import { openStreamaxLive, readLiveTicket, relayLiveMedia, signLiveTicket } from "./shared/trackerax/live";
 import { handleTrackeraxRequest } from "./shared/trackerax/handleRequest";
 import { PLATFORM_FIELDS, STREAMAX_PLATFORM, isLinkedToStreamax, streamaxPositionPatch } from "./shared/trackerax/positions";
@@ -3174,8 +3174,13 @@ async function runStreamaxClips(env: Env) {
 
   const now = Date.now();
   const store = (owner: LinkedTenantAsset) => clipStore(owner.env.VIVI_D1, owner.tenantId);
-  const saved = (JSON.parse((await env.ViviTEL.get(STREAMAX_CLIPS_STATE).catch(() => null)) || "{}") ?? {}) as { fullAt?: number; device?: number };
-  const state = { fullAt: Number(saved.fullAt) || 0, device: Number(saved.device) || 0 };
+  const saved = (JSON.parse((await env.ViviTEL.get(STREAMAX_CLIPS_STATE).catch(() => null)) || "{}") ?? {}) as {
+    fullAt?: number;
+    device?: number;
+    trips?: TripState;
+    snapped?: Record<string, number>;
+  };
+  const state = { fullAt: Number(saved.fullAt) || 0, device: Number(saved.device) || 0, trips: saved.trips ?? {}, snapped: saved.snapped ?? {} };
   const full = now - state.fullAt >= STREAMAX_CLIPS_FULL_EVERY_MS;
   try {
     // A week at a time, newest first, so a busy month is never cut off at its newest end.
@@ -3190,9 +3195,23 @@ async function runStreamaxClips(env: Env) {
     console.warn("Camera clips failed:", errorText(error, "unknown"));
   }
   const devices = [...owners.values()];
+  // A driver photo at every trip start; the gallery of a vehicle that was just asked is read in the next runs.
+  try {
+    const asked = await takeTripStartSnaps(config, devices, store, state.trips, now, (deviceId, channel) => trackeraxTakePhoto(config, deviceId, channel));
+    for (const deviceId of asked) state.snapped[deviceId] = now + 15 * 60_000;
+  } catch (error) {
+    console.warn("Trip start snaps failed:", errorText(error, "unknown"));
+  }
+  const due = new Set<LinkedTenantAsset>();
+  for (const [deviceId, untilMs] of Object.entries(state.snapped)) {
+    if (untilMs < now) delete state.snapped[deviceId];
+    else if (owners.has(deviceId)) due.add(owners.get(deviceId)!);
+  }
   for (let count = 0; count < Math.min(STREAMAX_FILE_DEVICES_PER_RUN, devices.length); count += 1) {
-    const owner = devices[state.device % devices.length];
+    due.add(devices[state.device % devices.length]);
     state.device = (state.device + 1) % devices.length;
+  }
+  for (const owner of due) {
     await collectCameraFiles(config, owner, store(owner), now).catch((error) => console.warn("Camera files failed:", errorText(error, "unknown")));
   }
   await env.ViviTEL.put(STREAMAX_CLIPS_STATE, JSON.stringify(state));

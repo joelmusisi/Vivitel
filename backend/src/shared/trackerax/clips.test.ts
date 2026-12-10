@@ -2,7 +2,7 @@ import Database from "better-sqlite3";
 import { beforeEach, describe, expect, it } from "vitest";
 import worker from "../../worker";
 import { CAMERA_EVENTS } from "./alerts";
-import { clipStore, collectCameraFiles, collectEventClips, readClipTicket, requestedClips, signClipTicket, workOnClips, type Clip, type ClipWork } from "./clips";
+import { clipStore, collectCameraFiles, collectEventClips, readClipTicket, requestedClips, signClipTicket, takeTripStartSnaps, TRIP_SNAP_NAME, workOnClips, type Clip, type ClipWork, type TripState } from "./clips";
 import { trackeraxMediaPath } from "./client";
 import type { LinkedTenantAsset } from "./eventAlerts";
 import { resetStreamaxHistoryCaches, type StreamaxEvent } from "./history";
@@ -134,6 +134,36 @@ describe("files the camera uploaded by itself", () => {
     expect(await collectCameraFiles(config, owner(), store(), NOW, work(answers).options)).toBe(1);
     const own = (await everything()).filter((clip) => clip.origin === "camera");
     expect(own.map((clip) => [clip.status, clip.channel, new Date(clip.atMs).toISOString()])).toEqual([["duplicate", 1, "2026-12-09T11:54:50.000Z"], ["ready", 2, "2026-12-09T07:00:00.000Z"]]);
+  });
+});
+
+describe("trip start driver snap", () => {
+  it("asks the driver camera for a photo when a vehicle moves off after a stop, and shows it under its own name", async () => {
+    const trips: TripState = {};
+    const calls: Array<[string, number]> = [];
+    const take = async (deviceId: string, channel: number) => (calls.push([deviceId, channel]), { ok: true });
+    const at = (offset: number, speed: number): LinkedTenantAsset => ({ ...owner(), asset: { ...asset, speed, lastPosition: new Date(NOW + minutes(offset)).toISOString() } });
+    const run = (offset: number, speed: number) => takeTripStartSnaps(config, [at(offset, speed)], () => store(), trips, NOW + minutes(offset), take);
+    expect(await run(0, 0)).toEqual([]);
+    expect(await run(6, 0)).toEqual([]);
+    expect(await run(8, 40)).toEqual(["42"]);
+    expect(await run(10, 45)).toEqual([]);
+    // A short stop at a junction is not a new trip.
+    expect([await run(12, 0), await run(14, 30)]).toEqual([[], []]);
+    expect(calls).toEqual([["42", 3]]);
+
+    const photo = (name: string, created_at: string) => ({ name, file: `X1/${name}`, type: "image", created_at, url: `/api/devices/42/media/file/${name.replace(/\W/g, "")}` });
+    const answers: Answers = { "/devices/42/media": () => ({ data: [photo("ch3_a.jpg", "2026-12-09 15:09:00"), photo("ch3_b.jpg", "2026-12-09 16:00:00")], pagination: { last_page: 1 } }) };
+    expect(await collectCameraFiles(config, owner(), store(), NOW + minutes(70), work(answers).options)).toBe(2);
+    const shown = (await everything()).filter((clip) => clip.origin === "camera").sort((a, b) => a.atMs - b.atMs);
+    expect(shown.map((clip) => [clip.status, clip.names[0]])).toEqual([["ready", TRIP_SNAP_NAME], ["ready", "Camera photo"]]);
+  });
+
+  it("asks nothing of a camera that refuses, and says why", async () => {
+    const trips: TripState = { "42": { moving: false, sinceMs: NOW - minutes(30) } };
+    const moving = { ...owner(), asset: { ...asset, speed: 40, lastPosition: new Date(NOW).toISOString() } };
+    expect(await takeTripStartSnaps(config, [moving], () => store(), trips, NOW, async () => ({ ok: false, error: "device offline" }))).toEqual([]);
+    expect((await everything()).length).toBe(0);
   });
 });
 

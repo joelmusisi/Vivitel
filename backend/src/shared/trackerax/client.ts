@@ -151,6 +151,17 @@ export async function trackeraxPost(
   return asObject(await call(config, path, {}, payload, options));
 }
 
+/** Asks a camera to take a photo on one channel; it uploads the picture to its own gallery. */
+export async function trackeraxTakePhoto(
+  config: TrackeraxConfig,
+  deviceId: string,
+  channel: number,
+  options: TrackeraxCallOptions = {}
+): Promise<Record<string, unknown>> {
+  if (!/^\d+$/.test(deviceId) || !Number.isInteger(channel) || channel < 1 || channel > 8) throw notAllowed();
+  return asObject(await call(config, `/cameras/photo/${deviceId}`, {}, { channel }, options));
+}
+
 export type TrackeraxDeviceFields = { name?: string; plate_number?: string; device_model?: string; group_id?: number };
 
 /** Required in every edit, whatever changes. */

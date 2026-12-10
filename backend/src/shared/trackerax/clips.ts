@@ -213,6 +213,66 @@ const driverChannel = (asset: Record<string, unknown>) => Math.min(3, Math.max(1
 
 const MEDIA_PAGES = 10;
 
+export const TRIP_SNAP_NAME = "Trip Start Driver Snap";
+/** A vehicle that stood still this long and moves again starts a trip. */
+const TRIP_STOP_MS = 5 * MINUTE;
+/** The camera's photo arrives within this time of the request. */
+const TRIP_SNAP_WAIT_MS = 10 * MINUTE;
+const isTripSnapMarker = (clip: Clip) => clip.id.startsWith("tripsnap:");
+
+export type TripState = Record<string, { moving: boolean; sinceMs: number }>;
+
+const isMoving = (asset: Record<string, unknown>, now: number) => {
+  const seenMs = Math.max(Date.parse(text(asset.lastPosition)) || 0, Date.parse(text(asset.lastSeen)) || 0);
+  return Number(asset.speed) > 5 && now - seenMs <= 10 * MINUTE;
+};
+
+/**
+ * At every trip start the driver camera takes a photo. The request is remembered (hidden), so the photo that
+ * arrives in the camera's gallery is shown as a Trip Start Driver Snap. Answers the devices that were asked.
+ */
+export async function takeTripStartSnaps(
+  config: TrackeraxConfig,
+  owners: LinkedTenantAsset[],
+  storeOf: (owner: LinkedTenantAsset) => ClipStore,
+  trips: TripState,
+  now = Date.now(),
+  takePhoto: (deviceId: string, channel: number) => Promise<Record<string, unknown>>
+): Promise<string[]> {
+  const asked: string[] = [];
+  for (const owner of owners) {
+    const deviceId = text(owner.asset.platformDeviceId);
+    const moving = isMoving(owner.asset, now);
+    const before = trips[deviceId];
+    if (!before || before.moving !== moving) trips[deviceId] = { moving, sinceMs: now };
+    if (!before || before.moving || !moving || now - before.sinceMs < TRIP_STOP_MS) continue;
+    const channel = driverChannel(owner.asset);
+    const answer = await takePhoto(deviceId, channel).catch((error) => ({ ok: false, error: String((error as Error)?.message ?? error) }));
+    if (answer.ok === false) {
+      console.warn(`Trip start snap on device ${deviceId} refused: ${text(answer.error) || "no reason given"}`);
+      continue;
+    }
+    await storeOf(owner).put({
+      id: `tripsnap:${deviceId}:${now}`,
+      tenantId: owner.tenantId,
+      assetId: text(owner.asset.id),
+      platformDeviceId: deviceId,
+      status: "duplicate",
+      atMs: now,
+      updatedMs: now,
+      createdMs: now,
+      origin: "rule",
+      names: [TRIP_SNAP_NAME],
+      kind: "image",
+      channel,
+      fromMs: now - MINUTE,
+      toMs: now + TRIP_SNAP_WAIT_MS
+    });
+    asked.push(deviceId);
+  }
+  return asked;
+}
+
 /** Files the camera uploaded by itself, without an event. */
 export async function collectCameraFiles(
   config: TrackeraxConfig,
@@ -242,9 +302,10 @@ export async function collectCameraFiles(
         const id = `file:${deviceId}:${file.name}`;
         if (near.some((clip) => clip.id === id)) continue;
         const channel = Number(file.name.match(/(?:^|[^a-z])ch[_-]?(\d)(?!\d)/i)?.[1]) || undefined;
+        const tripSnap = file.kind === "image" && near.some((clip) => isTripSnapMarker(clip) && file.atMs >= clip.fromMs! && file.atMs <= clip.toMs!);
         // The file of an event or a request lies in the same folder; it is listed under that already.
         const same = near.some((clip) =>
-          clip.origin !== "camera" && clip.kind === file.kind && (!channel || !clip.channel || clip.channel === channel)
+          !isTripSnapMarker(clip) && clip.origin !== "camera" && clip.kind === file.kind && (!channel || !clip.channel || clip.channel === channel)
           && file.atMs >= (clip.fromMs ?? clip.atMs) - 2 * MINUTE && file.atMs <= (clip.toMs ?? clip.atMs) + 2 * MINUTE);
         await store.put({
           id,
@@ -256,7 +317,7 @@ export async function collectCameraFiles(
           updatedMs: now,
           createdMs: now,
           origin: "camera",
-          names: [file.kind === "image" ? "Camera photo" : "Camera recording"],
+          names: [tripSnap ? TRIP_SNAP_NAME : file.kind === "image" ? "Camera photo" : "Camera recording"],
           kind: file.kind,
           ...(channel ? { channel } : {}),
           path: file.path
