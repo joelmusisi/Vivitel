@@ -339,8 +339,12 @@ export async function askCamera(work: ClipWork, clip: Clip): Promise<Clip[]> {
       end_time: toAccountTime(clip.toMs! + MINUTE, setup)
     }, options)
   );
-  const offline = () => (tooOld ? [failed(clip, "The camera was not online in time to send this video.")] : [later(clip, now, 10 * MINUTE)]);
-  if (asked.ok === false) return offline();
+  const offline = (why: string) => {
+    // Says why a video keeps waiting: the camera refused the list, or did not answer in time.
+    console.warn(`Camera video ${clip.id} (device ${clip.platformDeviceId}, channel ${clip.channel ?? 1}): ${why}`);
+    return tooOld ? [failed(clip, "The camera was not online in time to send this video.")] : [later(clip, now, 10 * MINUTE)];
+  };
+  if (asked.ok === false) return offline(`recording list refused: ${text(asked.error) || text(asked.message) || "no reason given"}`);
 
   let answer: Record<string, unknown> | null = null;
   for (const deadline = Date.now() + (work.waitMs ?? 20_000); ; ) {
@@ -353,7 +357,7 @@ export async function askCamera(work: ClipWork, clip: Clip): Promise<Clip[]> {
     if (Date.now() >= deadline) break;
     await new Promise((resolve) => setTimeout(resolve, work.pollMs ?? 2_000));
   }
-  if (!answer) return offline();
+  if (!answer) return offline("no recording list from the camera within the wait");
 
   const recordings = chooseRecordings(readRecordings(answer, setup), clip);
   if (!recordings.length) {
@@ -383,7 +387,7 @@ export async function askCamera(work: ClipWork, clip: Clip): Promise<Clip[]> {
     );
     const accepted = reply.ok !== false || /already/i.test(text(reply.error));
     // The queue of this camera or the day's limit is full: the rest is asked later.
-    if (!accepted) return out.length ? out : offline();
+    if (!accepted) return out.length ? out : offline(`download refused: ${text(reply.error) || "no reason given"}`);
     out.push({
       ...clip,
       id: index ? `${clip.id}:part${index + 1}` : clip.id,

@@ -3,7 +3,7 @@ import { resolveUserAlertDeliveryFromPayload } from "../notificationAlertDeliver
 import { siteScopesMatch } from "../scopeIsolation";
 import { isServerEvaluatedLibraryRow, type ServerLibraryRow } from "../serverAlertRules";
 import { libraryNotificationIsAvailable, selectionIncludesAsset } from "../siteNotificationScope";
-import { applyStreamaxAlerts, CAMERA_EVENT_VIDEO, CAMERA_EVENTS, mergeAlertSpecs, slug, streamaxAlertFor, streamaxAlertType, type StreamaxAlertSpec, type StreamaxVideo } from "./alerts";
+import { applyStreamaxAlerts, CAMERA_EVENT_VIDEO, CAMERA_EVENTS, mergeAlertSpecs, slug, streamaxAlertFor, type StreamaxAlertSpec, type StreamaxVideo } from "./alerts";
 import type { TrackeraxCallOptions } from "./client";
 import { ensureStreamaxGeofences, type Area, type KnownAreas } from "./geofences";
 import type { TrackeraxConfig } from "./secrets";
@@ -67,18 +67,6 @@ export function libraryVideo(row: unknown, channelCount: unknown): (StreamaxVide
   return { before, after: before + after > 0 ? after : 10, channels, ...(channel === undefined ? {} : { channel }) };
 }
 
-/** Clips the camera makes on its own: kept unless the site switched them off in its library. */
-function cameraDefaults(library: ServerLibraryRow[]): StreamaxAlertSpec[] {
-  return Object.entries(CAMERA_EVENTS).flatMap(([type, name]) => {
-    const own = library.filter((row) => /^vivi /i.test(text(row.description)) && streamaxAlertType(row.description) === type);
-    const on = own.filter((row) => (row as Row).notificationVideo?.enabled && libraryNotificationIsAvailable([row], text(row.description)));
-    if (own.length && !on.length) return [];
-    const { channels: _channels, ...video } = libraryVideo(on[0], undefined) ?? { ...CAMERA_EVENT_VIDEO, channels: [] };
-    // Only the seconds: without a channel the platform takes the camera that saw the event.
-    return [{ key: type, type, fields: {}, names: [name], video: { before: video.before, after: video.after }, cameraDefault: true }];
-  });
-}
-
 const groupOf = (asset: Row, groups: Row[]) => {
   const ref = text(asset.configGroup ?? asset.configurationGroup ?? asset.configGroupName);
   return ref ? groups.find((group) => (same(group.name, ref) || same(group.id, ref)) && siteScopesMatch(text(group.site), text(asset.site))) : undefined;
@@ -122,6 +110,9 @@ export function desiredStreamaxSettings(asset: Row, source: SettingsSource): Des
       return Number(row.id);
     });
 
+  // Only what is attached to this vehicle reaches its camera: its group's bindings, bindings that select it,
+  // and location alerts that are bound to it or pick it by name. Nothing else for the site is sent.
+  const attached = new Set(monitoredNames(asset, source).map((name) => name.toLowerCase()));
   const locationAlertNames = new Set<string>();
   for (const row of source.traccarNotifications) {
     const attrs = attributes(row);
@@ -130,8 +121,8 @@ export function desiredStreamaxSettings(asset: Row, source: SettingsSource): Des
     const name = text(row.description);
     locationAlertNames.add(name.toLowerCase());
     const config = parse(attrs.viviConfig)?.parameters ?? {};
-    const bySite = !same(config.assetMode, "individual");
-    if (!(bySite ? includesSite(config.selectedAssets) : selectionIncludesAsset(config.selectedAssets, asset))) continue;
+    const picked = same(config.assetMode, "individual") && selectionIncludesAsset(config.selectedAssets, asset);
+    if (!picked && !(attached.has(name.toLowerCase()) && includesSite(config.selectedAssets))) continue;
     const type = LOCATION_TYPES[text(row.type)];
     const chosen = (Array.isArray(config.selectedLocations) ? config.selectedLocations : []).map(findLocation).filter(Boolean) as Row[];
     const limit = Number(attrs.viviSpeedKph ?? config.speedKph);
@@ -170,7 +161,8 @@ export function desiredStreamaxSettings(asset: Row, source: SettingsSource): Des
 
   const withVideo = (spec: StreamaxAlertSpec, row: ServerLibraryRow | undefined): StreamaxAlertSpec => {
     const video = libraryVideo(row, asset.channelCount);
-    if (!video) return spec;
+    // An attached camera event that the library does not describe is still filmed; one it switched off is not.
+    if (!video) return !row && spec.type in CAMERA_EVENTS ? { ...spec, video: { ...CAMERA_EVENT_VIDEO } } : spec;
     const { channels: _channels, ...rest } = video;
     return { ...spec, video: rest };
   };
@@ -190,7 +182,6 @@ export function desiredStreamaxSettings(asset: Row, source: SettingsSource): Des
     // Vivi checks every other rule with conditions itself, on the positions it reads.
     else if (!row || !isServerEvaluatedLibraryRow(row)) notApplied.push(name);
   }
-  specs.push(...cameraDefaults(source.library));
   return { specs: mergeAlertSpecs(specs), areas: [...areas.values()], notApplied: [...new Set(notApplied)] };
 }
 

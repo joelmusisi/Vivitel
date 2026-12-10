@@ -1520,6 +1520,22 @@ export async function syncDeviceBindingForConfigGroup(
 
     let deviceAccepted = false;
     let deviceError = "";
+    // The device binding's type decides the platform: Streamax units on theirs, 808 units on the 808 server,
+    // the rest on VIVI. The server answers for a unit it placed on its own platform; that answer decides here.
+    if (typeof push.traccarRegistered === "boolean") {
+      const taken = push.queued && push.traccarRegistered && !push.traccarError;
+      if (taken) traccarUpdated += 1;
+      assetOutcomes.push({
+        assetKey: assetKey || `imei:${imei}`,
+        label,
+        imei,
+        registration,
+        accepted: taken,
+        error: taken ? undefined : push.traccarError || push.error || "The camera's platform did not take the settings. Compile again.",
+        compiledAt
+      });
+      continue;
+    }
     try {
       const devices = await getTraccarDevices({ uniqueId: imei });
       const device = devices[0];

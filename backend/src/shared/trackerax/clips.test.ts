@@ -27,13 +27,13 @@ const everything = (tenantId = "a:b:c") => store(tenantId).between(0, NOW * 2);
 
 const source = (library: object[] = [], monitoredEvents: string[] = []): SettingsSource => ({
   tenantId: "a:b:c", groups: [], locationBindings: [], traccarNotifications: [], traccarGeofences: [], kphPerUnit: 1,
-  notificationBindings: [{ id: "n", name: "n", site: "Depot", monitoredEvents }], library: library as any
+  notificationBindings: [{ id: "n", name: "n", site: "Depot", sendFor: "Drivers", monitoredEvents }], library: library as any
 });
 const asset = { id: "truck-1", site: "Depot", registration: "ABC 123", imei: "X1", platformDeviceId: "42", platformImei: "X1", devicePlatform: "streamax", channelCount: 3 };
 
 const owner = (tenantId = "a:b:c", library: object[] = []): LinkedTenantAsset => {
   const settings = readSettingsState(null);
-  settings.devices["42"] = { signature: "", specs: desiredStreamaxSettings(asset, source(library)).specs, notApplied: [] };
+  settings.devices["42"] = { signature: "", specs: desiredStreamaxSettings(asset, source(library, Object.values(CAMERA_EVENTS))).specs, notApplied: [] };
   return { tenantId, env: {} as any, asset, settings };
 };
 const event = (id: number, type: string, agoMinutes: number, hasClip: boolean): StreamaxEvent => ({
@@ -70,18 +70,20 @@ beforeEach(() => {
 describe("which events are filmed", () => {
   const specs = (library: object[] = [], monitored: string[] = []) => new Map(desiredStreamaxSettings(asset, source(library, monitored)).specs.map((spec) => [spec.key, spec]));
 
-  it("films what the camera notices by itself, without telling anybody", () => {
-    const all = specs();
+  it("films only the camera events attached to the vehicle, 10 seconds either side unless the library says otherwise", () => {
+    expect([...specs().keys()]).toEqual([]);
+    const all = specs([], Object.values(CAMERA_EVENTS));
     for (const type of ["adas_ldw", "accident", "dms_phone", "adas_road_sign_overrun", "dms_seatbelt"]) {
-      expect(all.get(type)).toMatchObject({ video: { before: 10, after: 10 }, cameraDefault: true });
+      expect(all.get(type)).toMatchObject({ video: { before: 10, after: 10 } });
     }
-    expect([...all.keys()].sort()).toEqual(Object.keys(CAMERA_EVENTS).sort());
+    expect([...specs([], ["VIVI Seatbelt"]).keys()]).toEqual(["dms_seatbelt"]);
   });
 
   it("follows the library: off for a switched-off camera alarm, with the seconds and view chosen", () => {
     const row = (enabled: boolean, extra = {}) => ({ description: "VIVI Smoking", availability: "Available", notificationVideo: { enabled, beforeSeconds: 5, afterSeconds: 20, ...extra } });
-    expect(specs([row(false)]).has("dms_smoking")).toBe(false);
-    expect(specs([row(true)]).get("dms_smoking")!.video).toEqual({ before: 5, after: 20 });
+    expect(specs([row(false)], ["VIVI Smoking"]).get("dms_smoking")?.video).toBeUndefined();
+    expect(specs([row(true)]).has("dms_smoking")).toBe(false);
+    expect(specs([row(true)], ["VIVI Smoking"]).get("dms_smoking")!.video).toEqual({ before: 5, after: 20 });
     expect(specs([row(true, { views: ["Driver"] })], ["VIVI Smoking"]).get("dms_smoking")!).toMatchObject({ video: { before: 5, after: 20, channel: 3 } });
     expect(specs([row(true, { views: ["Driver", "Road"] })], ["VIVI Smoking"]).get("dms_smoking")!.video!.channel).toBe(0);
     const ignition = { description: "Ignition On", availability: "Available", notificationVideo: { enabled: true, beforeSeconds: 3, afterSeconds: 3, views: ["Road"] } };

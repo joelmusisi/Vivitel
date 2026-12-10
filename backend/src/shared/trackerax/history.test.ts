@@ -108,11 +108,14 @@ describe("settings from Vivi", () => {
   it("never watches a location of another database or site", () => {
     const location = (geofenceId: number, tenant: string, site: string) => ({ id: geofenceId, name: "Yard", area: "CIRCLE (0.3 32.5, 100)", attributes: { viviTenantId: tenant, viviSite: site } });
     const alert = { type: "geofenceEnter", description: "Yard entered", attributes: { viviLocationAlertId: "a1", viviTenantId: "a:b:c", viviSite: "Depot", viviConfig: JSON.stringify({ parameters: { selectedLocations: ["Yard"] } }) } };
-    const wanted = (geofences: object[]) => desiredStreamaxSettings(truck, {
-      tenantId: "a:b:c", groups: [], notificationBindings: [], locationBindings: [], library: [], traccarNotifications: [alert], traccarGeofences: geofences, kphPerUnit: 1
+    const attached = [{ site: "Depot", sendFor: "Drivers", monitoredEvents: ["Yard entered"] }];
+    const wanted = (geofences: object[], notificationBindings: object[] = attached) => desiredStreamaxSettings(truck, {
+      tenantId: "a:b:c", groups: [], notificationBindings, locationBindings: [], library: [], traccarNotifications: [alert], traccarGeofences: geofences, kphPerUnit: 1
     }).areas.map((area) => area.id);
     expect(wanted([location(1, "x:y:z", "Depot"), location(2, "a:b:c", "Other site"), location(3, "a:b:c", "Depot")])).toEqual([3]);
     expect(wanted([location(1, "x:y:z", "Depot")])).toEqual([]);
+    // A location alert of the site that is not attached to this vehicle never reaches its camera.
+    expect(wanted([location(3, "a:b:c", "Depot")], [])).toEqual([]);
   });
 
   it("draws a location once and again only when it changed", async () => {

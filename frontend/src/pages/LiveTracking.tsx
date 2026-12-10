@@ -933,7 +933,7 @@ const normalizeImeiCandidate = (value: unknown): string => {
 };
 
 const deriveImeiFromAsset = (asset: any): string => {
-  // A Streamax (TrackeraX) unit is known by its platform ID, e.g. "00F10118FE": not 15 digits, but its tracker number.
+  // A Streamax unit is known by its platform ID, e.g. "00F10118FE": not 15 digits, but its tracker number.
   if (String(asset?.devicePlatform ?? "").trim() === "streamax") {
     const platformImei = String(asset?.platformImei ?? asset?.imei ?? "").trim();
     if (platformImei) return platformImei;
