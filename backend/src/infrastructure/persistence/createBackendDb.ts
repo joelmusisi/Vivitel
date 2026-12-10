@@ -448,6 +448,18 @@ class InMemoryDB implements BackendDbLike {
   }
 }
 
+/** The asset list reads assets.created_at; a fresh database must have it or every list request crashes the server. */
+function addAssetCreatedAtColumn(db: any) {
+  try {
+    const columns: Array<{ name?: string }> = db.prepare("PRAGMA table_info(assets)").all();
+    if (columns.some((column) => column?.name === "created_at")) return;
+    db.exec("ALTER TABLE assets ADD COLUMN created_at TEXT;");
+    db.exec("UPDATE assets SET created_at = updated_at WHERE created_at IS NULL;");
+  } catch {
+    // leave the table as it is
+  }
+}
+
 const SQLITE_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS assets (id TEXT, tenant_id TEXT, data TEXT, updated_at TEXT, PRIMARY KEY (id, tenant_id));
   CREATE TABLE IF NOT EXISTS drivers (id TEXT, tenant_id TEXT, data TEXT, updated_at TEXT, PRIMARY KEY (id, tenant_id));
@@ -793,6 +805,7 @@ export function createBackendDb(deps: CreateBackendDbDeps): BackendDbLike {
     db.exec(SQLITE_SCHEMA_SQL);
     db.exec(SQLITE_INDEX_SQL);
     migrateBindingsTable(db);
+    addAssetCreatedAtColumn(db);
     try {
       db.exec("CREATE TABLE IF NOT EXISTS migrations (id TEXT PRIMARY KEY, applied_at TEXT);");
       try {
