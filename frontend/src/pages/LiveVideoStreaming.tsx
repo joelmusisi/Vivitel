@@ -235,6 +235,8 @@ const extractChannelLabels = (row: Record<string, unknown>) => {
 };
 
 const isCommissionedAsset = (asset: Record<string, unknown>) => {
+  // A camera linked to its Streamax device is set up on the platform, with or without a configuration group.
+  if (String(asset.devicePlatform ?? "").trim() === "streamax" && isNonEmptyValue(asset.platformDeviceId)) return true;
   const hasConfigGroup = isNonEmptyValue(asset.configGroup ?? asset.configurationGroup);
   return hasConfigGroup && hasAttachedCamera(asset);
 };

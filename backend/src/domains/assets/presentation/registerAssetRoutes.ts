@@ -334,7 +334,11 @@ export function registerAssetRoutes(deps: RegisterAssetRoutesDeps): void {
     if (!id) return res.status(400).json({ error: "id is required" });
     const now = new Date().toISOString();
     const configGroup = String((body as any).configGroup ?? "").trim();
-    if (!configGroup) return res.status(400).json({ error: "Configuration group is required." });
+    // A new asset must name its configuration group. An asset already stored without one (restored
+    // after an outage) still takes position and status updates from the server.
+    if (!configGroup && !readAssetById(tenant, id, raw ?? undefined)) {
+      return res.status(400).json({ error: "Configuration group is required." });
+    }
 
     if (configGroup) {
       const groups = listConfigGroups(tenant);
