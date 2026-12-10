@@ -97,7 +97,7 @@ const runCommand = (step) =>
  * identity as deploy-vps-backend-safe.ps1): the key is read from the server's .env.vps there and
  * never leaves the server.
  */
-const SSH_SERVER = "root@162.35.186.103";
+const SSH_SERVER = "root@69.169.102.29";
 const SSH_IDENTITY = path.join(process.env.USERPROFILE ?? process.env.HOME ?? "", ".ssh", "interserver_ed25519");
 
 export const remoteNoticeCommand = (body) => {
