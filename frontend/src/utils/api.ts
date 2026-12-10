@@ -48,6 +48,7 @@ import { readStoredSelectionScope } from "./selectionScope";
 import { canAccessPage, roleNamesFromPrincipal } from "./pageAccess";
 import { canAccessAction } from "./actionAccess";
 import { filterHierarchyForRegion, isLegacyFlatTenantId, isSharedDemoDatabaseTenant } from "./regionHierarchy";
+import { filterOutMockConfigurationGroups } from "./configGroupMocks";
 import { DEFAULT_REGION, isGpsIotServer, isLoopbackHost, isRegionId, isRegionalAppHost, readActiveRegion, rememberActiveRegion } from "./regionServers";
 import {
   assetsLookLikeTraccarStubs,
@@ -3247,13 +3248,36 @@ export async function upsertAssetToApi(payload: unknown): Promise<boolean> {
   return Boolean(result.stored);
 }
 
-export async function upsertAssetDetailed(payload: unknown): Promise<{
+type AssetSaveResult = {
   stored: boolean;
   source?: "server" | "local";
   status?: number;
   error?: string;
   body?: any;
-}> {
+};
+
+export async function upsertAssetDetailed(payload: unknown): Promise<AssetSaveResult> {
+  const first = await upsertAssetDetailedOnce(payload);
+  if (first.stored || first.status !== 400 || !/configuration group not found/i.test(String(first.error ?? ""))) return first;
+  // The server lost this database's groups (a server move) but this browser still holds the one the
+  // user picked: put that group back, at the user's own Save, and try once more.
+  const restored = await restoreChosenConfigurationGroup(payload).catch(() => false);
+  return restored ? upsertAssetDetailedOnce(payload) : first;
+}
+
+async function restoreChosenConfigurationGroup(payload: unknown): Promise<boolean> {
+  const tenantId = readActiveTenantId();
+  const chosen = String((payload as any)?.configGroup ?? "").trim();
+  if (!tenantId || !chosen) return false;
+  const wanted = chosen.toLowerCase();
+  const group = filterOutMockConfigurationGroups(readCachedConfigurationGroups<{ id?: string; name?: string }>(tenantId)).find(
+    (row) => String(row?.id ?? "").trim().toLowerCase() === wanted || String(row?.name ?? "").trim().toLowerCase() === wanted
+  );
+  if (!group || !String(group.id ?? "").trim()) return false;
+  return saveConfigurationGroup(group);
+}
+
+async function upsertAssetDetailedOnce(payload: unknown): Promise<AssetSaveResult> {
   try {
     if (isGpsIotServer()) {
       const row = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
