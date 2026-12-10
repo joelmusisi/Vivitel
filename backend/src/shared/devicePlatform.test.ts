@@ -13,9 +13,10 @@ describe("placeDevice", () => {
     for (const region of REGION_IDS) expectAll(names, region, "Streamax Devices", "trackerax");
   });
 
-  it("sends 808 devices to 808 on every server", () => {
-    const names = ["CMS 808", "CMS808", "JT808", "JT/T 808", "JT/T808", "MR700", "MiTAC MR700", "VC-400", "MDVR-4CH", "AI-MDVR"];
-    for (const region of REGION_IDS) expectAll(names, region, "808 Devices", "cms808");
+  it("sends no other 808 recorder to 808: only VIVI Vision units go there", () => {
+    const names = ["CMS 808", "CMS808", "JT808", "JT/T 808", "MR700", "VC-400", "MDVR-4CH"];
+    for (const region of ["uk", "za"]) expectAll(names, region, "GPS IoT Devices", "gpsiot");
+    for (const region of ["us", "ent", "ae"]) expectAll(names, region, "Tracking Devices", "traccar");
   });
 
   it("sends VIVI Vision units to 808 on every server, in their own category", () => {
@@ -35,7 +36,7 @@ describe("placeDevice", () => {
 
   it("changes the platform of only these names in Vivi's built-in device list", () => {
     const moved = traccarMobileDevices.filter((name) => placeDevice(name, "us")?.platform !== "traccar");
-    expect(moved.sort()).toEqual(["JT808", "Streamax", "Streamax AD Plus", "VIVI Vision A1", "VIVI Vision A1+"]);
+    expect(moved.sort()).toEqual(["Streamax", "Streamax AD Plus", "VIVI Vision A1", "VIVI Vision A1+"]);
   });
 
   it("has names that are safe to show", () => {

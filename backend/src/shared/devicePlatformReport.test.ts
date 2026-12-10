@@ -43,7 +43,7 @@ describe("device platform report", () => {
   it("follows each asset to its own site's binding", () => {
     expect(brief("us")).toEqual({
       bus: ["Streamax Devices", "VIVI", "Streamax", "different"],
-      cam: ["808 Devices", "808", "808", "same"],
+      cam: ["Tracking Devices", "808", "VIVI", "different"],
       truck: ["Tracking Devices", "VIVI", "VIVI", "same"],
       harbour: ["Streamax Devices", "VIVI", "Streamax", "different"],
       dash: ["VIVI Vision Devices", "VIVI", "808", "different"],
@@ -67,8 +67,7 @@ describe("device platform report", () => {
     expect(report("uk").categories).toEqual([
       { category: "Streamax Devices", assets: 2, deviceTypes: [{ deviceType: "AD Plus 2.0", assets: 1 }, { deviceType: "Streamax", assets: 1 }] },
       { category: "VIVI Vision Devices", assets: 1, deviceTypes: [{ deviceType: "VIVI Vision A1+", assets: 1 }] },
-      { category: "808 Devices", assets: 1, deviceTypes: [{ deviceType: "MR700", assets: 1 }] },
-      { category: "GPS IoT Devices", assets: 1, deviceTypes: [{ deviceType: "FMB130", assets: 1 }] },
+      { category: "GPS IoT Devices", assets: 2, deviceTypes: [{ deviceType: "FMB130", assets: 1 }, { deviceType: "MR700", assets: 1 }] },
       { category: "Tracking Devices", assets: 0, deviceTypes: [] }
     ]);
   });
@@ -79,7 +78,7 @@ describe("device platform report", () => {
     const admin = { "x-api-key": API_KEY, "x-tenant-id": "a:b:c" };
     const result = await run(admin);
     expect(result.status).toBe(200);
-    expect(result.body).toMatchObject({ showOnly: true, total: 9, same: 2, different: 3, undecided: 4 });
+    expect(result.body).toMatchObject({ showOnly: true, total: 9, same: 1, different: 4, undecided: 4 });
     expect(result.raw).not.toMatch(/trackerax|traccar/i);
     expect(new Set(result.calls.map((call) => new URL(call.url).origin))).toEqual(new Set([STORAGE_ORIGIN]));
     const d1 = result.calls.filter((call) => new URL(call.url).pathname.startsWith("/d1/"));
