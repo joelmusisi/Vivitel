@@ -212,6 +212,15 @@ describe("a clip in the gallery", () => {
     expect(await store().get(clip.id)).toMatchObject({ status: "failed", error: "This vehicle has no such camera view." });
   });
 
+  it("goes on with the next moment when the camera has no recording of one", async () => {
+    await store().put({ ...clip, id: "event:20", origin: "event", atMs: NOW - 60_000 });
+    await store().put({ ...clip, id: "event:21", origin: "event", atMs: clip.fromMs! + 3_000 });
+    await store().put({ ...clip, status: "failed" });
+    await run(camera());
+    expect((await store().get("event:20"))!).toMatchObject({ status: "waiting", emptyAnswers: 1 });
+    expect((await store().get("event:21"))!.status).toBe("saved");
+  });
+
   it("waits while another run has the same camera playing", async () => {
     await store().put({ ...clip, id: "request:g2:2", playingUntilMs: NOW + 60_000, nextTryMs: NOW + 60_000 });
     const made = camera();

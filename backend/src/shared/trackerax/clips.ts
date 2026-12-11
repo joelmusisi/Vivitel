@@ -608,7 +608,10 @@ async function playClip(
     streamType: number("stream_type", "streamType"),
     storageType: number("storage_type", "storageType")
   }, { ...work.options, ...work.playback }).catch((error) => ({ refused: String((error as Error)?.message ?? error) }));
-  if ("busy" in result) return later(clip, now, 5 * MINUTE);
+  if ("busy" in result) {
+    console.log(`Camera video ${clip.id} (device ${clip.platformDeviceId}) waits: the camera is being watched live`);
+    return later(clip, now, 5 * MINUTE);
+  }
   if ("refused" in result) return again(result.refused);
   // Two different moments never make the same file: this would be footage of another event.
   const size = result.parts.reduce((sum, part) => sum + part.length, 0);
@@ -745,7 +748,7 @@ export async function workOnClips(work: ClipWork, store: ClipStore, budget = { a
         await store.put(later(clip, now, 10 * MINUTE));
         throw error;
       });
-      if (work.playback && answers.some((next) => next.status === "waiting" && (next.failures ?? 0) === (clip.failures ?? 0))) {
+      if (work.playback && answers.some((next) => next.status === "waiting" && (next.failures ?? 0) === (clip.failures ?? 0) && (next.emptyAnswers ?? 0) === (clip.emptyAnswers ?? 0))) {
         // Cheap for everybody: no video was sent, so the cameras that are online keep their turns.
         silent.add(clip.platformDeviceId);
         budget.asks += 1;
