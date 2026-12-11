@@ -14,6 +14,7 @@ import {
   isFuelTankComputationParameter,
   isFuelTankComputationNotificationDescription,
   isTraccarDefaultNotificationDescription,
+  DEFAULT_NOTIFICATION_VIDEO_WINDOW,
   isViviBuiltInDefaultNotification,
   isViviCameraAlarmNotification,
   notificationUsesFuelTankComputation,
@@ -191,9 +192,7 @@ export default function Libraries({
 
   const defaultNotificationVideoConfig = () => ({
     enabled: false,
-    beforeSeconds: 3,
-    afterSeconds: 3,
-    durationSeconds: 6,
+    ...DEFAULT_NOTIFICATION_VIDEO_WINDOW,
     views: [] as string[]
   });
 
@@ -207,8 +206,6 @@ export default function Libraries({
       (name) => name.toLowerCase() === normalizedDescription.toLowerCase()
     );
     const isDigital = isDigitalNotificationDescription(normalizedDescription);
-    const beforeSeconds = Number(row.notificationVideo?.beforeSeconds ?? defaults.beforeSeconds);
-    const afterSeconds = Number(row.notificationVideo?.afterSeconds ?? defaults.afterSeconds);
     const views = Array.isArray(row.notificationVideo?.views)
       ? row.notificationVideo?.views.filter((view): view is string => typeof view === "string" && view.trim().length > 0)
       : [];
@@ -222,12 +219,8 @@ export default function Libraries({
       ...core,
       availability: normalizeAvailability(String(core.availability ?? row.availability ?? "").trim() || "Unavailable"),
       notificationVideo: {
+        ...defaults,
         enabled: Boolean(row.notificationVideo?.enabled ?? defaults.enabled),
-        beforeSeconds: Number.isFinite(beforeSeconds) ? beforeSeconds : defaults.beforeSeconds,
-        afterSeconds: Number.isFinite(afterSeconds) ? afterSeconds : defaults.afterSeconds,
-        durationSeconds:
-          (Number.isFinite(beforeSeconds) ? beforeSeconds : defaults.beforeSeconds)
-          + (Number.isFinite(afterSeconds) ? afterSeconds : defaults.afterSeconds),
         views,
         ...(row.notificationVideo?.media === "video" ? { media: "video" as const } : {})
       }
@@ -929,10 +922,6 @@ export default function Libraries({
     if (!normalized) return;
     const selectedViews = new Set(normalized.notificationVideo?.views ?? []);
     setRecordVideo(Boolean(normalized.notificationVideo?.enabled));
-    setVideoWindow({
-      before: String(normalized.notificationVideo?.beforeSeconds ?? 3),
-      after: String(normalized.notificationVideo?.afterSeconds ?? 3)
-    });
     setVideoWithPhoto(normalized.notificationVideo?.media !== "video");
     setEventSchedule(readEventSchedule(editingNotification.parameters?.schedule));
     setVideoSelections({
@@ -1041,7 +1030,6 @@ export default function Libraries({
   const cameraDecidesEvent =
     isCameraAlarm &&
     !(editingNotification?.parameters?.conditions ?? []).some((row) => String(row?.field ?? "").trim());
-  const [videoWindow, setVideoWindow] = useState({ before: "3", after: "3" });
   const [videoWithPhoto, setVideoWithPhoto] = useState(true);
   const [eventSchedule, setEventSchedule] = useState(readEventSchedule(undefined));
   const [recordEvent, setRecordEvent] = useState(true);
@@ -1130,13 +1118,6 @@ export default function Libraries({
     ) {
       missing.add("conditions");
     }
-    const videoSeconds = (value: string) => {
-      const parsed = Math.round(Number(value));
-      return Number.isFinite(parsed) ? Math.min(120, Math.max(0, parsed)) : 0;
-    };
-    const beforeSeconds = videoSeconds(videoWindow.before);
-    const afterSeconds = videoSeconds(videoWindow.after);
-    if (recordVideo && beforeSeconds + afterSeconds === 0) missing.add("videoWindow");
     if (isCameraAlarm && eventSchedule.enabled && (!eventSchedule.days.length || !eventSchedule.from || !eventSchedule.to)) {
       missing.add("schedule");
     }
@@ -1228,10 +1209,8 @@ export default function Libraries({
     const nextNotification = normalizeNotificationItem({
       ...editingNotification,
       notificationVideo: {
+        ...DEFAULT_NOTIFICATION_VIDEO_WINDOW,
         enabled: recordVideo,
-        beforeSeconds,
-        afterSeconds,
-        durationSeconds: beforeSeconds + afterSeconds,
         views: selectedViews,
         ...(videoWithPhoto ? {} : { media: "video" as const })
       },
@@ -1280,7 +1259,6 @@ export default function Libraries({
     setSelectedConditionId(1);
     setVideoSelections({ driver: false, road: false, inCab: false });
     setRecordVideo(false);
-    setVideoWindow({ before: "3", after: "3" });
     setVideoWithPhoto(true);
     setEventSchedule(readEventSchedule(undefined));
     setRecordEvent(false);
@@ -3666,24 +3644,10 @@ export default function Libraries({
                       </label>
                     ))}
                   </div>
-                  <div className={`libraries-event-video-box ${fieldMissingClass("videoWindow") ?? ""}`.trim()}>
-                    {([
-                      { key: "before", label: "Seconds before" },
-                      { key: "after", label: "Seconds after" }
-                    ] as const).map((item) => (
-                      <label key={item.key} className="libraries-event-row">
-                        <span className="libraries-event-label">{item.label}</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={120}
-                          className="libraries-event-input"
-                          value={videoWindow[item.key]}
-                          disabled={!recordVideo}
-                          onChange={(event) => setVideoWindow({ ...videoWindow, [item.key]: event.target.value })}
-                        />
-                      </label>
-                    ))}
+                  <div className="libraries-event-video-box">
+                    <div className="libraries-event-section-subtitle">
+                      Every event video is {DEFAULT_NOTIFICATION_VIDEO_WINDOW.durationSeconds} seconds: {DEFAULT_NOTIFICATION_VIDEO_WINDOW.beforeSeconds} before the event and {DEFAULT_NOTIFICATION_VIDEO_WINDOW.afterSeconds} after.
+                    </div>
                     <label className="libraries-event-checkbox-row">
                       <input
                         type="checkbox"

@@ -597,6 +597,7 @@ export const defaultOverSpeedingPreWarningParameters: NonNullable<NotificationRo
   record: defaultFuelEventRecord
 };
 
+/** The length of every event video. It is the same for all notifications: longer ones use too much SIM data. */
 export const DEFAULT_NOTIFICATION_VIDEO_WINDOW = {
   beforeSeconds: 3,
   afterSeconds: 3,
@@ -736,7 +737,7 @@ export function isViviCameraAlarmNotification(description: string): boolean {
   return VIVI_CAMERA_ALARM_NOTIFICATION_NAMES.some((name) => notificationKey(name) === key);
 }
 
-const VIVI_CAMERA_ALARM_VIDEO = { enabled: true, beforeSeconds: 10, afterSeconds: 10 } as const;
+const VIVI_CAMERA_ALARM_VIDEO = { enabled: true, ...DEFAULT_NOTIFICATION_VIDEO_WINDOW } as const;
 
 export function buildViviCameraAlarmNotificationRows(): NotificationRow[] {
   return VIVI_CAMERA_ALARM_NOTIFICATION_NAMES.map((description) =>
@@ -1717,8 +1718,6 @@ const canonicalNotificationType = (description: string, type?: string) => {
 const normalizeNotificationRow = (row: NotificationRow): NotificationRow => {
   const description = canonicalNotificationDescription(row.description, row.type);
   const type = canonicalNotificationType(description, row.type);
-  const beforeSeconds = Number(row.notificationVideo?.beforeSeconds ?? DEFAULT_NOTIFICATION_VIDEO_WINDOW.beforeSeconds);
-  const afterSeconds = Number(row.notificationVideo?.afterSeconds ?? DEFAULT_NOTIFICATION_VIDEO_WINDOW.afterSeconds);
   const views = Array.isArray(row.notificationVideo?.views)
     ? row.notificationVideo?.views.filter((view): view is string => typeof view === "string" && view.trim().length > 0)
     : [];
@@ -1746,11 +1745,7 @@ const normalizeNotificationRow = (row: NotificationRow): NotificationRow => {
       : { traccarComputedAttributeId: undefined }),
     notificationVideo: {
       enabled: Boolean(row.notificationVideo?.enabled ?? false),
-      beforeSeconds: Number.isFinite(beforeSeconds) ? beforeSeconds : DEFAULT_NOTIFICATION_VIDEO_WINDOW.beforeSeconds,
-      afterSeconds: Number.isFinite(afterSeconds) ? afterSeconds : DEFAULT_NOTIFICATION_VIDEO_WINDOW.afterSeconds,
-      durationSeconds:
-        (Number.isFinite(beforeSeconds) ? beforeSeconds : DEFAULT_NOTIFICATION_VIDEO_WINDOW.beforeSeconds)
-        + (Number.isFinite(afterSeconds) ? afterSeconds : DEFAULT_NOTIFICATION_VIDEO_WINDOW.afterSeconds),
+      ...DEFAULT_NOTIFICATION_VIDEO_WINDOW,
       views,
       ...(row.notificationVideo?.media === "video" ? { media: "video" as const } : {})
     }

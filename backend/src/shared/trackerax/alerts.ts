@@ -93,7 +93,9 @@ export const CAMERA_EVENTS: Record<string, string> = {
   accident: "VIVI Impact",
   sos: "Panic Alert"
 };
-export const CAMERA_EVENT_VIDEO: StreamaxVideo = { before: 10, after: 10 };
+/** Every video of an event has this length on each side, whatever an older library or compile says: it uses SIM data. */
+export const EVENT_VIDEO_SECONDS = 3;
+export const CAMERA_EVENT_VIDEO: StreamaxVideo = { before: EVENT_VIDEO_SECONDS, after: EVENT_VIDEO_SECONDS };
 
 /** One alert Vivi wants on the platform for one device. */
 export type StreamaxAlertSpec = {
@@ -264,8 +266,8 @@ const videoFields = (video: StreamaxVideo | undefined): Record<string, unknown> 
     ? {
         download_video: 1,
         media_type: video.media ?? "photo_video",
-        video_seconds_before: video.before,
-        video_seconds_after: video.after,
+        video_seconds_before: EVENT_VIDEO_SECONDS,
+        video_seconds_after: EVENT_VIDEO_SECONDS,
         ...(video.channel === undefined ? {} : { video_channel: video.channel })
       }
     : { download_video: 0 };

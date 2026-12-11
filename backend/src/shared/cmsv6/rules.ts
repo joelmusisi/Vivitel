@@ -91,17 +91,15 @@ function channelMask(views: string[] | undefined): string {
   return bits.join("");
 }
 
+/** 3 seconds before and 3 after, for every event: the same length as on Streamax cameras. */
+const EVENT_VIDEO_SECONDS = 6;
+
 /** Linkage "param": P1 photo, P2 photo channels, P3 video seconds, P4 video channels, P5 phone, P6 email. */
 export function cmsv6LinkageParam(video?: Cmsv6RuleAlertInput["video"]): string {
   const off = "0".repeat(CHANNEL_MASK_LENGTH);
   if (!video?.enabled) return `0,${off},0,${off},,`;
-  const duration = Number(video.durationSeconds);
-  const window = Number.isFinite(duration) && duration > 0
-    ? duration
-    : (Number(video.beforeSeconds) || 0) + (Number(video.afterSeconds) || 0);
-  const seconds = Math.max(0, Math.min(1800, Math.round(window || 10)));
   const mask = channelMask(video.views);
-  return `1,${mask},${seconds},${mask},,`;
+  return `1,${mask},${EVENT_VIDEO_SECONDS},${mask},,`;
 }
 
 /**

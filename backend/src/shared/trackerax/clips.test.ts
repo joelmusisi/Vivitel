@@ -70,21 +70,21 @@ beforeEach(() => {
 describe("which events are filmed", () => {
   const specs = (library: object[] = [], monitored: string[] = []) => new Map(desiredStreamaxSettings(asset, source(library, monitored)).specs.map((spec) => [spec.key, spec]));
 
-  it("films only the camera events attached to the vehicle, 10 seconds either side unless the library says otherwise", () => {
+  it("films only the camera events attached to the vehicle, 3 seconds either side", () => {
     expect([...specs().keys()]).toEqual([]);
     const all = specs([], Object.values(CAMERA_EVENTS));
     for (const type of ["adas_ldw", "accident", "dms_phone", "adas_road_sign_overrun", "dms_seatbelt"]) {
-      expect(all.get(type)).toMatchObject({ video: { before: 10, after: 10 } });
+      expect(all.get(type)).toMatchObject({ video: { before: 3, after: 3 } });
     }
     expect([...specs([], ["VIVI Seatbelt"]).keys()]).toEqual(["dms_seatbelt"]);
   });
 
-  it("follows the library: off for a switched-off camera alarm, with the seconds and view chosen", () => {
+  it("follows the library: off for a switched-off camera alarm, with the view chosen, and always 3 seconds either side", () => {
     const row = (enabled: boolean, extra = {}) => ({ description: "VIVI Smoking", availability: "Available", notificationVideo: { enabled, beforeSeconds: 5, afterSeconds: 20, ...extra } });
     expect(specs([row(false)], ["VIVI Smoking"]).get("dms_smoking")?.video).toBeUndefined();
     expect(specs([row(true)]).has("dms_smoking")).toBe(false);
-    expect(specs([row(true)], ["VIVI Smoking"]).get("dms_smoking")!.video).toEqual({ before: 5, after: 20 });
-    expect(specs([row(true, { views: ["Driver"] })], ["VIVI Smoking"]).get("dms_smoking")!).toMatchObject({ video: { before: 5, after: 20, channel: 3 } });
+    expect(specs([row(true)], ["VIVI Smoking"]).get("dms_smoking")!.video).toEqual({ before: 3, after: 3 });
+    expect(specs([row(true, { views: ["Driver"] })], ["VIVI Smoking"]).get("dms_smoking")!).toMatchObject({ video: { before: 3, after: 3, channel: 3 } });
     expect(specs([row(true, { views: ["Driver", "Road"] })], ["VIVI Smoking"]).get("dms_smoking")!.video!.channel).toBe(0);
     const ignition = { description: "Ignition On", availability: "Available", notificationVideo: { enabled: true, beforeSeconds: 3, afterSeconds: 3, views: ["Road"] } };
     expect(specs([ignition], ["Ignition On"]).get("ignition")!.video).toEqual({ before: 3, after: 3, channel: 1 });
@@ -105,7 +105,7 @@ describe("clips of events", () => {
     expect(await collect(events)).toEqual({ found: 0, recovering: 0 });
     const clips = new Map((await everything()).map((clip) => [clip.id, clip]));
     expect(clips.get("event:1")).toMatchObject({ status: "ready", names: ["VIVI Lane Departure Warning"], path: "/events/1/attachment", assetId: "truck-1" });
-    expect(clips.get("event:2")).toMatchObject({ status: "waiting", channel: 3, toMs: NOW - minutes(600) + 10_000 });
+    expect(clips.get("event:2")).toMatchObject({ status: "waiting", channel: 3, fromMs: NOW - minutes(600) - 3_000, toMs: NOW - minutes(600) + 3_000 });
     expect(await collect([event(2, "dms_phone", 600, true)])).toEqual({ found: 1, recovering: 0 });
   });
 
@@ -122,6 +122,19 @@ describe("clips of events", () => {
     await workOnClips(work({ "/events/video_retry": () => ({ status: 1, ok: 1 }) }, asked), store());
     expect(asked).toEqual([["/events/video_retry", { id: 2 }]]);
     expect(await everything()).toMatchObject([{ status: "waiting", retried: true, nextTryMs: NOW + minutes(60) }]);
+  });
+});
+
+describe("many events in a day", () => {
+  it("fetches every one of them, newest first, with the seconds an older queue entry had cut to three either side", async () => {
+    const events = Array.from({ length: 30 }, (_, index) => event(index + 1, "adas_ldw", 600 + index, false));
+    expect((await collect(events)).recovering).toBe(30);
+    const [queued] = await everything();
+    await store().put({ ...queued, fromMs: queued.atMs - 10_000, toMs: queued.atMs + 10_000 });
+    const asked: Array<[string, any]> = [];
+    for (let run = 0; run < 6; run += 1) await workOnClips(work({ "/events/video_retry": () => ({ status: 1, ok: 1 }) }, asked, { now: NOW + minutes(2 * run) }), store());
+    expect(asked.map(([, body]) => body.id)).toEqual(events.map((row) => row.id));
+    expect((await everything()).every((clip) => clip.toMs! - clip.fromMs! === 6_000)).toBe(true);
   });
 });
 

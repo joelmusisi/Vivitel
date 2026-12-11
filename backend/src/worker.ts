@@ -3326,7 +3326,7 @@ async function handleCameraClips(request: Request, env: Env, url: URL): Promise<
     const fromMs = Date.parse(String(body?.from ?? ""));
     const toMs = Date.parse(String(body?.to ?? ""));
     if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs) return badRequest("Choose an end time after the start time.");
-    if (toMs - fromMs > MAX_REQUEST_MS) return badRequest("Choose at most 10 minutes of video.");
+    if (toMs - fromMs > MAX_REQUEST_MS) return badRequest("Choose at most 2 minutes of video.");
     if (toMs > Date.now() + 60_000) return badRequest("Choose a time in the past.");
     const channels = viewChannels(body?.views, asset.channelCount);
     if (!channels.length) return badRequest("Choose at least one video view.");

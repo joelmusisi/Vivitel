@@ -39,6 +39,8 @@ export async function loadCameraClips(from: Date, to: Date): Promise<CameraClipI
   });
 }
 
+export const MAX_VIDEO_REQUEST_MS = 2 * 60_000;
+
 export type VideoRequest = { from: Date; to: Date; views: string[]; smallFile?: boolean; /** Camera channel from 1, where the page lets people choose it. 808 cameras only. */ channel?: number };
 
 const CMSV6_CHANNELS: Record<string, number> = { Road: 0, "In Cab": 1, Driver: 2 };
@@ -49,7 +51,7 @@ export async function requestAssetVideo(asset: Record<string, unknown> | null, r
   if (!request.views.length) throw new Error("Choose at least one video view.");
   const length = request.to.getTime() - request.from.getTime();
   if (!(length > 0)) throw new Error("Choose an end time after the start time.");
-  if (length > 10 * 60_000) throw new Error("Choose at most 10 minutes of video.");
+  if (length > MAX_VIDEO_REQUEST_MS) throw new Error("Choose at most 2 minutes of video.");
   if (asset.devicePlatform === "streamax") {
     await requestCameraClips({
       assetId: asset.id,

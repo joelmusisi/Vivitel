@@ -58,7 +58,7 @@ describe("active hours", () => {
     const spec = smoking({ schedule, video: { before: 15, after: 20, channel: 3, media: "video" } });
     const add = platform();
     await applyStreamaxAlerts(config, "42", [spec], undefined, add.options);
-    const alert = { name: "VIVI:42:dms_smoking", type: "dms_smoking", active: 1, devices: [42], download_video: 1, media_type: "video", video_seconds_before: 15, video_seconds_after: 20, video_channel: 3, schedule: 1, schedules: schedule };
+    const alert = { name: "VIVI:42:dms_smoking", type: "dms_smoking", active: 1, devices: [42], download_video: 1, media_type: "video", video_seconds_before: 3, video_seconds_after: 3, video_channel: 3, schedule: 1, schedules: schedule };
     expect(add.sent).toEqual([["/add_alert", alert]]);
 
     const equal = platform([{ id: 7, ...alert, schedules: JSON.stringify(schedule) }]);

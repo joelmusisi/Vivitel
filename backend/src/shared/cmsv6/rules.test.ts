@@ -94,10 +94,10 @@ describe("CMSV6 linkage rules from a notification binding", () => {
   it("encodes event video as the linkage param", () => {
     expect(cmsv6LinkageParam(undefined)).toBe("0,0000000000000000,0,0000000000000000,,");
     expect(cmsv6LinkageParam({ enabled: true, beforeSeconds: 10, afterSeconds: 10 })).toBe(
-      "1,1100000000000000,20,1100000000000000,,"
+      "1,1100000000000000,6,1100000000000000,,"
     );
     expect(cmsv6LinkageParam({ enabled: true, durationSeconds: 5000, views: ["road"] })).toBe(
-      "1,1000000000000000,1800,1000000000000000,,"
+      "1,1000000000000000,6,1000000000000000,,"
     );
   });
 

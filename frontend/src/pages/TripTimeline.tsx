@@ -28,7 +28,7 @@ import { resolveAssetDriverName, resolveTripDriverName } from "../utils/assetDri
 import { matchesStoredSiteSelection, readStoredSelectionScope } from "../utils/selectionScope";
 import { beginSaving, endSavingDone, endSavingError } from "../utils/saveFeedback";
 import { findTimelineAsset, noTimelineTripsMessage } from "../utils/timelineAsset";
-import { requestAssetVideo } from "../utils/cameraClips";
+import { MAX_VIDEO_REQUEST_MS, requestAssetVideo } from "../utils/cameraClips";
 import { isCms808Server } from "../utils/regionServers";
 import {
   buildFuelTrendFromRoute,
@@ -2622,8 +2622,8 @@ export default function TripTimeline() {
       return;
     }
     if (label === "Download video") {
-      // A period marked on the timeline is the one wanted, up to the 10 minutes a camera sends at once.
-      const marked = selectedRangeMs ? { from: selectedRangeMs.fromMs, to: Math.min(selectedRangeMs.toMs, selectedRangeMs.fromMs + 10 * 60_000) } : null;
+      // A period marked on the timeline is the one wanted, up to the longest video that can be asked for.
+      const marked = selectedRangeMs ? { from: selectedRangeMs.fromMs, to: Math.min(selectedRangeMs.toMs, selectedRangeMs.fromMs + MAX_VIDEO_REQUEST_MS) } : null;
       const defaultWindow = marked
         ? { from: toZonedInputValue(marked.from, timeZone), to: toZonedInputValue(Math.max(marked.to, marked.from + 60_000), timeZone) }
         : buildDefaultVideoWindow(selectedDateTime || nowIso);
@@ -3444,7 +3444,7 @@ export default function TripTimeline() {
                 </select>
               </label>
               <div className="trip-video-note">
-                Choose at most 10 minutes. The camera sends the video over its own connection, so shorter clips arrive sooner.
+                Choose at most 2 minutes. The camera sends the video over its own connection, so shorter clips arrive sooner.
               </div>
               <div className="trip-video-note">
                 The video is saved in the Video Gallery. This can take some time, and the camera must be online.

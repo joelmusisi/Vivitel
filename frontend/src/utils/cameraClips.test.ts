@@ -34,7 +34,7 @@ describe("requesting a video", () => {
     const camera = { id: "truck-1", devicePlatform: "streamax" };
     await expect(requestAssetVideo(camera, { from, to: minutes(2), views: [] })).rejects.toThrow("at least one video view");
     await expect(requestAssetVideo(camera, { from, to: from, views: ["Road"] })).rejects.toThrow("end time after");
-    await expect(requestAssetVideo(camera, { from, to: minutes(11), views: ["Road"] })).rejects.toThrow("at most 10 minutes");
+    await expect(requestAssetVideo(camera, { from, to: new Date(minutes(2).getTime() + 1), views: ["Road"] })).rejects.toThrow("at most 2 minutes");
     await expect(requestAssetVideo({ imei: "356307042441013" }, { from, to: minutes(2), views: ["Road"] })).rejects.toThrow("no camera");
     expect(sent).toEqual([]);
   });

@@ -57,7 +57,7 @@ describe("VIVI camera alarm notifications", () => {
       notificationVideo: { enabled: true, beforeSeconds: 15, afterSeconds: 20, media: "video" },
       parameters: { conditions: [], schedule }
     });
-    expect(row?.notificationVideo).toMatchObject({ beforeSeconds: 15, afterSeconds: 20, media: "video" });
+    expect(row?.notificationVideo).toMatchObject({ beforeSeconds: 3, afterSeconds: 3, durationSeconds: 6, media: "video" });
     expect(row?.parameters?.schedule).toEqual(schedule);
     expect(readEventSchedule(schedule)).toEqual({ enabled: true, days: ["monday"], from: "18:00", to: "06:00" });
     expect(readEventSchedule(undefined).enabled).toBe(false);

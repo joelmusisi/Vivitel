@@ -1,4 +1,4 @@
-import { CAMERA_EVENTS, specsForEvent, type StreamaxAlertSpec } from "./alerts";
+import { CAMERA_EVENTS, EVENT_VIDEO_SECONDS, specsForEvent, type StreamaxAlertSpec } from "./alerts";
 import { trackeraxDevice, TrackeraxError, trackeraxGet, trackeraxMedia, trackeraxMediaPath, trackeraxPost, type TrackeraxCallOptions } from "./client";
 import type { LinkedTenantAsset } from "./eventAlerts";
 import { fromAccountTime, readAccountSetup, toAccountTime, type AccountSetup, type StreamaxEvent } from "./history";
@@ -120,7 +120,7 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
-export const MAX_REQUEST_MS = 10 * MINUTE;
+export const MAX_REQUEST_MS = 2 * MINUTE;
 export const MAX_OPEN_REQUESTS = 20;
 /** A camera that stays offline this long will have written over the recording. */
 const GIVE_UP_MS = 7 * DAY;
@@ -128,8 +128,6 @@ const GIVE_UP_MS = 7 * DAY;
 export const RECOVERY_MS = 7 * DAY;
 /** The platform fetches a new event's clip itself; only after this is it missing. */
 const CLIP_ARRIVES_MS = 30 * MINUTE;
-/** Recovered clips per device and day: each one uses the vehicle's SIM data. */
-const RECOVERIES_PER_DAY = 20;
 
 const clipNames = (event: StreamaxEvent, specs: StreamaxAlertSpec[]) => {
   const own = specsForEvent(specs, event).flatMap((spec) => spec.names);
@@ -212,12 +210,8 @@ export async function collectEventClips(
     const store = stores(owner);
     const times = own.map((event) => event.timeMs);
     const known = new Map((await store.between(Math.min(...times), Math.max(...times), 20_000)).map((clip) => [clip.id, clip]));
-    const recovered = new Map<string, number>();
     const since = new Map<string, number>();
     for (const deviceId of new Set(own.map((event) => event.platformDeviceId))) since.set(deviceId, await store.otherCustomerUntil(deviceId));
-    for (const clip of known.values()) {
-      if (clip.origin === "event" && clip.fromMs && now - clip.createdMs < DAY) recovered.set(clip.platformDeviceId, (recovered.get(clip.platformDeviceId) ?? 0) + 1);
-    }
     // Newest first: the card keeps those longest.
     for (const event of [...own].sort((a, b) => b.timeMs - a.timeMs)) {
       if (event.timeMs <= since.get(event.platformDeviceId)!) continue;
@@ -247,15 +241,13 @@ export async function collectEventClips(
       const age = now - event.timeMs;
       if (current || isPhoto(event) || age < CLIP_ARRIVES_MS || age > RECOVERY_MS) continue;
       const video = (specsForEvent(specs, event)[0] ?? specs.find((spec) => spec.type === event.alertType || spec.type === event.type))?.video;
-      const count = recovered.get(event.platformDeviceId) ?? 0;
-      if (!video || count >= RECOVERIES_PER_DAY) continue;
-      recovered.set(event.platformDeviceId, count + 1);
+      if (!video) continue;
       await store.put({
         ...base,
         status: "waiting",
         channel: video.channel || (/^(dms_|sos)/.test(event.type) || /^(dms_|sos)/.test(event.alertType) ? driverChannel(asset) : 1),
-        fromMs: event.timeMs - video.before * 1000,
-        toMs: event.timeMs + video.after * 1000
+        fromMs: event.timeMs - EVENT_VIDEO_SECONDS * 1000,
+        toMs: event.timeMs + EVENT_VIDEO_SECONDS * 1000
       });
       result.recovering += 1;
     }
@@ -618,8 +610,10 @@ export async function workOnClips(work: ClipWork, store: ClipStore, budget = { a
   for (const clip of waiting) {
     if (budget.asks <= 0) break;
     budget.asks -= 1;
+    // Clips queued before the length was fixed at a few seconds still carry their old, longer window.
+    const wanted = clip.origin === "event" ? { ...clip, fromMs: clip.atMs - EVENT_VIDEO_SECONDS * 1000, toMs: clip.atMs + EVENT_VIDEO_SECONDS * 1000 } : clip;
     await attempt(async () => {
-      for (const next of await askCamera(work, clip)) await put(next);
+      for (const next of await askCamera(work, wanted)) await put(next);
     });
   }
 

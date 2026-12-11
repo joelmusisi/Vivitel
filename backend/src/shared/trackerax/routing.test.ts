@@ -51,7 +51,7 @@ const run = (options: Partial<WorkerRunOptions> & { path: string }) =>
   runWorker(worker, { host: US, headers, groups, bindings, env: ON, upstream: servers(), ...options });
 const to = (calls: OutgoingCall[], origin: string) => calls.filter((call) => new URL(call.url).origin === origin);
 /** Video alerts every camera gets are tested in clips.test.ts and left out here. */
-const isCameraDefault = (call: OutgoingCall) => /"video_seconds_before":10/.test(call.body);
+const isCameraDefault = (call: OutgoingCall) => /"video_seconds_before":3/.test(call.body);
 const writes = (calls: OutgoingCall[], origin: string) => to(calls, origin).filter((call) => call.method !== "GET" && !isCameraDefault(call));
 const storedSave = (calls: OutgoingCall[]) =>
   writes(calls, STORAGE_ORIGIN).map((call) => new URL(call.url)).find((url) => url.pathname === "/d1/assets")!;
@@ -197,12 +197,12 @@ describe("compiling a notification binding", () => {
   const compile = (events: string[], state: { alerts?: unknown } = {}, options: Partial<WorkerRunOptions> = {}, kind = "streamax") =>
     commission(kind, { bindings: bindings.map((row) => (row.id === "n" && row.site === "Depot" ? { ...row, monitoredEvents: events } : row)), upstream: servers(state), ...options }, kind === "streamax" ? linked : {});
   const allChanges = (calls: OutgoingCall[]) => to(calls, PLATFORM).filter((call) => call.method !== "GET").map((call) => [new URL(call.url).pathname.replace("/api/", ""), JSON.parse(call.body)] as [string, any]);
-  const changes = (calls: OutgoingCall[]) => allChanges(calls).filter(([, body]) => body.video_seconds_before !== 10);
+  const changes = (calls: OutgoingCall[]) => allChanges(calls).filter(([, body]) => body.video_seconds_before !== 3);
 
   it("adds one alert per event, for this device only, and lets Vivi do the telling", async () => {
     const result = await compile(["Ai: Driver fatigue - eye closing", "Ai: Driver fatigue - yawning", "Mobile phone use"]);
     expect(result.status).toBe(200);
-    const video = { download_video: 1, media_type: "photo_video", video_seconds_before: 10, video_seconds_after: 10 };
+    const video = { download_video: 1, media_type: "photo_video", video_seconds_before: 3, video_seconds_after: 3 };
     expect(allChanges(result.calls).slice(0, 2)).toEqual([
       ["add_alert", { name: "VIVI:42:dms_drowsy", type: "dms_drowsy", active: 1, devices: [42], ...video }],
       ["add_alert", { name: "VIVI:42:dms_phone", type: "dms_phone", active: 1, devices: [42], ...video }]

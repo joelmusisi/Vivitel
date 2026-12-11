@@ -57,16 +57,10 @@ export function viewChannels(views: unknown, channelCount: unknown): number[] {
 export function libraryVideo(row: unknown, channelCount: unknown): (StreamaxVideo & { channels: number[] }) | undefined {
   const video = (row as Row | undefined)?.notificationVideo as Row | undefined;
   if (!video?.enabled) return undefined;
-  const seconds = (value: unknown, fallback: number) => {
-    const parsed = Number(value ?? fallback);
-    return Math.min(120, Math.max(0, Math.round(Number.isFinite(parsed) ? parsed : fallback)));
-  };
-  const before = seconds(video.beforeSeconds, 10);
-  const after = seconds(video.afterSeconds, 10);
   const channels = viewChannels(video.views, channelCount);
   // The platform takes one channel or all of them.
   const channel = channels.length === 1 ? channels[0] : channels.length ? 0 : undefined;
-  return { before, after: before + after > 0 ? after : 10, channels, ...(channel === undefined ? {} : { channel }), ...(video.media === "video" ? { media: "video" as const } : {}) };
+  return { ...CAMERA_EVENT_VIDEO, channels, ...(channel === undefined ? {} : { channel }), ...(video.media === "video" ? { media: "video" as const } : {}) };
 }
 
 const groupOf = (asset: Row, groups: Row[]) => {
