@@ -74,6 +74,9 @@ import { buildTripDetailLog } from "../utils/tripDetailLog";
 import { deriveEventsFromPositions } from "../utils/historyNotificationOccurrences";
 import TripDetailSheet from "../components/TripDetailSheet";
 import { buildTimelineScale } from "../utils/tripTimelineScale";
+import { loadCameraClips, type CameraClipItem } from "../utils/cameraClips";
+import { clusterMomentsForRow, groupClipMoments, type ClipMoment } from "../utils/tripTimelineClips";
+import TripClipPlayer from "../components/TripClipPlayer";
 import "./TripTimeline.css";
 
 type TimelineTrip = {
@@ -470,6 +473,7 @@ import {
   buildNotificationIdToRowKey,
   buildVisibleTimelineRows,
   carrySelection,
+  matchNotificationNameToTimelineRow,
   rangeToMilliseconds,
   timelineWindowFromAnchor,
   type TimelineRowDefinition,
@@ -748,6 +752,11 @@ export default function TripTimeline() {
     find: (fromIso: string, toIso: string) => Promise<Array<{ start: string; end: string }>>;
   } | null>(null);
   const [tripFinderVersion, setTripFinderVersion] = useState(0);
+  // Saved camera videos/photos of this asset in the window, and the ids that identify its camera.
+  const [cameraClips, setCameraClips] = useState<CameraClipItem[]>([]);
+  const [clipAssetKeys, setClipAssetKeys] = useState<string[]>([]);
+  const [playerMoment, setPlayerMoment] = useState<ClipMoment | null>(null);
+  const [clipMenu, setClipMenu] = useState<{ key: string; moments: ClipMoment[]; left: number; top: number } | null>(null);
   // The detail sheet's half-round handle rests on the bottom edge of the timeline.
   const stageRef = useRef<HTMLElement | null>(null);
   const [sheetDockPx, setSheetDockPx] = useState(0);
@@ -1620,6 +1629,8 @@ export default function TripTimeline() {
       tripFinderIdentityRef.current = "";
       setOverviewTrips([]);
       setFocusTrip(null);
+      setCameraClips([]);
+      setClipAssetKeys([]);
       setTrips([]);
       setNotificationEvents([]);
       setRawTimelineNotifications([]);
@@ -1943,6 +1954,17 @@ export default function TripTimeline() {
           const match = findTimelineAsset(searchPool, wanted) ?? findTimelineAsset(Array.isArray(assets) ? assets : [], wanted);
 
           timelineAsset = match && typeof match === "object" ? (match as Record<string, unknown>) : null;
+          const keys = Array.from(new Set(
+            [
+              timelineAsset?.cameraSerial, timelineAsset?.imei, timelineAsset?.uniqueId, timelineAsset?.registration,
+              timelineAsset?.id, timelineAsset?.assetId, selectedImei, selectedRegistration
+            ]
+              .map((value) => String(value ?? "").trim().replace(/^asset-/i, "").toLowerCase())
+              .filter(Boolean)
+          )).sort();
+          if (!controller.signal.aborted) {
+            setClipAssetKeys((current) => (current.join("|") === keys.join("|") ? current : keys));
+          }
           // Standalone CMSV6 cameras (off ZA) have no Traccar device; trips load from CMSV6 below.
           if (cmsv6StandaloneBypassesTraccar(timelineAsset)) return async () => null;
 
@@ -3024,9 +3046,24 @@ export default function TripTimeline() {
     [notificationEvents, selectedNotifications]
   );
 
+  // Notifications with a camera recording in the window get their row even when not ticked.
+  const clipNotificationIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const clip of cameraClips) {
+      for (const name of clip.names ?? []) {
+        const id = resolveNotificationIdByLabel(notificationCatalog, name);
+        if (id) ids.add(id);
+      }
+    }
+    return Array.from(ids);
+  }, [cameraClips, notificationCatalog]);
+
   const visibleTimelineRows = useMemo(
-    () => buildVisibleTimelineRows(selectedNotifications, notifications),
-    [selectedNotifications, notifications]
+    () => buildVisibleTimelineRows(
+      [...selectedNotifications, ...clipNotificationIds.filter((id) => !selectedNotifications.includes(id))],
+      notifications
+    ),
+    [selectedNotifications, clipNotificationIds, notifications]
   );
 
   const eventsByRowKey = useMemo(() => {
@@ -3313,13 +3350,98 @@ export default function TripTimeline() {
     );
   };
 
+  // Saved camera clips of this asset across the loaded window (Video Gallery source).
+  useEffect(() => {
+    if (!hasSelection || committedStartMs === null || clipAssetKeys.length === 0) {
+      setCameraClips([]);
+      return;
+    }
+    let cancelled = false;
+    const pad = 10 * 60 * 1000;
+    const from = new Date(committedStartMs - pad);
+    const to = new Date(Math.min(committedStartMs + timelineWindowMs + pad, Date.now() + pad));
+    const keys = new Set(clipAssetKeys);
+    const matches = (clip: CameraClipItem) =>
+      [clip.deviceId, clip.plate, ...clip.vehicleLabel.split(" - ")]
+        .map((value) => String(value ?? "").trim().replace(/^asset-/i, "").toLowerCase())
+        .some((value) => value && keys.has(value));
+    loadCameraClips(from, to)
+      .then((rows) => {
+        if (!cancelled) setCameraClips(rows.filter(matches));
+      })
+      .catch(() => {
+        if (!cancelled) setCameraClips([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [hasSelection, committedStartMs, timelineWindowMs, clipAssetKeys, reloadNonce]);
+
+  /** Recordings per notification row (a recording tagged with two notifications shows on both). */
+  const clipMomentsByRow = useMemo(() => {
+    const byRow = new Map<TimelineRowKey, ClipMoment[]>();
+    for (const moment of groupClipMoments(cameraClips)) {
+      const rowKeys = new Set<TimelineRowKey>();
+      for (const name of moment.names) {
+        const id = resolveNotificationIdByLabel(notificationCatalog, name);
+        const rowKey = (id ? notificationIdToRowKey.get(id) : null) ?? matchNotificationNameToTimelineRow(name);
+        if (rowKey) rowKeys.add(rowKey);
+      }
+      for (const rowKey of rowKeys) byRow.set(rowKey, [...(byRow.get(rowKey) ?? []), moment]);
+    }
+    return byRow;
+  }, [cameraClips, notificationCatalog, notificationIdToRowKey]);
+
+  // The time list closes on any press outside it.
+  useEffect(() => {
+    if (!clipMenu) return;
+    const close = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest(".tt-clip-menu, .tt-clip-marker")) return;
+      setClipMenu(null);
+    };
+    window.addEventListener("mousedown", close);
+    return () => window.removeEventListener("mousedown", close);
+  }, [clipMenu]);
+  useEffect(() => {
+    setClipMenu(null);
+  }, [timelineWindow?.windowStart, timelineWindow?.windowEnd]);
+
+  const speedAt = (atMs: number) => {
+    let best: number | null = null;
+    let bestGap = 60_000;
+    for (const point of tachoPoints) {
+      const gap = Math.abs(point.atMs - atMs);
+      if (gap <= bestGap) {
+        bestGap = gap;
+        best = Number(point.speedKph);
+      }
+    }
+    return best;
+  };
+
+  const requestHighResFor = (moment: ClipMoment) => {
+    setPlayerMoment(null);
+    setVideoFrom(toZonedInputValue(moment.atMs - 30_000, timeZone));
+    setVideoTo(toZonedInputValue(moment.atMs + 30_000, timeZone));
+    setVideoResolution("best");
+    setVideoError("");
+    setVideoViews(["Road", "In Cab", "Driver"]);
+    setShowVideoModal(true);
+  };
+
+  const clipTimeLabel = (atMs: number) => {
+    const p = zonedParts(atMs, timeZone);
+    return `${pad2(p.hour)}:${pad2(p.minute)}`;
+  };
+
   const renderNotificationRow = (row: TimelineRowDefinition) => {
     if (!timelineWindow) return null;
     const rowEvents = eventsByRowKey.get(row.key) ?? [];
     const continuousSpans = row.renderMode === "continuous" ? (continuousSpansByRow.get(row.key) ?? []) : [];
     const label = notificationDisplayName(row.label);
     return (
-      <div className="tt-event-row" key={row.key}>
+      <div className={`tt-event-row${clipMenu?.key.startsWith(`${row.key}|`) ? " is-active" : ""}`} key={row.key}>
         <span className="tt-event-label" title={label}>{label}</span>
         {row.renderMode === "continuous"
           ? continuousSpans.map((span, index) => (
@@ -3341,6 +3463,45 @@ export default function TripTimeline() {
               leftPct={eventLeftPercentInWindow(event.at, timelineWindow.windowStart, timelineWindow.windowEnd)}
             />
           ))}
+        {clusterMomentsForRow(clipMomentsByRow.get(row.key) ?? [], timelineWindow.windowStart, timelineWindow.windowEnd).map((cluster, index) => {
+          const menuKey = `${row.key}|${index}`;
+          const many = cluster.moments.length > 1;
+          return (
+            <button
+              key={`clip-${row.key}-${cluster.moments[0].key}`}
+              type="button"
+              className={`tt-clip-marker${clipMenu?.key === menuKey ? " is-open" : ""}`}
+              style={{ left: `${cluster.leftPct}%` }}
+              title={many ? `${cluster.moments.length} recordings` : `Recording at ${clipTimeLabel(cluster.moments[0].atMs)}`}
+              aria-label={many ? `${cluster.moments.length} recordings for ${label}` : `Play recording for ${label} at ${clipTimeLabel(cluster.moments[0].atMs)}`}
+              onMouseDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                if (!many) {
+                  setClipMenu(null);
+                  setPlayerMoment(cluster.moments[0]);
+                  return;
+                }
+                if (clipMenu?.key === menuKey) {
+                  setClipMenu(null);
+                  return;
+                }
+                const rect = event.currentTarget.getBoundingClientRect();
+                // Below the icon, or above it when the list would run off the bottom of the page.
+                const menuHeight = Math.min(260, cluster.moments.length * 22 + 12);
+                const top = rect.bottom + 4 + menuHeight > window.innerHeight - 8
+                  ? Math.max(8, rect.top - 4 - menuHeight)
+                  : rect.bottom + 4;
+                setClipMenu({ key: menuKey, moments: cluster.moments, left: rect.left - 8, top });
+              }}
+            >
+              {many && <span className="tt-clip-count">{cluster.moments.length}</span>}
+              <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+                <rect x="3" y="6" width="13" height="12" rx="1.5" fill="#fff" stroke="currentColor" strokeWidth="1.8" />
+                <path d="M16 10.5l5-3v9l-5-3z" fill="currentColor" />
+              </svg>
+            </button>
+          );
+        })}
       </div>
     );
   };
@@ -4636,6 +4797,37 @@ export default function TripTimeline() {
           </button>
         </div>
       </section>
+      {clipMenu && (
+        <div className="tt-clip-menu" role="menu" style={{ left: clipMenu.left, top: clipMenu.top }}>
+          {clipMenu.moments.map((moment) => (
+            <button
+              key={moment.key}
+              type="button"
+              role="menuitem"
+              className="tt-clip-menu-item"
+              onClick={() => {
+                setClipMenu(null);
+                setPlayerMoment(moment);
+              }}
+            >
+              <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+                <rect x="3" y="6" width="13" height="12" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.8" />
+                <path d="M16 10.5l5-3v9l-5-3z" fill="currentColor" />
+              </svg>
+              {clipTimeLabel(moment.atMs)}
+            </button>
+          ))}
+        </div>
+      )}
+      {playerMoment && (
+        <TripClipPlayer
+          moment={playerMoment}
+          timeZone={timeZone}
+          speedKph={speedAt(playerMoment.atMs)}
+          onClose={() => setPlayerMoment(null)}
+          onRequestHighRes={requestHighResFor}
+        />
+      )}
       <TripDetailSheet
         lines={detailLogLines}
         hasSelection={Boolean(selectedRangeMs)}
