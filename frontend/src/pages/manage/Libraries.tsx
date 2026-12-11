@@ -15,6 +15,7 @@ import {
   isFuelTankComputationNotificationDescription,
   isTraccarDefaultNotificationDescription,
   isViviBuiltInDefaultNotification,
+  isViviCameraAlarmNotification,
   notificationUsesFuelTankComputation,
   FUEL_TANK_COMPUTATION_PARAMETER,
   notificationRows,
@@ -58,6 +59,7 @@ import {
   type NotificationBindingRecord
 } from "../../utils/traccarBindingSync";
 import { isDatabaseTenant, readActiveTenantId, subscribeScopeChange } from "../../utils/tenantContext";
+import { EVENT_SCHEDULE_DAYS, readEventSchedule } from "../../utils/eventSchedule";
 import { isGpsIotServer } from "../../utils/regionServers";
 import {
   deleteNotificationLibraryItemFromTraccar,
@@ -226,7 +228,8 @@ export default function Libraries({
         durationSeconds:
           (Number.isFinite(beforeSeconds) ? beforeSeconds : defaults.beforeSeconds)
           + (Number.isFinite(afterSeconds) ? afterSeconds : defaults.afterSeconds),
-        views
+        views,
+        ...(row.notificationVideo?.media === "video" ? { media: "video" as const } : {})
       }
     };
   };
@@ -926,6 +929,12 @@ export default function Libraries({
     if (!normalized) return;
     const selectedViews = new Set(normalized.notificationVideo?.views ?? []);
     setRecordVideo(Boolean(normalized.notificationVideo?.enabled));
+    setVideoWindow({
+      before: String(normalized.notificationVideo?.beforeSeconds ?? 3),
+      after: String(normalized.notificationVideo?.afterSeconds ?? 3)
+    });
+    setVideoWithPhoto(normalized.notificationVideo?.media !== "video");
+    setEventSchedule(readEventSchedule(editingNotification.parameters?.schedule));
     setVideoSelections({
       driver: selectedViews.has("driver"),
       road: selectedViews.has("road"),
@@ -1027,6 +1036,14 @@ export default function Libraries({
   const [selectedConditionId, setSelectedConditionId] = useState<number | null>(1);
   const [videoSelections, setVideoSelections] = useState({ driver: false, road: false, inCab: false });
   const [recordVideo, setRecordVideo] = useState(false);
+  const isCameraAlarm = Boolean(editingNotification && isViviCameraAlarmNotification(editingNotification.description));
+  // A camera event that was once given a condition keeps its editor, so the condition can still be seen and changed.
+  const cameraDecidesEvent =
+    isCameraAlarm &&
+    !(editingNotification?.parameters?.conditions ?? []).some((row) => String(row?.field ?? "").trim());
+  const [videoWindow, setVideoWindow] = useState({ before: "3", after: "3" });
+  const [videoWithPhoto, setVideoWithPhoto] = useState(true);
+  const [eventSchedule, setEventSchedule] = useState(readEventSchedule(undefined));
   const [recordEvent, setRecordEvent] = useState(true);
   const [recordDelay, setRecordDelay] = useState({ hours: "0", minutes: "0", seconds: "3" });
   const [recordingType, setRecordingType] = useState("Detailed");
@@ -1106,8 +1123,22 @@ export default function Libraries({
       }
       return false;
     });
-    if (incompleteCondition && !isActiveOnlyFuelNotificationDescription(editingNotification.description)) {
+    if (
+      incompleteCondition &&
+      !cameraDecidesEvent &&
+      !isActiveOnlyFuelNotificationDescription(editingNotification.description)
+    ) {
       missing.add("conditions");
+    }
+    const videoSeconds = (value: string) => {
+      const parsed = Math.round(Number(value));
+      return Number.isFinite(parsed) ? Math.min(120, Math.max(0, parsed)) : 0;
+    };
+    const beforeSeconds = videoSeconds(videoWindow.before);
+    const afterSeconds = videoSeconds(videoWindow.after);
+    if (recordVideo && beforeSeconds + afterSeconds === 0) missing.add("videoWindow");
+    if (isCameraAlarm && eventSchedule.enabled && (!eventSchedule.days.length || !eventSchedule.from || !eventSchedule.to)) {
+      missing.add("schedule");
     }
     if (missing.size) {
       setMissingRequiredKeys(missing);
@@ -1175,8 +1206,11 @@ export default function Libraries({
           active: activeBlock
         })
       : {
-          conditions,
+          conditions: cameraDecidesEvent ? [] : conditions,
           returnValue: { param: returnValueParam, mode: returnValueMode },
+          ...(isCameraAlarm && eventSchedule.enabled
+            ? { schedule: { ...eventSchedule, offsetMinutes: -new Date().getTimezoneOffset() } }
+            : {}),
           ...(usesFuelTankComputation
             ? {
                 fuelCompute: {
@@ -1195,10 +1229,11 @@ export default function Libraries({
       ...editingNotification,
       notificationVideo: {
         enabled: recordVideo,
-        beforeSeconds: 3,
-        afterSeconds: 3,
-        durationSeconds: 6,
-        views: selectedViews
+        beforeSeconds,
+        afterSeconds,
+        durationSeconds: beforeSeconds + afterSeconds,
+        views: selectedViews,
+        ...(videoWithPhoto ? {} : { media: "video" as const })
       },
       parameters
     });
@@ -1245,6 +1280,9 @@ export default function Libraries({
     setSelectedConditionId(1);
     setVideoSelections({ driver: false, road: false, inCab: false });
     setRecordVideo(false);
+    setVideoWindow({ before: "3", after: "3" });
+    setVideoWithPhoto(true);
+    setEventSchedule(readEventSchedule(undefined));
     setRecordEvent(false);
     setRecordDelay({ hours: "0", minutes: "0", seconds: "3" });
     setRecordingType("");
@@ -3299,7 +3337,15 @@ export default function Libraries({
                     ) : null}
                   </div>
                 ) : null}
-                {!lockEventParameters ? (
+                {cameraDecidesEvent ? (
+                  <div className="libraries-event-section">
+                    <div className="libraries-event-section-title">Camera event</div>
+                    <div className="libraries-event-helper">
+                      The camera raises this event by itself, so it needs no conditions.
+                    </div>
+                  </div>
+                ) : null}
+                {!lockEventParameters && !cameraDecidesEvent ? (
                 <>
                 <div className={`libraries-event-conditions ${fieldMissingClass("conditions") ?? ""}`.trim()}>
                   <div className="libraries-event-conditions-title">
@@ -3620,7 +3666,102 @@ export default function Libraries({
                       </label>
                     ))}
                   </div>
+                  <div className={`libraries-event-video-box ${fieldMissingClass("videoWindow") ?? ""}`.trim()}>
+                    {([
+                      { key: "before", label: "Seconds before" },
+                      { key: "after", label: "Seconds after" }
+                    ] as const).map((item) => (
+                      <label key={item.key} className="libraries-event-row">
+                        <span className="libraries-event-label">{item.label}</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={120}
+                          className="libraries-event-input"
+                          value={videoWindow[item.key]}
+                          disabled={!recordVideo}
+                          onChange={(event) => setVideoWindow({ ...videoWindow, [item.key]: event.target.value })}
+                        />
+                      </label>
+                    ))}
+                    <label className="libraries-event-checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={videoWithPhoto}
+                        disabled={!recordVideo}
+                        onChange={(event) => setVideoWithPhoto(event.target.checked)}
+                      />
+                      Photo of the event
+                    </label>
+                  </div>
                 </div>
+
+                {isCameraAlarm ? (
+                  <div className={`libraries-event-section ${fieldMissingClass("schedule") ?? ""}`.trim()}>
+                    <div className="libraries-event-section-title">Active hours</div>
+                    <div className="libraries-event-section-subtitle">
+                      Streamax cameras only. Outside these hours the camera event is not reported or recorded.
+                    </div>
+                    <div className="libraries-event-toggle-row">
+                      <span>Limit to set hours</span>
+                      <button
+                        type="button"
+                        className={`libraries-event-toggle ${eventSchedule.enabled ? "active" : ""}`}
+                        onClick={() => setEventSchedule((current) => ({ ...current, enabled: !current.enabled }))}
+                        aria-pressed={eventSchedule.enabled}
+                        aria-label="Limit to set hours"
+                      >
+                        {eventSchedule.enabled ? "On" : "Off"}
+                      </button>
+                    </div>
+                    {eventSchedule.enabled ? (
+                      <>
+                        <div className="libraries-event-checkbox-row" style={{ flexWrap: "wrap" }}>
+                          {EVENT_SCHEDULE_DAYS.map((day) => (
+                            <label key={day.key} className="libraries-event-checkbox-row">
+                              <input
+                                type="checkbox"
+                                checked={eventSchedule.days.includes(day.key)}
+                                onChange={(event) =>
+                                  setEventSchedule((current) => ({
+                                    ...current,
+                                    days: event.target.checked
+                                      ? [...current.days, day.key]
+                                      : current.days.filter((item) => item !== day.key)
+                                  }))
+                                }
+                              />
+                              {day.label}
+                            </label>
+                          ))}
+                        </div>
+                        <div className="libraries-event-action-row">
+                          <span>From</span>
+                          <input
+                            type="time"
+                            step={900}
+                            className="libraries-event-input"
+                            aria-label="From"
+                            value={eventSchedule.from}
+                            onChange={(event) => setEventSchedule((current) => ({ ...current, from: event.target.value }))}
+                          />
+                          <span>to</span>
+                          <input
+                            type="time"
+                            step={900}
+                            className="libraries-event-input"
+                            aria-label="To"
+                            value={eventSchedule.to}
+                            onChange={(event) => setEventSchedule((current) => ({ ...current, to: event.target.value }))}
+                          />
+                        </div>
+                        <div className="libraries-event-helper">
+                          Counted in steps of 15 minutes, in your time zone. An end before the start runs past midnight.
+                        </div>
+                      </>
+                    ) : null}
+                  </div>
+                ) : null}
 
                 <div className="libraries-event-section">
                   <div className="libraries-event-section-title">Record</div>

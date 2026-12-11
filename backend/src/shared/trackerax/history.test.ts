@@ -102,13 +102,17 @@ describe("settings from Vivi", () => {
   it("follows the assets chosen on an alert, as the page saves them", () => {
     expect(monitoredNames(truck, source({ selectedAssets: ["Truck One - UA 1"] }))).toEqual(["Ignition On"]);
     expect(monitoredNames(truck, source({ selectedAssets: ["Truck Two - UA 2"] }))).toEqual([]);
-    expect(monitoredNames(truck, source({ site: "Other site" }))).toEqual([]);
+    expect(monitoredNames(truck, source({ site: "Other site", selectedAssets: ["Truck One - UA 1"] }))).toEqual([]);
+  });
+
+  it("never takes a binding that names no asset: it belongs to another configuration group", () => {
+    for (const binding of [{}, { selectedAssets: [] }, { selectedAssets: [""] }, { sendFor: "Drivers" }]) expect(monitoredNames(truck, source(binding))).toEqual([]);
   });
 
   it("never watches a location of another database or site", () => {
     const location = (geofenceId: number, tenant: string, site: string) => ({ id: geofenceId, name: "Yard", area: "CIRCLE (0.3 32.5, 100)", attributes: { viviTenantId: tenant, viviSite: site } });
     const alert = { type: "geofenceEnter", description: "Yard entered", attributes: { viviLocationAlertId: "a1", viviTenantId: "a:b:c", viviSite: "Depot", viviConfig: JSON.stringify({ parameters: { selectedLocations: ["Yard"] } }) } };
-    const attached = [{ site: "Depot", sendFor: "Drivers", monitoredEvents: ["Yard entered"] }];
+    const attached = [{ site: "Depot", selectedAssets: ["Truck One - UA 1"], monitoredEvents: ["Yard entered"] }];
     const wanted = (geofences: object[], notificationBindings: object[] = attached) => desiredStreamaxSettings(truck, {
       tenantId: "a:b:c", groups: [], notificationBindings, locationBindings: [], library: [], traccarNotifications: [alert], traccarGeofences: geofences, kphPerUnit: 1
     }).areas.map((area) => area.id);

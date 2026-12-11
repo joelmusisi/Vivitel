@@ -1,17 +1,28 @@
 import { describe, expect, it } from "vitest";
+import { readEventSchedule } from "../utils/eventSchedule";
 import {
   VIVI_CAMERA_ALARM_NOTIFICATION_NAMES,
   ensureSiteTraccarDefaultNotifications,
+  isViviCameraAlarmNotification,
+  normalizeNotificationLibraryRow,
   notificationRows
 } from "./notificationLibrary";
 
 describe("VIVI camera alarm notifications", () => {
-  it("are in the bundled library, available, with video capture on", () => {
+  it("are in the bundled library, available, without conditions, filmed unless a video would show nothing", () => {
+    const notFilmed = VIVI_CAMERA_ALARM_NOTIFICATION_NAMES.filter(
+      (name) => !notificationRows.find((item) => item.description === name)?.notificationVideo?.enabled
+    );
+    expect(notFilmed).toEqual([
+      "VIVI Driver Camera Photo", "VIVI Traffic Sign Recognition", "VIVI Road Camera Photo", "VIVI Camera Covered",
+      "VIVI Storage Fault", "VIVI Storage Almost Full", "VIVI Video Equipment Fault"
+    ]);
     for (const name of VIVI_CAMERA_ALARM_NOTIFICATION_NAMES) {
       const row = notificationRows.find((item) => item.description === name);
       expect(row, name).toBeDefined();
       expect(row?.availability).toBe("Available");
-      expect(row?.notificationVideo?.enabled).toBe(true);
+      expect(row?.parameters?.conditions ?? [], name).toEqual([]);
+      expect(isViviCameraAlarmNotification(name)).toBe(true);
     }
     expect(notificationRows.some((row) => row.description === "VIVI Phone Distraction")).toBe(true);
   });
@@ -37,5 +48,18 @@ describe("VIVI camera alarm notifications", () => {
     const row = items.find((item) => item.description === "VIVI Smoking");
     expect(row?.availability).toBe("Unavailable");
     expect(row?.notificationVideo?.enabled).toBe(false);
+  });
+
+  it("keep the chosen seconds, photo choice and hours when saved", () => {
+    const schedule = { enabled: true, days: ["monday"], from: "18:00", to: "06:00", offsetMinutes: 180 };
+    const row = normalizeNotificationLibraryRow({
+      description: "VIVI Smoking", type: "System", availability: "Available",
+      notificationVideo: { enabled: true, beforeSeconds: 15, afterSeconds: 20, media: "video" },
+      parameters: { conditions: [], schedule }
+    });
+    expect(row?.notificationVideo).toMatchObject({ beforeSeconds: 15, afterSeconds: 20, media: "video" });
+    expect(row?.parameters?.schedule).toEqual(schedule);
+    expect(readEventSchedule(schedule)).toEqual({ enabled: true, days: ["monday"], from: "18:00", to: "06:00" });
+    expect(readEventSchedule(undefined).enabled).toBe(false);
   });
 });

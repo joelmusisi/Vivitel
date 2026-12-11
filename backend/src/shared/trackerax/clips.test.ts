@@ -27,7 +27,7 @@ const everything = (tenantId = "a:b:c") => store(tenantId).between(0, NOW * 2);
 
 const source = (library: object[] = [], monitoredEvents: string[] = []): SettingsSource => ({
   tenantId: "a:b:c", groups: [], locationBindings: [], traccarNotifications: [], traccarGeofences: [], kphPerUnit: 1,
-  notificationBindings: [{ id: "n", name: "n", site: "Depot", sendFor: "Drivers", monitoredEvents }], library: library as any
+  notificationBindings: [{ id: "n", name: "n", site: "Depot", selectedAssets: ["ABC 123"], monitoredEvents }], library: library as any
 });
 const asset = { id: "truck-1", site: "Depot", registration: "ABC 123", imei: "X1", platformDeviceId: "42", platformImei: "X1", devicePlatform: "streamax", channelCount: 3 };
 

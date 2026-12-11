@@ -28,8 +28,12 @@ export interface NotificationRow {
     afterSeconds?: number;
     durationSeconds?: number;
     views?: string[];
+    /** "photo_video" (default) also keeps a photo of the event. */
+    media?: "photo_video" | "video";
   };
   parameters?: {
+    /** Hours in which a camera may raise the event; always while off. `offsetMinutes` is the UTC offset they were set in. */
+    schedule?: { enabled?: boolean; days?: string[]; from?: string; to?: string; offsetMinutes?: number };
     conditions?: Array<{
       id: number;
       field: string;
@@ -684,6 +688,10 @@ export const VIVI_CAMERA_ALARM_NOTIFICATION_NAMES = [
   "VIVI No Mask",
   "VIVI Infrared Blocked",
   "VIVI Device Disconnected",
+  "VIVI Abnormal Driver",
+  "VIVI Driver Change",
+  "VIVI Driver Not Identified",
+  "VIVI Driver Camera Photo",
   // ADAS
   "VIVI Lane Departure Warning",
   "VIVI Forward Collision Warning",
@@ -691,14 +699,42 @@ export const VIVI_CAMERA_ALARM_NOTIFICATION_NAMES = [
   "VIVI Headway Monitoring Warning",
   "VIVI Pedestrian Collision Warning",
   "VIVI Rolling Stop",
+  "VIVI Frequent Lane Change",
+  "VIVI Obstacle Detected",
+  "VIVI Traffic Sign Recognition",
+  "VIVI Road Camera Photo",
   // BSD
   "VIVI Right Blind Spot Detection",
   "VIVI Left Blind Spot Detection",
   "VIVI Front Blind Area",
   "VIVI Rear Blind Spot",
   // Video
-  "VIVI Video Loss"
+  "VIVI Video Loss",
+  "VIVI Camera Covered",
+  "VIVI Abnormal Driving",
+  "VIVI Passenger Overload",
+  "VIVI Impact",
+  "VIVI Storage Fault",
+  "VIVI Storage Almost Full",
+  "VIVI Video Equipment Fault"
 ] as const;
+
+/** Faults of the camera itself, photos, and signs it merely read: a video of them shows nothing and costs SIM data. */
+const VIVI_CAMERA_ALARMS_WITHOUT_VIDEO = new Set<string>([
+  "VIVI Driver Camera Photo",
+  "VIVI Road Camera Photo",
+  "VIVI Traffic Sign Recognition",
+  "VIVI Camera Covered",
+  "VIVI Storage Fault",
+  "VIVI Storage Almost Full",
+  "VIVI Video Equipment Fault"
+]);
+
+/** The camera decides by itself when this happens: there is no condition to set. */
+export function isViviCameraAlarmNotification(description: string): boolean {
+  const key = notificationKey(description);
+  return VIVI_CAMERA_ALARM_NOTIFICATION_NAMES.some((name) => notificationKey(name) === key);
+}
 
 const VIVI_CAMERA_ALARM_VIDEO = { enabled: true, beforeSeconds: 10, afterSeconds: 10 } as const;
 
@@ -708,7 +744,7 @@ export function buildViviCameraAlarmNotificationRows(): NotificationRow[] {
       description,
       type: "System",
       availability: "Available",
-      notificationVideo: { ...VIVI_CAMERA_ALARM_VIDEO }
+      notificationVideo: { ...VIVI_CAMERA_ALARM_VIDEO, enabled: !VIVI_CAMERA_ALARMS_WITHOUT_VIDEO.has(description) }
     })
   );
 }
@@ -1715,7 +1751,8 @@ const normalizeNotificationRow = (row: NotificationRow): NotificationRow => {
       durationSeconds:
         (Number.isFinite(beforeSeconds) ? beforeSeconds : DEFAULT_NOTIFICATION_VIDEO_WINDOW.beforeSeconds)
         + (Number.isFinite(afterSeconds) ? afterSeconds : DEFAULT_NOTIFICATION_VIDEO_WINDOW.afterSeconds),
-      views
+      views,
+      ...(row.notificationVideo?.media === "video" ? { media: "video" as const } : {})
     }
   };
 };

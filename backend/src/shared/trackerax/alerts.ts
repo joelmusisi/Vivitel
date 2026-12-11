@@ -11,6 +11,20 @@ const normalize = (value: unknown) => String(value ?? "").toLowerCase().replace(
 
 /** Events without a setting, by name. First match wins. Events with a limit take it from the notification library. */
 const ALERT_TYPES: Array<[RegExp, string | null]> = [
+  // Camera events of the notification library, by their full name.
+  [/^vivi passenger overload$/, "video_passenger_overload"],
+  [/^vivi abnormal driver$/, "dms_driver_abnormal"],
+  [/^vivi abnormal driving$/, "video_abnormal_driving"],
+  [/^vivi driver change$/, "dms_driver_change"],
+  [/^vivi driver not identified$/, "dms_auth_failed"],
+  [/^vivi driver camera photo$/, "dms_auto_capture"],
+  [/^vivi road camera photo$/, "adas_active_capture"],
+  [/^vivi frequent lane change$/, "adas_flc"],
+  [/^vivi obstacle detected$/, "adas_obstacle"],
+  [/^vivi traffic sign recognition$/, "adas_road_sign_event"],
+  [/^vivi storage fault$/, "video_storage_fault"],
+  [/^vivi storage almost full$/, "video_storage_threshold"],
+  [/^vivi video equipment fault$/, "video_equipment_fault"],
   [/cancel|passenger|parked/, null],
   // The camera alarm of this name compares the speed with the road sign it read.
   [/^vivi overspeed$|speed sign|road sign/, "adas_road_sign_overrun"],
@@ -42,7 +56,10 @@ export const streamaxAlertType = (eventName: unknown): string | null => {
 };
 
 /** Seconds of video to keep around an event. Without a channel the platform takes the camera that saw it. */
-export type StreamaxVideo = { before: number; after: number; channel?: number };
+export type StreamaxVideo = { before: number; after: number; channel?: number; /** Without a photo of the event. */ media?: "video" };
+
+/** Quarter hours of each weekday in which an alert may fire, as the platform writes them: { monday: ["08:00", …] }. */
+export type StreamaxSchedule = Record<string, string[]>;
 
 /**
  * What the camera notices by itself, with the name people see. Its clips are kept even when nobody is told about the
@@ -55,23 +72,26 @@ export const CAMERA_EVENTS: Record<string, string> = {
   dms_distracted: "VIVI Distraction",
   dms_seatbelt: "VIVI Seatbelt",
   dms_driver_absent: "VIVI No Driver",
-  dms_driver_abnormal: "Abnormal driver behaviour",
+  dms_driver_abnormal: "VIVI Abnormal Driver",
   dms_ir_sunglasses: "VIVI Infrared Blocked",
-  dms_auto_capture: "Driver camera photo",
+  dms_auto_capture: "VIVI Driver Camera Photo",
+  dms_driver_change: "VIVI Driver Change",
+  dms_auth_failed: "VIVI Driver Not Identified",
   adas_ldw: "VIVI Lane Departure Warning",
   adas_fcw: "VIVI Forward Collision Warning",
   adas_hmw: "VIVI Headway Monitoring Warning",
   adas_pcw: "VIVI Pedestrian Collision Warning",
-  adas_flc: "Frequent lane change",
-  adas_obstacle: "Obstacle ahead",
-  adas_road_sign_overrun: "Ai: Speed sign overspeeding",
-  adas_active_capture: "Road camera photo",
+  adas_flc: "VIVI Frequent Lane Change",
+  adas_obstacle: "VIVI Obstacle Detected",
+  adas_road_sign_overrun: "VIVI Overspeed",
+  adas_active_capture: "VIVI Road Camera Photo",
   bsd_rear: "VIVI Rear Blind Spot",
   bsd_left_rear: "VIVI Left Blind Spot Detection",
   bsd_right_rear: "VIVI Right Blind Spot Detection",
-  video_abnormal_driving: "Abnormal driving",
-  accident: "Impact Detect",
-  sos: "Panic button"
+  video_abnormal_driving: "VIVI Abnormal Driving",
+  video_passenger_overload: "VIVI Passenger Overload",
+  accident: "VIVI Impact",
+  sos: "Panic Alert"
 };
 export const CAMERA_EVENT_VIDEO: StreamaxVideo = { before: 10, after: 10 };
 
@@ -91,6 +111,8 @@ export type StreamaxAlertSpec = {
   /** Channels of a location alert, which is not a notification library row. */
   delivery?: { email: boolean; inApp: boolean; sms: boolean };
   video?: StreamaxVideo;
+  /** Only fires in these hours; always without it. */
+  schedule?: StreamaxSchedule;
   /** Only there for its video: nobody chose it, so nobody has to hear that the platform refused it. */
   cameraDefault?: boolean;
 };
@@ -98,8 +120,51 @@ export type StreamaxAlertSpec = {
 const mergeVideo = (a: StreamaxVideo | undefined, b: StreamaxVideo | undefined): StreamaxVideo | undefined => {
   if (!a || !b) return a ?? b;
   const channel = a.channel === b.channel ? a.channel : a.channel === undefined || b.channel === undefined ? a.channel ?? b.channel : 0;
-  return { before: Math.max(a.before, b.before), after: Math.max(a.after, b.after), ...(channel === undefined ? {} : { channel }) };
+  return { before: Math.max(a.before, b.before), after: Math.max(a.after, b.after), ...(channel === undefined ? {} : { channel }), ...(a.media && b.media ? { media: a.media } : {}) };
 };
+
+/** One alert for two notifications fires whenever either of them may. */
+const mergeSchedule = (a: StreamaxSchedule | undefined, b: StreamaxSchedule | undefined): StreamaxSchedule | undefined => {
+  if (!a || !b) return undefined;
+  return Object.fromEntries(WEEKDAYS.flatMap((day) => {
+    const slots = [...new Set([...(a[day] ?? []), ...(b[day] ?? [])])].sort();
+    return slots.length ? [[day, slots]] : [];
+  }));
+};
+
+const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+const DAY_MINUTES = 24 * 60;
+
+/**
+ * The hours of a notification in the platform's quarter hours and the account's time zone; undefined = always.
+ * `offsetMinutes` is the UTC offset of the person who set them. An end before the start runs past midnight.
+ */
+export function streamaxSchedule(value: unknown, accountOffsetMinutes: number): StreamaxSchedule | undefined {
+  const schedule = (value && typeof value === "object" ? value : {}) as { enabled?: unknown; days?: unknown; from?: unknown; to?: unknown; offsetMinutes?: unknown };
+  const minutesOf = (time: unknown) => {
+    const match = String(time ?? "").match(/^([01]\d|2[0-3]):([0-5]\d)$/);
+    return match ? Number(match[1]) * 60 + Number(match[2]) : NaN;
+  };
+  const from = minutesOf(schedule.from);
+  const to = minutesOf(schedule.to);
+  const days = (Array.isArray(schedule.days) ? schedule.days : []).map((day) => WEEKDAYS.indexOf(String(day).toLowerCase())).filter((day) => day >= 0);
+  if (schedule.enabled !== true || !days.length || !Number.isFinite(from) || !Number.isFinite(to)) return undefined;
+  const shift = accountOffsetMinutes - (Number(schedule.offsetMinutes) || 0);
+  const start = Math.floor(from / 15) * 15;
+  const end = Math.ceil((to > from ? to : to + DAY_MINUTES) / 15) * 15;
+  const slots = new Map<number, Set<string>>();
+  for (const day of days) {
+    for (let at = start; at < end; at += 15) {
+      const week = 7 * DAY_MINUTES;
+      const minute = (((day * DAY_MINUTES + at + shift) % week) + week) % week;
+      const inDay = Math.floor((minute % DAY_MINUTES) / 15) * 15;
+      const time = `${String(Math.floor(inDay / 60)).padStart(2, "0")}:${String(inDay % 60).padStart(2, "0")}`;
+      const weekday = Math.floor(minute / DAY_MINUTES);
+      slots.set(weekday, (slots.get(weekday) ?? new Set()).add(time));
+    }
+  }
+  return Object.fromEntries([...slots].sort(([a], [b]) => a - b).map(([day, times]) => [WEEKDAYS[day], [...times].sort()]));
+}
 
 export const slug = (value: unknown) => normalize(value).replace(/ /g, "-").slice(0, 60);
 const minutes = (ms: number, fallback: number) => Math.max(1, Math.round(ms / 60_000) || fallback);
@@ -167,6 +232,9 @@ export function mergeAlertSpecs(specs: StreamaxAlertSpec[]): StreamaxAlertSpec[]
       // A chosen notification decides its own video; a camera default only fills in when none was set.
       const video = spec.cameraDefault ? same.video ?? spec.video : mergeVideo(same.video, spec.video);
       if (video) same.video = video;
+      const schedule = mergeSchedule(same.schedule, spec.schedule);
+      if (schedule) same.schedule = schedule;
+      else delete same.schedule;
       if (!spec.cameraDefault) delete same.cameraDefault;
     } else out.push({ ...spec, names: [...spec.names] });
   }
@@ -195,12 +263,26 @@ const videoFields = (video: StreamaxVideo | undefined): Record<string, unknown> 
   video
     ? {
         download_video: 1,
-        media_type: "photo_video",
+        media_type: video.media ?? "photo_video",
         video_seconds_before: video.before,
         video_seconds_after: video.after,
         ...(video.channel === undefined ? {} : { video_channel: video.channel })
       }
     : { download_video: 0 };
+
+/** The same hours, however the platform orders them. */
+const scheduleKey = (value: unknown) => {
+  let schedules = value;
+  if (typeof schedules === "string") {
+    try {
+      schedules = JSON.parse(schedules);
+    } catch {
+      return "";
+    }
+  }
+  const days = (schedules && typeof schedules === "object" ? schedules : {}) as Record<string, unknown>;
+  return JSON.stringify(WEEKDAYS.map((day) => (Array.isArray(days[day]) ? [...(days[day] as unknown[])].map(String).sort() : [])));
+};
 
 export type AlertSyncResult = { applied: string[]; refused: string[] };
 
@@ -229,7 +311,7 @@ export async function applyStreamaxAlerts(
     }
     const name = alertName(deviceId, spec.key);
     // No "notifications": people are told by Vivi, never by the platform behind it.
-    wanted.set(name, { key: spec.key, payload: { name, type: spec.type, active: 1, devices: [Number(deviceId)], ...spec.fields, ...area, ...videoFields(spec.video) } });
+    wanted.set(name, { key: spec.key, payload: { name, type: spec.type, active: 1, devices: [Number(deviceId)], ...spec.fields, ...area, ...videoFields(spec.video), ...(spec.schedule ? { schedule: 1, schedules: spec.schedule } : {}) } });
   }
 
   const write = async (key: string, path: "/add_alert" | "/edit_alert", payload: Record<string, unknown>): Promise<boolean> => {
@@ -260,8 +342,10 @@ export async function applyStreamaxAlerts(
       if (on) await switchTo(0);
       continue;
     }
-    const { name: _name, type: _type, active: _active, devices: _devices, ...settings } = want.payload;
-    const changed = Object.entries(settings).some(([field, value]) =>
+    // Hours that were taken off the notification must not keep limiting its alert.
+    if (!want.payload.schedules && Number(alert.schedule) === 1) want.payload.schedule = 0;
+    const { name: _name, type: _type, active: _active, devices: _devices, schedules, ...settings } = want.payload;
+    const changed = (schedules !== undefined && scheduleKey(schedules) !== scheduleKey(alert.schedules)) || Object.entries(settings).some(([field, value]) =>
       Array.isArray(value)
         ? JSON.stringify(idsOf(alert[field])) !== JSON.stringify(value)
         : typeof value === "string" ? String(alert[field] ?? "") !== value : Number(alert[field] ?? 0) !== value

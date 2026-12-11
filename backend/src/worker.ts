@@ -180,7 +180,7 @@ import { commissionStreamaxDevice, findStreamaxDevice, readStreamaxChannels, rel
 import { EVENT_WINDOW_MS, sendStreamaxEventAlerts, type EventCursor, type LinkedTenantAsset } from "./shared/trackerax/eventAlerts";
 import { isStreamaxHistoryId, loadStreamaxEvents, loadStreamaxPositions, readAccountSetup } from "./shared/trackerax/history";
 import { answerStreamaxHistory, answerStreamaxProxy, type StreamaxProxyDeps } from "./shared/trackerax/proxy";
-import { desiredStreamaxSettings, libraryVideo, readSettingsState, settingsStateKey, syncStreamaxSettings, viewChannels, type SettingsSource } from "./shared/trackerax/settings";
+import { acceptedBeforeRecords, compiledSettingsKey, desiredStreamaxSettings, libraryVideo, NOTHING_COMPILED, readCompiledSettings, readSettingsState, settingsOrder, settingsStateKey, syncStreamaxSettings, viewChannels, type CompiledSettings, type SettingsSource } from "./shared/trackerax/settings";
 import { slug } from "./shared/trackerax/alerts";
 import { TrackeraxError, trackeraxMedia, trackeraxTakePhoto } from "./shared/trackerax/client";
 import { loadTrackeraxPositions } from "./shared/trackerax/devices";
@@ -2867,7 +2867,9 @@ async function routeCommissionRequest(
   // notification binding to the device now. A failure fails the compile, so it is never silent.
   const config = readTrackeraxConfig(env);
   const bindingRef = String(group?.notificationBinding ?? "").trim();
-  if (registration?.streamaxDeviceId && config) {
+  // Starting the intercom uses the same request, but compiles nothing.
+  const intercomOnly = isRecordObject(body?.payload) && Boolean((body!.payload as Record<string, unknown>).intercom);
+  if (registration?.streamaxDeviceId && config && !intercomOnly) {
     const site = String(asset.site ?? "").trim();
     const deviceId = registration.streamaxDeviceId;
     try {
@@ -2877,12 +2879,15 @@ async function routeCommissionRequest(
         return badRequest("The notification binding could not be read. Compile again.", 502);
       }
       const state = readSettingsState(await env.ViviTEL.get(settingsStateKey(tenantId)));
-      await syncStreamaxSettings(config, deviceId, desiredStreamaxSettings(asset, source), state, true);
+      const desired = desiredStreamaxSettings(asset, source);
+      await syncStreamaxSettings(config, deviceId, desired, state, true);
+      const compiled: CompiledSettings = { assetId: String(asset.id ?? "").trim(), atMs: Date.now(), desired };
+      await env.ViviTEL.put(compiledSettingsKey(tenantId, deviceId), JSON.stringify(compiled));
       await env.ViviTEL.put(settingsStateKey(tenantId), JSON.stringify(state));
       registration.notApplied = state.devices[deviceId].notApplied;
     } catch (error) {
-      // Without a notification binding nobody is waiting for this: the next scheduled run sends the rest.
-      if (bindingRef) return badRequest(`The notifications were not applied to this device. ${errorText(error, "Compile again.")}`, 502);
+      // Only a compile sends settings, so a failed one is always said.
+      return badRequest(`The notifications were not applied to this device. ${errorText(error, "Compile again.")}`, 502);
     }
   }
   return registration;
@@ -2969,7 +2974,8 @@ async function loadStreamaxSettingsSource(
       traccarNotifications,
       traccarGeofences,
       library: await libraries.get(site)!,
-      kphPerUnit: setup.kphPerUnit
+      kphPerUnit: setup.kphPerUnit,
+      accountOffsetMinutes: setup.offsetMinutes
     };
   };
 }
@@ -2982,7 +2988,7 @@ const STREAMAX_SYNC_PER_RUN = 5;
 const STREAMAX_EVENT_CURSOR = "platform:streamax:event-cursor";
 
 /**
- * Every two minutes, for all linked Streamax devices: send settings that changed, then tell people about new events,
+ * Every two minutes, for all linked Streamax devices: bring them to what was compiled to them, then tell people about new events,
  * from the platform's own alerts and from Vivi's rules on the positions.
  */
 async function runStreamaxAlerts(env: Env) {
@@ -3003,18 +3009,31 @@ async function runStreamaxAlerts(env: Env) {
       if (!assets.length) continue;
       const settings = readSettingsState(await tenantEnv.ViviTEL.get(settingsStateKey(tenantId)));
       for (const asset of assets) owners.set(String(asset.platformDeviceId).trim(), { tenantId, env: tenantEnv, asset, settings });
-      const settingsFor = await loadStreamaxSettingsSource(tenantEnv, tenantId, config);
+      const groups = await listEntitiesFromVps(tenantEnv, "configuration_groups", tenantId);
+      // Unreadable groups must not look like "nothing was compiled".
+      if (!groups) throw new Error("The configuration groups could not be read.");
+      let source: ReturnType<typeof loadStreamaxSettingsSource> | null = null;
+      const settingsFor = async (site: string) => (await (source ??= loadStreamaxSettingsSource(tenantEnv, tenantId, config)))(site);
       let changed = false;
-      for (const asset of assets) {
+      for (const asset of settingsOrder(assets, (row) => String(row.platformDeviceId).trim(), settings)) {
         if (budget <= 0) break;
         try {
-          const desired = desiredStreamaxSettings(asset, await settingsFor(String(asset.site ?? "").trim()));
-          if (!(await syncStreamaxSettings(config, String(asset.platformDeviceId).trim(), desired, settings, false))) continue;
+          const deviceId = String(asset.platformDeviceId).trim();
+          const key = compiledSettingsKey(tenantId, deviceId);
+          let compiled = readCompiledSettings(await tenantEnv.ViviTEL.get(key), asset);
+          if (!compiled && acceptedBeforeRecords(asset, groups)) {
+            compiled = { assetId: String(asset.id ?? "").trim(), atMs: Date.now(), desired: desiredStreamaxSettings(asset, await settingsFor(String(asset.site ?? "").trim())) };
+            await tenantEnv.ViviTEL.put(key, JSON.stringify(compiled));
+          }
+          // Never compiled: whatever an earlier version sent by itself is switched off.
+          if (!(await syncStreamaxSettings(config, deviceId, compiled?.desired ?? NOTHING_COMPILED, settings, false))) continue;
           budget -= 1;
           changed = true;
         } catch (error) {
-          // Tried again in the next run.
+          // Tried again in a later run, after the devices that still wait for their first turn.
           budget -= 1;
+          settings.failed = { ...settings.failed, [String(asset.platformDeviceId).trim()]: Date.now() };
+          changed = true;
           console.warn("Streamax settings failed:", errorText(error, "unknown"));
         }
       }

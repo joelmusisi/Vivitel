@@ -3,7 +3,7 @@ import { resolveUserAlertDeliveryFromPayload } from "../notificationAlertDeliver
 import { siteScopesMatch } from "../scopeIsolation";
 import { isServerEvaluatedLibraryRow, type ServerLibraryRow } from "../serverAlertRules";
 import { libraryNotificationIsAvailable, selectionIncludesAsset } from "../siteNotificationScope";
-import { applyStreamaxAlerts, CAMERA_EVENT_VIDEO, CAMERA_EVENTS, mergeAlertSpecs, slug, streamaxAlertFor, type StreamaxAlertSpec, type StreamaxVideo } from "./alerts";
+import { applyStreamaxAlerts, CAMERA_EVENT_VIDEO, CAMERA_EVENTS, mergeAlertSpecs, slug, streamaxAlertFor, streamaxSchedule, type StreamaxAlertSpec, type StreamaxVideo } from "./alerts";
 import type { TrackeraxCallOptions } from "./client";
 import { ensureStreamaxGeofences, type Area, type KnownAreas } from "./geofences";
 import type { TrackeraxConfig } from "./secrets";
@@ -27,6 +27,8 @@ export type SettingsSource = {
   traccarNotifications: Row[];
   traccarGeofences: Row[];
   kphPerUnit: number;
+  /** UTC offset of the platform account, for the hours of a notification. */
+  accountOffsetMinutes?: number;
 };
 
 const text = (value: unknown) => String(value ?? "").trim();
@@ -64,7 +66,7 @@ export function libraryVideo(row: unknown, channelCount: unknown): (StreamaxVide
   const channels = viewChannels(video.views, channelCount);
   // The platform takes one channel or all of them.
   const channel = channels.length === 1 ? channels[0] : channels.length ? 0 : undefined;
-  return { before, after: before + after > 0 ? after : 10, channels, ...(channel === undefined ? {} : { channel }) };
+  return { before, after: before + after > 0 ? after : 10, channels, ...(channel === undefined ? {} : { channel }), ...(video.media === "video" ? { media: "video" as const } : {}) };
 }
 
 const groupOf = (asset: Row, groups: Row[]) => {
@@ -72,12 +74,15 @@ const groupOf = (asset: Row, groups: Row[]) => {
   return ref ? groups.find((group) => (same(group.name, ref) || same(group.id, ref)) && siteScopesMatch(text(group.site), text(asset.site))) : undefined;
 };
 
-/** Notifications monitored for this asset: its group's binding and every alert on its site that includes it. */
+/** An alert or binding counts only when it names this asset. An empty list is "nobody in particular", not "every camera of the site". */
+const picksAsset = (selected: unknown, asset: Row) => Array.isArray(selected) && selected.some(text) && selectionIncludesAsset(selected, asset);
+
+/** Notifications set for this asset: its group's binding and every alert on its site that picks it. */
 export function monitoredNames(asset: Row, source: Pick<SettingsSource, "groups" | "notificationBindings">): string[] {
   const site = text(asset.site);
   const ref = text(groupOf(asset, source.groups)?.notificationBinding);
   const own = ref ? resolveBindingByRef(source.notificationBindings as any, ref, site) : null;
-  const bindings = source.notificationBindings.filter((binding) => siteScopesMatch(text(binding.site), site) && (same(binding.sendFor, "Drivers") || selectionIncludesAsset(binding.selectedAssets, asset)));
+  const bindings = source.notificationBindings.filter((binding) => siteScopesMatch(text(binding.site), site) && picksAsset(binding.selectedAssets, asset));
   const names = [own as Row | null, ...bindings].flatMap((binding) => (Array.isArray(binding?.monitoredEvents) ? binding!.monitoredEvents : [])).map(text).filter(Boolean);
   return names.filter((name, index) => names.findIndex((other) => same(other, name)) === index);
 }
@@ -121,7 +126,7 @@ export function desiredStreamaxSettings(asset: Row, source: SettingsSource): Des
     const name = text(row.description);
     locationAlertNames.add(name.toLowerCase());
     const config = parse(attrs.viviConfig)?.parameters ?? {};
-    const picked = same(config.assetMode, "individual") && selectionIncludesAsset(config.selectedAssets, asset);
+    const picked = same(config.assetMode, "individual") && picksAsset(config.selectedAssets, asset);
     if (!picked && !(attached.has(name.toLowerCase()) && includesSite(config.selectedAssets))) continue;
     const type = LOCATION_TYPES[text(row.type)];
     const chosen = (Array.isArray(config.selectedLocations) ? config.selectedLocations : []).map(findLocation).filter(Boolean) as Row[];
@@ -167,37 +172,78 @@ export function desiredStreamaxSettings(asset: Row, source: SettingsSource): Des
     return { ...spec, video: rest };
   };
 
+  const withSchedule = (spec: StreamaxAlertSpec, row: ServerLibraryRow | undefined): StreamaxAlertSpec => {
+    const schedule = streamaxSchedule((row as Row | undefined)?.parameters?.schedule, source.accountOffsetMinutes ?? 0);
+    return schedule ? { ...spec, schedule } : spec;
+  };
+
   for (const name of monitoredNames(asset, source)) {
     if (locationAlertNames.has(name.toLowerCase())) continue;
     const row = source.library.find((item) => same(item.description, name));
     if (row && !libraryNotificationIsAvailable([row], name)) continue;
     const entry = /^geofence entered$/i.test(name) ? "geofence_in" : /^geofence exited$/i.test(name) ? "geofence_out" : "";
     if (entry && zones.length) {
-      specs.push(withVideo({ key: `${entry}:zones`, type: entry, fields: {}, names: [name], locations: watch(zones) }, row));
+      specs.push(withSchedule(withVideo({ key: `${entry}:zones`, type: entry, fields: {}, names: [name], locations: watch(zones) }, row), row));
       continue;
     }
     if (/^speed limit exceeded$/i.test(name) && specs.some((spec) => spec.key.startsWith("overspeed:zone-"))) continue;
     const spec = streamaxAlertFor(name, row, source.kphPerUnit);
-    if (spec) specs.push(withVideo(spec, row));
+    if (spec) specs.push(withSchedule(withVideo(spec, row), row));
     // Vivi checks every other rule with conditions itself, on the positions it reads.
     else if (!row || !isServerEvaluatedLibraryRow(row)) notApplied.push(name);
   }
   return { specs: mergeAlertSpecs(specs), areas: [...areas.values()], notApplied: [...new Set(notApplied)] };
 }
 
+/**
+ * What a user compiled to a camera. Only this is ever sent to it: an edited binding or alert waits for the next
+ * compile. Kept apart from the state below, which the scheduled job rewrites as a whole.
+ */
+export type CompiledSettings = { assetId: string; atMs: number; desired: DesiredSettings };
+
+export const compiledSettingsKey = (tenantId: string, deviceId: string) => `platform:streamax:compiled:tenant:${tenantId}:device:${deviceId}`;
+
+/** The compiled settings of this asset, or null: another asset that had the device before does not count. */
+export function readCompiledSettings(raw: string | null | undefined, asset: Row): CompiledSettings | null {
+  const value = parse(raw) as CompiledSettings | null;
+  return value && value.assetId === text(asset.id) && Array.isArray(value.desired?.specs) ? value : null;
+}
+
+/** For compiles from before these were kept: the asset's group says this device accepted its configuration. */
+export function acceptedBeforeRecords(asset: Row, groups: Row[]): boolean {
+  const rows = groupOf(asset, groups)?.compileAcceptance?.assets;
+  return Array.isArray(rows) && rows.some((row: Row) => row?.accepted === true && text(row.imei) && same(row.imei, asset.imei));
+}
+
+export const NOTHING_COMPILED: DesiredSettings = { specs: [], areas: [], notApplied: [] };
+
 export type DeviceSettingsState = {
   /** Fingerprint of what was last applied. */
   signature: string;
   specs: StreamaxAlertSpec[];
   notApplied: string[];
+  /** When the platform last took them. */
+  appliedAtMs?: number;
 };
-export type StreamaxSettingsState = { devices: Record<string, DeviceSettingsState>; areas: KnownAreas };
+export type StreamaxSettingsState = {
+  devices: Record<string, DeviceSettingsState>;
+  areas: KnownAreas;
+  /** Devices whose settings failed, and when: they wait behind the others, so they never keep them from their turn. */
+  failed?: Record<string, number>;
+};
+
+/** Unchanged settings are compared with the platform this often, which puts back an alert removed or changed there. */
+export const SETTINGS_RECHECK_MS = 6 * 60 * 60_000;
+
+/** Devices in the order to bring up to date: those that failed come last, the one that waited longest first. */
+export const settingsOrder = <T>(assets: T[], deviceId: (asset: T) => string, state: StreamaxSettingsState): T[] =>
+  [...assets].sort((a, b) => (state.failed?.[deviceId(a)] ?? 0) - (state.failed?.[deviceId(b)] ?? 0));
 
 export const settingsStateKey = (tenantId: string) => `platform:streamax:settings:tenant:${tenantId}`;
 
 export function readSettingsState(raw: string | null | undefined): StreamaxSettingsState {
   const state = parse(raw) as Partial<StreamaxSettingsState> | null;
-  return { devices: state?.devices ?? {}, areas: state?.areas ?? {} };
+  return { devices: state?.devices ?? {}, areas: state?.areas ?? {}, ...(state?.failed ? { failed: state.failed } : {}) };
 }
 
 async function fingerprint(value: unknown) {
@@ -216,12 +262,15 @@ export async function syncStreamaxSettings(
   options?: TrackeraxCallOptions
 ): Promise<boolean> {
   const signature = await fingerprint([desired.specs, desired.areas, desired.notApplied]);
-  if (!force && state.devices[deviceId]?.signature === signature) return false;
+  const last = state.devices[deviceId];
+  const now = Date.now();
+  if (!force && last?.signature === signature && now - (last.appliedAtMs ?? 0) < SETTINGS_RECHECK_MS) return false;
   const { ids, known } = await ensureStreamaxGeofences(config, desired.areas, state.areas, options);
   state.areas = known;
   const { refused } = await applyStreamaxAlerts(config, deviceId, desired.specs, ids, options);
   const specs = desired.specs.filter((spec) => !refused.includes(spec.key));
   const lost = desired.specs.filter((spec) => refused.includes(spec.key) && !spec.cameraDefault).flatMap((spec) => spec.names);
-  state.devices[deviceId] = { signature, specs, notApplied: [...new Set([...desired.notApplied, ...lost])] };
+  state.devices[deviceId] = { signature, specs, notApplied: [...new Set([...desired.notApplied, ...lost])], appliedAtMs: now };
+  if (state.failed) delete state.failed[deviceId];
   return true;
 }
