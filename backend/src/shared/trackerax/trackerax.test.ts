@@ -28,7 +28,7 @@ describe("settings", () => {
 
 describe("client", () => {
   it("only knows read calls and refuses anything else", async () => {
-    expect(TRACKERAX_READ_PATHS.every((path) => path.startsWith("/get_") || ["/devices_groups", "/edit_device_data", "/edit_setup_data"].includes(path))).toBe(true);
+    expect(TRACKERAX_READ_PATHS.every((path) => path.startsWith("/get_") || ["/devices_groups", "/edit_device_data", "/edit_setup_data", "/cameras/events"].includes(path))).toBe(true);
     expect(TRACKERAX_WRITE_PATHS).toEqual(["/add_device", "/devices_groups/store", "/add_alert", "/edit_alert", "/change_active_alert", "/add_geofence", "/edit_geofence", "/events/video_retry"]);
     let called = false;
     const fetchImpl: TrackeraxFetch = async () => {
