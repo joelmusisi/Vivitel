@@ -1,5 +1,6 @@
 import { CAMERA_EVENTS, EVENT_VIDEO_SECONDS, specsForEvent, type StreamaxAlertSpec } from "./alerts";
 import { trackeraxDevice, TrackeraxError, trackeraxGet, trackeraxMedia, trackeraxMediaPath, trackeraxPost, type TrackeraxCallOptions } from "./client";
+import { channelOfView, type CameraViews } from "./devices";
 import type { LinkedTenantAsset } from "./eventAlerts";
 import { fromAccountTime, readAccountSetup, toAccountTime, type AccountSetup, type StreamaxEvent } from "./history";
 import { movieResponse, recordPlayback, type PlaybackOptions } from "./playback";
@@ -423,6 +424,8 @@ export type ClipWork = {
   save?: (clip: Clip, file: Response) => Promise<{ storageKey: string; size: number; contentType: string }>;
   /** Plays the wanted seconds and stores them, instead of having the camera upload whole files. Needs `save`. */
   playback?: PlaybackOptions;
+  /** Camera channels per device. The platform refuses a channel that is not among them. */
+  views?: Map<string, CameraViews>;
   /** Told before the camera starts to play. */
   onPlaying?: (clip: Clip) => Promise<void>;
   now?: number;
@@ -670,7 +673,12 @@ export async function workOnClips(work: ClipWork, store: ClipStore, budget = { a
     }
     budget.asks -= 1;
     // Clips queued before the length was fixed at a few seconds still carry their old, longer window.
-    const wanted = clip.origin === "event" ? { ...clip, fromMs: clip.atMs - EVENT_VIDEO_SECONDS * 1000, toMs: clip.atMs + EVENT_VIDEO_SECONDS * 1000 } : clip;
+    const views = work.views?.get(clip.platformDeviceId);
+    if (clip.origin !== "event" && views?.channels.length && !views.channels.includes(clip.channel ?? 1)) {
+      await put(failed(clip, "This vehicle has no such camera view."));
+      continue;
+    }
+    const wanted = clip.origin === "event" ? { ...clip, channel: channelOfView(clip.channel ?? 1, views), fromMs: clip.atMs - EVENT_VIDEO_SECONDS * 1000, toMs: clip.atMs + EVENT_VIDEO_SECONDS * 1000 } : clip;
     await attempt(async () => {
       for (const next of await askCamera({ ...work, onPlaying: (playing) => store.put(playing) }, wanted)) await put(next);
     });

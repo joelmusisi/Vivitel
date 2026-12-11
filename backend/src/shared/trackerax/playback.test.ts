@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import Database from "better-sqlite3";
 import { beforeEach, describe, expect, it } from "vitest";
 import { clipStore, requestedClips, workOnClips, type ClipWork } from "./clips";
+import { channelOfView } from "./devices";
 import { resetStreamaxHistoryCaches } from "./history";
 import { movieBuilder, movieResponse, readPlaylist, recordPlayback } from "./playback";
 
@@ -137,6 +138,20 @@ describe("a clip in the gallery", () => {
     const saved = (await store().get(clip.id))!;
     expect(saved).toMatchObject({ status: "saved", storageKey: "k", contentType: "video/mp4" });
     expect(saved.playingUntilMs).toBeUndefined();
+  });
+
+  it("is filmed by the camera that has the wanted view on this vehicle", async () => {
+    const two = { channels: [1, 2], roles: {} };
+    expect([1, 2, 3].map((wanted) => channelOfView(wanted, two))).toEqual([1, 2, 2]);
+    expect(channelOfView(3, { channels: [1, 2, 4], roles: { 1: "front", 2: "driver", 4: "cabin" } })).toBe(2);
+    expect(channelOfView(3, { channels: [1, 2, 3], roles: {} })).toBe(3);
+    expect([channelOfView(3, undefined), channelOfView(3, { channels: [], roles: {} })]).toEqual([3, 3]);
+
+    const made = camera();
+    await store().put({ ...clip, channel: 5 });
+    await run(made, { views: new Map([["42", two]]) });
+    expect(made.asked).toEqual([]);
+    expect(await store().get(clip.id)).toMatchObject({ status: "failed", error: "This vehicle has no such camera view." });
   });
 
   it("waits while another run has the same camera playing", async () => {

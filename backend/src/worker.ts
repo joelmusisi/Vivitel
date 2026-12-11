@@ -183,7 +183,7 @@ import { answerStreamaxHistory, answerStreamaxProxy, type StreamaxProxyDeps } fr
 import { acceptedBeforeRecords, compiledSettingsKey, desiredStreamaxSettings, libraryVideo, NOTHING_COMPILED, readCompiledSettings, readSettingsState, settingsOrder, settingsStateKey, syncStreamaxSettings, viewChannels, type CompiledSettings, type SettingsSource } from "./shared/trackerax/settings";
 import { slug } from "./shared/trackerax/alerts";
 import { TrackeraxError, trackeraxMedia, trackeraxTakePhoto } from "./shared/trackerax/client";
-import { loadTrackeraxPositions } from "./shared/trackerax/devices";
+import { loadCameraViews, loadTrackeraxPositions } from "./shared/trackerax/devices";
 import { clipResponse, clipStore, collectCameraFiles, collectEventClips, loadGalleryEventIds, readVideoAccess, MAX_OPEN_REQUESTS, MAX_REQUEST_MS, readClipTicket, requestedClips, signClipTicket, takeTripStartSnaps, workOnClips, type Clip, type ClipWork, type TripState } from "./shared/trackerax/clips";
 import { openStreamaxLive, readLiveTicket, relayLiveMedia, signLiveTicket } from "./shared/trackerax/live";
 import { handleTrackeraxRequest } from "./shared/trackerax/handleRequest";
@@ -3244,12 +3244,16 @@ async function runStreamaxClips(env: Env) {
 
   const access = await readVideoAccess(config);
   if (access?.problems.length) console.warn("Camera video rights:", access.problems.join("; "));
+  const views = await loadCameraViews(config).catch(() => undefined);
+  const linked = [...(views ?? [])].filter(([deviceId]) => owners.has(deviceId));
+  if (linked.length) console.log("Camera channels:", linked.map(([deviceId, view]) => `${deviceId}=${view.channels.map((channel) => `${channel}${view.roles[channel] ? `:${view.roles[channel]}` : ""}`).join("+") || "?"}`).join(", "));
   const budget = { asks: 5, saves: 6 };
   for (const [tenantId, tenant] of tenants) {
     try {
       const work: ClipWork = {
         config,
         ...(access ? { mayDownload: access.mayDownload } : {}),
+        ...(views ? { views } : {}),
         owns: (clip) => String(tenant.assets.get(clip.assetId)?.platformDeviceId ?? "").trim() === clip.platformDeviceId,
         ...(b2ArchiveEnabled(env) ? { save: (clip: Clip, file: Response) => saveCameraFile(env, clip, file), playback: {} } : {})
       };

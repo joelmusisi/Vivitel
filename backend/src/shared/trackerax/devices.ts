@@ -146,3 +146,37 @@ export async function loadTrackeraxPositions(config: TrackeraxConfig, options?: 
   }
   return devices;
 }
+
+/** The camera channels of a vehicle and what each one sees (front, driver, cabin…), as set on the platform. */
+export type CameraViews = { channels: number[]; roles: Record<string, string> };
+
+export async function loadCameraViews(config: TrackeraxConfig, options?: TrackeraxCallOptions): Promise<Map<string, CameraViews>> {
+  const views = new Map<string, CameraViews>();
+  for (let page = 1; page <= 10; page += 1) {
+    const items = (await trackeraxGetMap(config, { page, limit: MAP_PAGE }, options)).flatMap((group) => {
+      const found = row(group).items;
+      return Array.isArray(found) ? found.map(row) : [];
+    });
+    const before = views.size;
+    for (const item of items) {
+      const data = row(item.device_data);
+      const listed = item.camera_channels ?? data.camera_channels;
+      const channels = (Array.isArray(listed) ? listed : []).map(Number).filter((channel) => Number.isInteger(channel) && channel >= 1 && channel <= 8);
+      const roles = Object.fromEntries(Object.entries(row(item.camera_channel_roles ?? data.camera_channel_roles)).map(([channel, role]) => [channel, String(role)]));
+      views.set(String(item.id ?? data.id ?? ""), { channels: [...new Set(channels)].sort((a, b) => a - b), roles });
+    }
+    if (items.length < MAP_PAGE || views.size === before) break;
+  }
+  return views;
+}
+
+/** The channel that shows the wanted view (1 road, 2 cabin, 3 driver) on this vehicle. */
+export function channelOfView(wanted: number, views: CameraViews | undefined): number {
+  if (!views?.channels.length) return wanted;
+  const roles = wanted === 1 ? ["front"] : wanted === 2 ? ["cabin", "driver"] : wanted === 3 ? ["driver", "cabin"] : [];
+  for (const role of roles) {
+    const channel = views.channels.find((entry) => views.roles[entry] === role);
+    if (channel) return channel;
+  }
+  return [...views.channels].reverse().find((channel) => channel <= wanted) ?? views.channels[0];
+}
