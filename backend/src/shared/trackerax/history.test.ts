@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { VIVITEL_TRIP_RULES } from "../traccarTrips";
 import { ensureStreamaxGeofences, parseArea } from "./geofences";
-import { fromAccountTime, resetStreamaxHistoryCaches, streamaxHistoryId, toAccountTime, parseHistory } from "./history";
+import { fromAccountTime, resetStreamaxHistoryCaches, streamaxHistoryId, streamaxTrips, toAccountTime, parseHistory } from "./history";
 import { answerStreamaxHistory, answerStreamaxProxy, type StreamaxProxyDeps } from "./proxy";
 import { desiredStreamaxSettings, monitoredNames, readSettingsState } from "./settings";
 
@@ -66,6 +66,21 @@ describe("Streamax history", () => {
     expect(trips[0]).toMatchObject({ deviceId: id, deviceName: "UA 1" });
     // Route and trips of one period are one question to the platform.
     expect(asked.filter((url) => url.pathname.endsWith("/get_history"))).toHaveLength(1);
+  });
+
+  it("builds trips from movement and the platform's odometer when ignition is on only a few positions", () => {
+    const setup = { offsetMinutes: 180, kphPerUnit: 1 };
+    // As T418 DVY on 11 Dec: ignition on a handful of positions, the odometer (metres) on all of them.
+    const row = (minute: number, speed: number, lat: number, odometer: number, extra: string[] = []) => ({
+      id: 5000 + minute, device_id: 42, raw_time: toAccountTime(Date.parse(FROM) + minute * 60_000, setup), speed, latitude: lat, longitude: 32.5,
+      other_arr: [`totaldistance: ${odometer}`, ...extra]
+    });
+    const drive = Array.from({ length: 21 }, (_, i) => row(10 + i, 50, 0.3 + i * 0.005, 1000 + i * 600));
+    const items = [row(0, 0, 0.3, 1000, ["ignition: false"]), ...drive, row(40, 0, 0.4, 13000), row(60, 0, 0.4, 13000, ["ignition: false"])];
+    const points = parseHistory({ items: [{ status: 1, items }] }, "42", setup);
+    const trips = streamaxTrips(points, "Truck One", VIVITEL_TRIP_RULES);
+    expect(trips).toHaveLength(1);
+    expect(trips[0].distance).toBe(12000);
   });
 
   it("takes positions under the platform's internal number of this device, and of no other", () => {

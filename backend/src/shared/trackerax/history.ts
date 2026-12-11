@@ -263,11 +263,30 @@ const toStored = (point: StreamaxRoutePoint): StoredTraccarPosition => ({
   speed: point.speed,
   course: point.course,
   ignition: typeof point.attributes.ignition === "boolean" ? point.attributes.ignition : null,
-  address: point.address
+  address: point.address,
+  // The platform's own odometer (metres). Trip distance comes from it, as on its movement reports.
+  totalDistance: odometerM(point.attributes.totaldistance)
 });
 
+function odometerM(value: unknown): number | null {
+  if (value === null || value === undefined || String(value).trim() === "") return null;
+  const metres = Number(value);
+  return Number.isFinite(metres) && metres >= 0 ? metres : null;
+}
+
+/**
+ * Streamax units report ignition on a few positions only (11 of 470 in a day). Ignition decides trips
+ * only when every moving position carries it; otherwise a position without it would count as
+ * "ignition off" and a day of driving would shrink to seconds. Movement decides instead.
+ */
+function streamaxTripRules(points: StreamaxRoutePoint[], rules: TripRules): TripRules {
+  const moving = points.filter((point) => point.valid && point.speed > rules.movingSpeedKnots);
+  const ignitionEverywhere = moving.length > 0 && moving.every((point) => typeof point.attributes.ignition === "boolean");
+  return ignitionEverywhere ? rules : { ...rules, useIgnition: false };
+}
+
 export const streamaxTrips = (points: StreamaxRoutePoint[], deviceName: string, rules: TripRules) =>
-  computeTraccarTrips(points.filter((point) => point.valid).map(toStored), rules).map((trip) => ({
+  computeTraccarTrips(points.filter((point) => point.valid).map(toStored), streamaxTripRules(points, rules)).map((trip) => ({
     ...trip,
     deviceName,
     driverUniqueId: null,
