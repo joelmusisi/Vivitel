@@ -184,7 +184,7 @@ import { desiredStreamaxSettings, libraryVideo, readSettingsState, settingsState
 import { slug } from "./shared/trackerax/alerts";
 import { TrackeraxError, trackeraxMedia, trackeraxTakePhoto } from "./shared/trackerax/client";
 import { loadTrackeraxPositions } from "./shared/trackerax/devices";
-import { clipResponse, clipStore, collectCameraFiles, collectEventClips, MAX_OPEN_REQUESTS, MAX_REQUEST_MS, readClipTicket, requestedClips, signClipTicket, takeTripStartSnaps, workOnClips, type Clip, type ClipWork, type TripState } from "./shared/trackerax/clips";
+import { clipResponse, clipStore, collectCameraFiles, collectEventClips, loadGalleryEventIds, MAX_OPEN_REQUESTS, MAX_REQUEST_MS, readClipTicket, requestedClips, signClipTicket, takeTripStartSnaps, workOnClips, type Clip, type ClipWork, type TripState } from "./shared/trackerax/clips";
 import { openStreamaxLive, readLiveTicket, relayLiveMedia, signLiveTicket } from "./shared/trackerax/live";
 import { handleTrackeraxRequest } from "./shared/trackerax/handleRequest";
 import { PLATFORM_FIELDS, STREAMAX_PLATFORM, isLinkedToStreamax, streamaxPositionPatch } from "./shared/trackerax/positions";
@@ -3186,9 +3186,11 @@ async function runStreamaxClips(env: Env) {
     // A week at a time, newest first, so a busy month is never cut off at its newest end.
     const span = full ? STREAMAX_CLIPS_FULL_MS : STREAMAX_CLIPS_RECENT_MS;
     const step = 7 * 24 * 60 * 60_000;
+    // Events whose video the platform already holds are fetched from it, not asked of the camera.
+    const gallery = await loadGalleryEventIds(config);
     for (let back = 0; back < span; back += step) {
       const events = await loadStreamaxEvents(config, { fromMs: now - Math.min(span, back + step), toMs: now - back + (back ? 0 : 5 * 60_000) });
-      await collectEventClips(events, owners, store, now);
+      await collectEventClips(events.map((event) => (gallery.has(String(event.id)) ? { ...event, hasClip: true } : event)), owners, store, now);
     }
     if (full) state.fullAt = now;
   } catch (error) {

@@ -4,7 +4,7 @@ import type { TrackeraxConfig } from "./secrets";
  * The only TrackeraX reads Vivi makes. TrackeraX also deletes and changes things over GET
  * (for example /destroy_device), so "GET only" is not enough: every path must be listed here.
  */
-export const TRACKERAX_READ_PATHS = ["/get_devices_light", "/get_devices_latest", "/get_devices_map", "/devices_groups", "/get_alerts", "/get_geofences", "/get_history", "/get_events", "/edit_setup_data", "/edit_device_data"] as const;
+export const TRACKERAX_READ_PATHS = ["/get_devices_light", "/get_devices_latest", "/get_devices_map", "/devices_groups", "/get_alerts", "/get_geofences", "/get_history", "/get_events", "/edit_setup_data", "/edit_device_data", "/cameras/events"] as const;
 export type TrackeraxReadPath = (typeof TRACKERAX_READ_PATHS)[number];
 
 /**

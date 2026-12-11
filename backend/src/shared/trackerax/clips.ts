@@ -1,5 +1,5 @@
 import { CAMERA_EVENTS, specsForEvent, type StreamaxAlertSpec } from "./alerts";
-import { trackeraxDevice, TrackeraxError, trackeraxMedia, trackeraxMediaPath, trackeraxPost, type TrackeraxCallOptions } from "./client";
+import { trackeraxDevice, TrackeraxError, trackeraxGet, trackeraxMedia, trackeraxMediaPath, trackeraxPost, type TrackeraxCallOptions } from "./client";
 import type { LinkedTenantAsset } from "./eventAlerts";
 import { fromAccountTime, readAccountSetup, toAccountTime, type AccountSetup, type StreamaxEvent } from "./history";
 import type { TrackeraxConfig } from "./secrets";
@@ -141,6 +141,29 @@ const clipNames = (event: StreamaxEvent, specs: StreamaxAlertSpec[]) => {
 const isPhoto = (event: StreamaxEvent) => /_capture$/.test(event.type) || /_capture$/.test(event.alertType);
 
 /** Lists the clips of these events, and queues those that never arrived. `stores` are by tenant. */
+const GALLERY_PAGES = 4;
+
+/**
+ * Events the platform already holds a video or photo for, from its camera gallery (newest first, last 7 days).
+ * The general event list does not always say so, which left those clips waiting on the camera. Empty when the
+ * gallery cannot be read: the camera is then asked as before.
+ */
+export async function loadGalleryEventIds(config: TrackeraxConfig, options?: TrackeraxCallOptions): Promise<Set<string>> {
+  const ids = new Set<string>();
+  try {
+    for (let page = 1; page <= GALLERY_PAGES; page += 1) {
+      const body = await trackeraxGet(config, "/cameras/events", { media: "all", page }, options);
+      for (const item of (Array.isArray(body.items) ? body.items : []).map(record)) {
+        if (item.has_video === true || Number(item.has_video) === 1 || Number(item.photos) > 0) ids.add(text(item.id));
+      }
+      if (!(Number(body.last_page) > page)) break;
+    }
+  } catch (error) {
+    console.warn("Camera gallery not read:", (error as Error)?.message ?? error);
+  }
+  return ids;
+}
+
 export async function collectEventClips(
   events: StreamaxEvent[],
   owners: Map<string, LinkedTenantAsset>,

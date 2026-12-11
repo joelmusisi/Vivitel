@@ -2,7 +2,7 @@ import Database from "better-sqlite3";
 import { beforeEach, describe, expect, it } from "vitest";
 import worker from "../../worker";
 import { CAMERA_EVENTS } from "./alerts";
-import { clipStore, collectCameraFiles, collectEventClips, readClipTicket, requestedClips, signClipTicket, takeTripStartSnaps, TRIP_SNAP_NAME, workOnClips, type Clip, type ClipWork, type TripState } from "./clips";
+import { clipStore, collectCameraFiles, collectEventClips, loadGalleryEventIds, readClipTicket, requestedClips, signClipTicket, takeTripStartSnaps, TRIP_SNAP_NAME, workOnClips, type Clip, type ClipWork, type TripState } from "./clips";
 import { trackeraxMediaPath } from "./client";
 import type { LinkedTenantAsset } from "./eventAlerts";
 import { resetStreamaxHistoryCaches, type StreamaxEvent } from "./history";
@@ -134,6 +134,26 @@ describe("files the camera uploaded by itself", () => {
     expect(await collectCameraFiles(config, owner(), store(), NOW, work(answers).options)).toBe(1);
     const own = (await everything()).filter((clip) => clip.origin === "camera");
     expect(own.map((clip) => [clip.status, clip.channel, new Date(clip.atMs).toISOString()])).toEqual([["duplicate", 1, "2026-12-09T11:54:50.000Z"], ["ready", 2, "2026-12-09T07:00:00.000Z"]]);
+  });
+});
+
+describe("the platform's camera gallery", () => {
+  it("names every event it holds a video or photo for, over its pages, and nothing when it cannot be read", async () => {
+    const pages: Record<string, object> = {
+      "1": { items: [{ id: 11, has_video: true }, { id: 12, has_video: false, photos: 2 }, { id: 13, has_video: false, photos: 0 }], last_page: 2 },
+      "2": { items: [{ id: 14, has_video: 1 }], last_page: 2 }
+    };
+    const answers: Answers = { "/cameras/events": (url) => pages[url.searchParams.get("page")!] };
+    expect([...(await loadGalleryEventIds(config, work(answers).options))].sort()).toEqual(["11", "12", "14"]);
+    const off: Answers = { "/cameras/events": () => { throw new Error("module disabled"); } };
+    expect((await loadGalleryEventIds(config, work(off).options)).size).toBe(0);
+  });
+
+  it("turns a waiting event clip into one fetched from the platform", async () => {
+    await collect([event(1, "adas_ldw", 600, false)]);
+    expect((await everything())[0]).toMatchObject({ id: "event:1", status: "waiting" });
+    await collect([{ ...event(1, "adas_ldw", 600, false), hasClip: true }]);
+    expect((await everything())[0]).toMatchObject({ id: "event:1", status: "ready", path: "/events/1/attachment" });
   });
 });
 
