@@ -193,16 +193,6 @@ export async function readVideoAccess(config: TrackeraxConfig, options?: Tracker
   }
 }
 
-/** Says what the event clips that the platform fetches by itself are waiting for. */
-export async function logVideoQueue(config: TrackeraxConfig, options?: TrackeraxCallOptions): Promise<void> {
-  try {
-    const { devices } = await trackeraxGet(config, "/events/video_queue", {}, options);
-    console.log("Camera event video queue:", JSON.stringify(devices ?? []).slice(0, 1500));
-  } catch (error) {
-    console.warn("Camera event video queue not read:", (error as Error)?.message ?? error);
-  }
-}
-
 export async function collectEventClips(
   events: StreamaxEvent[],
   owners: Map<string, LinkedTenantAsset>,
@@ -412,10 +402,11 @@ const readRecordings = (body: Record<string, unknown>, setup: AccountSetup): Rec
 const pick = (item: Record<string, unknown>, ...names: string[]) => names.map((name) => item[name]).find((value) => value !== undefined && value !== null && value !== "");
 
 /** The recordings to fetch: those that cover the wanted time, in the wanted quality when the camera keeps both. */
-export function chooseRecordings(list: Recording[], clip: Pick<Clip, "channel" | "fromMs" | "toMs" | "smallFile">): Recording[] {
+export function chooseRecordings(list: Recording[], clip: Pick<Clip, "channel" | "fromMs" | "toMs" | "smallFile"> & Partial<Pick<Clip, "origin">>): Recording[] {
   const covering = list.filter((row) => (!row.channel || row.channel === clip.channel) && row.startMs < clip.toMs! && row.endMs > clip.fromMs!);
   const stream = (row: Recording) => Number(pick(row.item, "stream_type", "streamType")) || 0;
-  const wanted = clip.smallFile ? 2 : 1;
+  // The camera sends the whole file around the wanted seconds: over 100 MB in full quality. Only a person's request is worth that.
+  const wanted = clip.smallFile || clip.origin === "event" ? 2 : 1;
   const inQuality = covering.filter((row) => stream(row) === wanted);
   const chosen = inQuality.length ? inQuality : covering;
   return chosen
@@ -474,7 +465,9 @@ export async function askCamera(work: ClipWork, clip: Clip): Promise<Clip[]> {
   const offline = (why: string) => {
     // Says why a video keeps waiting: the camera refused the list, or did not answer in time.
     console.warn(`Camera video ${clip.id} (device ${clip.platformDeviceId}, channel ${clip.channel ?? 1}): ${why}`);
-    return tooOld ? [failed(clip, "The camera was not online in time to send this video.")] : [later(clip, now, 10 * MINUTE)];
+    // A right the account lacks does not come back in minutes: asking on would only use the vehicle's SIM data.
+    const wait = /permission/i.test(why) ? 30 * MINUTE : 10 * MINUTE;
+    return tooOld ? [failed(clip, "The camera was not online in time to send this video.")] : [later(clip, now, wait)];
   };
   if (asked.ok === false) return offline(`recording list refused: ${text(asked.error) || text(asked.message) || "no reason given"}`);
 
@@ -585,6 +578,7 @@ export async function saveClip(work: ClipWork & Required<Pick<ClipWork, "save">>
   const kind = stored.contentType.startsWith("image/") ? "image" : "video";
   // The camera's own list holds event files too, sometimes with the time they were sent.
   const twin = clip.origin === "camera" && stored.size > 0 && listed.some((other) => other.id !== clip.id && other.platformDeviceId === clip.platformDeviceId && other.status === "saved" && other.size === stored.size);
+  console.log(`Camera ${kind} saved: ${clip.id} (device ${clip.platformDeviceId}, ${stored.size} bytes)`);
   return { ...clip, ...stored, kind, status: twin ? "duplicate" : "saved" };
 }
 

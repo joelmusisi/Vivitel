@@ -184,7 +184,7 @@ import { acceptedBeforeRecords, compiledSettingsKey, desiredStreamaxSettings, li
 import { slug } from "./shared/trackerax/alerts";
 import { TrackeraxError, trackeraxMedia, trackeraxTakePhoto } from "./shared/trackerax/client";
 import { loadTrackeraxPositions } from "./shared/trackerax/devices";
-import { clipResponse, clipStore, collectCameraFiles, collectEventClips, loadGalleryEventIds, logVideoQueue, readVideoAccess, MAX_OPEN_REQUESTS, MAX_REQUEST_MS, readClipTicket, requestedClips, signClipTicket, takeTripStartSnaps, workOnClips, type Clip, type ClipWork, type TripState } from "./shared/trackerax/clips";
+import { clipResponse, clipStore, collectCameraFiles, collectEventClips, loadGalleryEventIds, readVideoAccess, MAX_OPEN_REQUESTS, MAX_REQUEST_MS, readClipTicket, requestedClips, signClipTicket, takeTripStartSnaps, workOnClips, type Clip, type ClipWork, type TripState } from "./shared/trackerax/clips";
 import { openStreamaxLive, readLiveTicket, relayLiveMedia, signLiveTicket } from "./shared/trackerax/live";
 import { handleTrackeraxRequest } from "./shared/trackerax/handleRequest";
 import { PLATFORM_FIELDS, STREAMAX_PLATFORM, isLinkedToStreamax, streamaxPositionPatch } from "./shared/trackerax/positions";
@@ -3244,7 +3244,6 @@ async function runStreamaxClips(env: Env) {
 
   const access = await readVideoAccess(config);
   if (access?.problems.length) console.warn("Camera video rights:", access.problems.join("; "));
-  await logVideoQueue(config);
   const budget = { asks: 5, saves: 6 };
   for (const [tenantId, tenant] of tenants) {
     try {
