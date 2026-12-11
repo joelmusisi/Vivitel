@@ -9,7 +9,9 @@ export type TrackeraxReadPath = (typeof TRACKERAX_READ_PATHS)[number];
 
 /**
  * The only changes: add a device, group, alert or geofence, change an alert or geofence, and switch an alert on
- * or off; and ask a camera again for an event's clip. `trackeraxEditDevice` changes a device. Vivi never deletes there: a deleted device loses its history for good.
+ * or off; and ask a camera again for an event's clip. `trackeraxEditDevice` changes a device. Vivi deletes only through
+ * `trackeraxDestroyDevice`, for devices the Streamax clean-up listed and an administrator confirmed: a deleted
+ * device loses its history for good.
  */
 export const TRACKERAX_WRITE_PATHS = ["/add_device", "/devices_groups/store", "/add_alert", "/edit_alert", "/change_active_alert", "/add_geofence", "/edit_geofence", "/events/video_retry"] as const;
 export type TrackeraxWritePath = (typeof TRACKERAX_WRITE_PATHS)[number];
@@ -254,4 +256,13 @@ export async function trackeraxMedia(
   } catch {
     throw new TrackeraxError("The Streamax server could not be reached.", 502);
   }
+}
+
+/** The one delete Vivi makes: a device the Streamax clean-up listed and an administrator confirmed. */
+export const TRACKERAX_DESTROY_DEVICE_PATH = "/destroy_device";
+
+export async function trackeraxDestroyDevice(config: TrackeraxConfig, deviceId: string, options: TrackeraxCallOptions = {}): Promise<void> {
+  const id = Number(deviceId);
+  if (!Number.isInteger(id) || id <= 0) throw new TrackeraxError("This device id is not valid.", 400);
+  await call(config, TRACKERAX_DESTROY_DEVICE_PATH, { device_id: id }, null, options);
 }
