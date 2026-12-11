@@ -1,0 +1,670 @@
+/* Trip Timeline — compact white/grey layout (toolbar, ruler, trip band, tacho, event rows,
+   bottom ruler and a draggable overview strip). Everything is scoped to .tt-page. */
+
+.tt-page {
+  --tt-ink: #111827;
+  --tt-muted: #6b7280;
+  --tt-line: #e5e7eb;
+  --tt-line-strong: #c7ccd3;
+  --tt-arrow: #4b5563;
+  --tt-band: #f3f4f6;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  font-size: 12px;
+  color: var(--tt-ink);
+  background: #fff;
+}
+
+/* ---------- Toolbar ---------- */
+.tt-page .tt-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--tt-line);
+  background: #fff;
+  flex-wrap: wrap;
+  position: relative;
+}
+
+.tt-page .tt-toolbar-left,
+.tt-page .tt-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.tt-page .tt-toolbar-right {
+  position: relative;
+  gap: 4px;
+}
+
+.tt-page .tt-context-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--tt-muted);
+}
+
+.tt-page .tt-context-select select {
+  height: 24px;
+  font-size: 11px;
+  border: 1px solid var(--tt-line-strong);
+  border-radius: 3px;
+}
+
+.tt-page .tt-datetime {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  border: 1px solid var(--tt-line-strong);
+  border-radius: 3px;
+  background: #fff;
+  overflow: hidden;
+}
+
+.tt-page .tt-datetime-value {
+  border: none;
+  background: transparent;
+  font-size: 11px;
+  padding: 0 6px;
+  height: 100%;
+  color: var(--tt-ink);
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.tt-page .tt-datetime-calendar {
+  border: none;
+  border-left: 1px solid var(--tt-line);
+  background: transparent;
+  height: 100%;
+  width: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tt-muted);
+  cursor: pointer;
+}
+
+.tt-page .tt-round-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: none;
+  background: #eceef1;
+  color: #374151;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.tt-page .tt-round-btn:hover:not(:disabled) {
+  background: #dfe2e6;
+}
+
+.tt-page .tt-round-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.tt-page .tt-round-btn.is-busy svg {
+  animation: tt-spin 0.9s linear infinite;
+}
+
+.tt-page .tt-select-btn {
+  height: 24px;
+  max-width: 220px;
+  padding: 0 8px;
+  border: 1px solid var(--tt-line-strong);
+  border-radius: 3px;
+  background: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--tt-ink);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tt-page .tt-range-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 2px;
+  border-radius: 4px;
+  background: #f1f2f4;
+}
+
+.tt-page .tt-range-chip {
+  border: none;
+  background: transparent;
+  font-size: 11px;
+  color: #4b5563;
+  padding: 2px 6px;
+  border-radius: 3px;
+  cursor: pointer;
+  line-height: 16px;
+}
+
+.tt-page .tt-range-chip:hover {
+  color: var(--tt-ink);
+}
+
+.tt-page .tt-range-chip.active {
+  background: #fff;
+  color: #0f766e;
+  font-weight: 600;
+  box-shadow: 0 0 0 1px var(--tt-line);
+}
+
+.tt-page .tt-info {
+  display: inline-flex;
+  color: #9ca3af;
+  cursor: help;
+}
+
+.tt-page .tt-icon-btn {
+  min-width: 26px;
+  height: 22px;
+  padding: 0 5px;
+  border: none;
+  border-radius: 4px;
+  background: #eceef1;
+  color: #4b5563;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.tt-page .tt-icon-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.tt-page .tt-icon-btn:hover,
+.tt-page .tt-icon-btn.active {
+  background: #d9dde2;
+  color: var(--tt-ink);
+}
+
+.tt-page .tt-icon-btn--plain {
+  background: transparent;
+  font-size: 15px;
+  letter-spacing: 1px;
+}
+
+.tt-page .tt-more {
+  position: relative;
+  display: inline-block;
+}
+
+/* ---------- Stage ---------- */
+.tt-page .tt-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin: 6px 8px 8px;
+  border: 1px solid var(--tt-line);
+  border-radius: 4px;
+  background: #fff;
+  overflow: hidden;
+}
+
+.tt-page .tt-titlebar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
+  padding: 2px 8px;
+}
+
+.tt-page .tt-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--tt-ink);
+  font-variant-numeric: tabular-nums;
+  white-space: pre;
+}
+
+.tt-page .tt-title-actions {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  gap: 2px;
+}
+
+.tt-page .tt-title-btn {
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--tt-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.tt-page .tt-title-btn:hover:not(:disabled) {
+  background: #eceef1;
+  color: var(--tt-ink);
+}
+
+.tt-page .tt-title-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* The chart: every horizontal piece shares one time axis (the full width minus the
+   scrollbar gutter of the event rows), so a time sits at the same x in every row. */
+.tt-page .tt-chart {
+  --tt-gutter: 0px;
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  user-select: none;
+}
+
+.tt-page .tt-chart.is-panning {
+  cursor: grabbing;
+}
+
+.tt-page .tt-overlay {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  right: var(--tt-gutter);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.tt-page .tt-overlay .trip-query-line {
+  pointer-events: auto;
+}
+
+.tt-page .tt-midnight-line {
+  position: absolute;
+  top: 16px;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: #6b7280;
+}
+
+/* ---------- Ruler ---------- */
+.tt-page .tt-ruler {
+  position: relative;
+  margin-right: var(--tt-gutter);
+  flex: 0 0 auto;
+}
+
+.tt-page .tt-ruler-labels {
+  position: relative;
+  height: 16px;
+}
+
+.tt-page .tt-ruler-label {
+  position: absolute;
+  top: 2px;
+  transform: translateX(-50%);
+  font-size: 10px;
+  line-height: 12px;
+  color: #6b7280;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.tt-page .tt-ruler-label.is-named {
+  color: var(--tt-ink);
+  font-weight: 700;
+  font-size: 11px;
+}
+
+.tt-page .tt-ruler-label.is-start {
+  transform: none;
+}
+
+.tt-page .tt-ruler-label.is-end {
+  transform: translateX(-100%);
+}
+
+.tt-page .tt-ruler-ticks {
+  position: relative;
+  height: 12px;
+}
+
+.tt-page .tt-ruler--top .tt-ruler-ticks {
+  border-bottom: 2px solid var(--tt-line-strong);
+}
+
+.tt-page .tt-ruler--bottom .tt-ruler-ticks {
+  border-top: 1px solid var(--tt-line-strong);
+}
+
+.tt-page .tt-ruler-tick {
+  position: absolute;
+  width: 1px;
+  background: #b8bdc5;
+}
+
+.tt-page .tt-ruler--top .tt-ruler-tick {
+  bottom: 0;
+}
+
+.tt-page .tt-ruler--bottom .tt-ruler-tick {
+  top: 0;
+}
+
+.tt-page .tt-ruler-tick--minor {
+  height: 4px;
+}
+
+.tt-page .tt-ruler-tick--mid {
+  height: 7px;
+}
+
+.tt-page .tt-ruler-tick--label {
+  height: 11px;
+  background: #8a919b;
+}
+
+/* Small triangle where the picked date/time falls. */
+.tt-page .tt-ruler-selected {
+  position: absolute;
+  top: -1px;
+  width: 0;
+  height: 0;
+  margin-left: -5px;
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+  border-top: 6px solid #9ca3af;
+}
+
+/* ---------- Trip band and tacho ---------- */
+.tt-page .tt-trip-band {
+  position: relative;
+  flex: 0 0 auto;
+  height: 68px;
+  margin-right: var(--tt-gutter);
+  background: var(--tt-band);
+}
+
+.tt-page .tt-trip-band .trip-trip-block {
+  top: 6px;
+  bottom: 6px;
+}
+
+.tt-page .tt-trip-band .trip-trip-block.is-highlighted {
+  outline: 2px solid #f59e0b;
+  outline-offset: 1px;
+  z-index: 6;
+}
+
+.tt-page .tt-band-message {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 11px;
+  color: var(--tt-muted);
+  pointer-events: none;
+}
+
+.tt-page .tt-tacho {
+  position: relative;
+  flex: 0 0 auto;
+  height: 16px;
+  margin-right: var(--tt-gutter);
+  background: #fff;
+  border-top: 1px solid var(--tt-line);
+  border-bottom: 3px solid #d1d5db;
+}
+
+.tt-page .tt-tacho-label {
+  position: absolute;
+  left: 4px;
+  top: 2px;
+  font-size: 8px;
+  line-height: 10px;
+  color: #9ca3af;
+  z-index: 2;
+  padding: 0 2px;
+  background: rgba(255, 255, 255, 0.85);
+  pointer-events: none;
+}
+
+.tt-page .tt-tacho-block {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  background: #b5b5b5;
+  min-width: 2px;
+}
+
+.tt-page .tt-tacho-tick {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.55);
+  pointer-events: auto;
+}
+
+.tt-page .tt-tacho-tick.is-moving {
+  background: #6b6b6b;
+}
+
+/* ---------- Event rows ---------- */
+.tt-page .tt-rows-scroll {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 90px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+}
+
+.tt-page .tt-rows {
+  position: relative;
+}
+
+.tt-page .tt-event-row {
+  position: relative;
+  height: 30px;
+  border-bottom: 1px solid var(--tt-line);
+}
+
+.tt-page .tt-event-row:hover {
+  background: #f9fafb;
+}
+
+.tt-page .tt-event-label {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  max-width: 45%;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--tt-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  z-index: 3;
+  padding: 1px 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.82);
+  pointer-events: none;
+}
+
+.tt-page .tt-event-row:hover .tt-event-label {
+  background: rgba(249, 250, 251, 0.82);
+}
+
+.tt-page .tt-event-row .trip-notification-span {
+  top: 7px;
+  bottom: 7px;
+}
+
+.tt-page .tt-group-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  height: 20px;
+  padding: 0 8px;
+  border: none;
+  border-bottom: 1px solid var(--tt-line);
+  background: #f8f9fa;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--tt-muted);
+  text-align: left;
+  cursor: pointer;
+}
+
+.tt-page .tt-group-count {
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: #e5e7eb;
+  color: var(--tt-ink);
+}
+
+/* ---------- Half-circle arrows on the ruler's outer edges ---------- */
+.tt-page .tt-arrow {
+  position: absolute;
+  top: 4px;
+  width: 16px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  background: var(--tt-arrow);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  z-index: 6;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+
+.tt-page .tt-arrow:hover {
+  background: #374151;
+}
+
+.tt-page .tt-arrow--left {
+  left: 0;
+  border-radius: 0 16px 16px 0;
+  justify-content: flex-start;
+}
+
+.tt-page .tt-arrow--right {
+  right: var(--tt-gutter);
+  border-radius: 16px 0 0 16px;
+  justify-content: flex-end;
+}
+
+/* ---------- Overview strip ---------- */
+.tt-page .tt-overview-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 24px;
+  border-top: 1px solid var(--tt-line);
+  background: #fff;
+}
+
+.tt-page .tt-overview {
+  position: relative;
+  flex: 1 1 auto;
+  height: 22px;
+  background: #f7f7f8;
+  border-radius: 2px;
+  cursor: grab;
+  touch-action: none;
+  overflow: hidden;
+}
+
+.tt-page .tt-overview.is-dragging {
+  cursor: grabbing;
+}
+
+.tt-page .tt-overview-block {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  background: #c9d3dc;
+  min-width: 2px;
+}
+
+.tt-page .tt-overview-viewport {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(107, 114, 128, 0.18);
+  border-bottom: 3px solid #b8bdc5;
+  cursor: grab;
+}
+
+.tt-page .tt-overview.is-dragging .tt-overview-viewport {
+  background: rgba(75, 85, 99, 0.26);
+  cursor: grabbing;
+}
+
+.tt-page .tt-refresh {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: none;
+  background: #eceef1;
+  color: #374151;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.tt-page .tt-refresh:hover:not(:disabled) {
+  background: #dfe2e6;
+}
+
+.tt-page .tt-refresh:disabled {
+  cursor: default;
+}
+
+.tt-page .tt-refresh:disabled:not(.is-spinning) {
+  opacity: 0.5;
+}
+
+.tt-page .tt-refresh.is-spinning svg {
+  animation: tt-spin 0.9s linear infinite;
+}
+
+@keyframes tt-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

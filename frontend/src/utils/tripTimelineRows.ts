@@ -77,13 +77,25 @@ export function timelineWindowFromAnchor(anchor: Date, range: string, offsetHour
     const endMs = Date.now();
     return { startMs: endMs - span, endMs };
   }
-  rounded.setMinutes(0, 0, 0);
-  rounded.setHours(rounded.getHours() + offsetHours);
+  // Long windows start on the hour; short ones on a step that fits them, so a 5-minute
+  // window can sit anywhere in an hour. The offset may be a fraction of an hour (dragging).
+  const snapMinutes = timelineAnchorSnapMinutes(range);
+  rounded.setMinutes(Math.floor(rounded.getMinutes() / snapMinutes) * snapMinutes, 0, 0);
+  if (Number.isInteger(offsetHours)) rounded.setHours(rounded.getHours() + offsetHours);
+  else rounded.setTime(rounded.getTime() + offsetHours * 60 * 60 * 1000);
   if (/d$/i.test(String(range ?? "").trim())) {
     const endMs = rounded.getTime() + 24 * 60 * 60 * 1000;
     return { startMs: endMs - span, endMs };
   }
   return { startMs: rounded.getTime(), endMs: rounded.getTime() + span };
+}
+
+/** Minutes a window's start snaps to: the hour for 6h and longer, 15 minutes down to 1h, else 1 minute. */
+export function timelineAnchorSnapMinutes(range: string): number {
+  const span = rangeToMilliseconds(range);
+  if (span >= 6 * 60 * 60 * 1000) return 60;
+  if (span >= 60 * 60 * 1000) return 15;
+  return 1;
 }
 
 export function rangeToMilliseconds(range: string): number {

@@ -10,8 +10,10 @@ export default function TripDetailSheet(props: {
   lines: string[];
   hasSelection: boolean;
   fileName: string;
+  /** Closed: the half-round handle sits this far above the bottom of the window (on the page's edge). */
+  dockBottomPx?: number;
 }) {
-  const { lines, hasSelection, fileName } = props;
+  const { lines, hasSelection, fileName, dockBottomPx = 0 } = props;
   const [heightPx, setHeightPx] = useState(0);
   const [dragging, setDragging] = useState(false);
   const drag = useRef<{ startY: number; startHeight: number; moved: boolean } | null>(null);
@@ -65,6 +67,7 @@ export default function TripDetailSheet(props: {
         className={`trip-detail-sheet-handle${!open && hasSelection ? " has-label" : ""}`}
         aria-label={open ? "Close detailed trip" : "Open detailed trip"}
         aria-expanded={open}
+        style={open ? undefined : { bottom: dockBottomPx }}
         title={hasSelection ? "Drag up for the detailed trip" : "Drag across the timeline to select a period, then drag this up"}
         onPointerDown={(event) => {
           event.preventDefault();

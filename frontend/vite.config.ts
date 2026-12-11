@@ -143,7 +143,9 @@ export default defineConfig({
       "/cmsv6": proxyEntry,
       "/intercom": proxyEntry,
       "/telemetry": proxyEntry,
-      "/reports": proxyEntry
+      "/reports": proxyEntry,
+      // VPS trips/route store (Historical Tracking, Trip Timeline); without it dev falls back to Traccar's slow reports.
+      "/history": proxyEntry
     }
   }
 });

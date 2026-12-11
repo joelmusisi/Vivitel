@@ -32902,14 +32902,16 @@ button.sortable-col-header {
   left: 50%;
   top: -22px;
   transform: translateX(-50%);
-  width: 46px;
-  height: 46px;
+  /* Half dome: the flat side rests on the edge below it. */
+  width: 44px;
+  height: 22px;
+  padding: 0;
   border: none;
-  border-radius: 50%;
+  border-radius: 22px 22px 0 0;
   background: #111827;
   color: #fff;
-  font-size: 20px;
-  line-height: 46px;
+  font-size: 14px;
+  line-height: 22px;
   cursor: ns-resize;
   touch-action: none;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
@@ -32917,17 +32919,17 @@ button.sortable-col-header {
   z-index: 2;
 }
 
-/* Closed: the whole button sits above the bottom edge so nothing can cover or clip it. */
+/* Closed: the dome rests on the timeline's bottom edge (bottom is set inline). */
 .trip-detail-sheet:not(.is-open) .trip-detail-sheet-handle {
   top: auto;
-  bottom: 12px;
+  bottom: 0;
 }
 
 /* A period is selected: the button says what it opens. */
 .trip-detail-sheet-handle.has-label {
   width: auto;
-  padding: 0 18px;
-  border-radius: 23px;
+  padding: 0 16px;
+  border-radius: 22px 22px 0 0;
   display: inline-flex;
   align-items: center;
   gap: 8px;
