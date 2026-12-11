@@ -6,7 +6,7 @@ const MAX_RESULTS = 200;
 
 /**
  * Organisation group popup: one column per level. The name opens the next column, the box chooses the place
- * with everything below it.
+ * with everything below it. Only chosen places are ticked; ticking one below a chosen place chooses that one instead.
  */
 export default function HierarchyDialog({
   tree,
@@ -53,20 +53,15 @@ export default function HierarchyDialog({
 
   const row = (node: ScopeNode, onOpen: (() => void) | null, isOpen: boolean, detail?: string) => {
     const included = selected.some((key) => scopeContains(key, node.key));
-    const partly = !included && selected.some((key) => scopeContains(node.key, key));
-    const checked = included || selected.includes(node.key);
+    const checked = selected.includes(node.key);
     const toggle = () => setSelected((current) => toggleScope(current, node.key));
     return (
       <li key={node.key} className={`rbac-tree-row${isOpen ? " is-open" : ""}${checked ? " is-checked" : ""}`}>
         <input
           type="checkbox"
           aria-label={`${LEVEL_LABEL[node.level]} ${node.name}`}
-          title={included ? "Included with a place above it" : undefined}
+          title={included ? "Included with a place above it. Tick to choose only this one." : undefined}
           checked={checked}
-          disabled={included}
-          ref={(el) => {
-            if (el) el.indeterminate = partly && !checked;
-          }}
           onChange={toggle}
         />
         <button
@@ -74,7 +69,6 @@ export default function HierarchyDialog({
           className="rbac-tree-name"
           translate="no"
           aria-expanded={onOpen ? isOpen : undefined}
-          disabled={!onOpen && included}
           onClick={onOpen ?? toggle}
         >
           <span>

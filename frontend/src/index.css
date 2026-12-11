@@ -34772,8 +34772,9 @@ table td,
   background: var(--rbac-accent-soft);
 }
 
-.rbac-tree-row.is-open {
-  background: #e8edf3;
+/* Open column only: bold, so it does not look chosen. */
+.rbac-tree-row.is-open .rbac-tree-name {
+  font-weight: 700;
 }
 
 .rbac-tree-row input {

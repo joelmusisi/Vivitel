@@ -5,7 +5,7 @@ import HierarchyDialog from "./HierarchyDialog";
 import ResolvedPermissions from "./ResolvedPermissions";
 import { OWN_ACCESS_KEY, addPlaces, permissionKey, placeName, roleNeedsWholeDatabase, type GroupPermission } from "./groupPermissions";
 import { ROLE_PROFILES, allRolePagePaths, buildPermissionCategories, profileForRole, resolveRoleGrants, summariseRole } from "./rolePermissionModel";
-import type { ScopeNode } from "./scopeTree";
+import { scopeContains, type ScopeNode } from "./scopeTree";
 import type { RbacRole, RolePermRow } from "./types";
 
 type Props = {
@@ -231,7 +231,7 @@ export default function GroupPermissionsTab(props: Props) {
           tree={tree}
           loading={props.loadingTree}
           value={[]}
-          hint="A place includes everything below it."
+          hint="Only ticked places are chosen. A ticked place includes everything below it."
           onCancel={() => setChoosing(false)}
           onSelect={(chosen) => {
             const { next, added } = addPlaces(permissions, chosen, nodes);
@@ -240,6 +240,11 @@ export default function GroupPermissionsTab(props: Props) {
             setProfile("all");
             setChoosing(false);
             if (chosen.length && !added.length) showToast("Those places are already in this group.", "info");
+            // Roles add up, so a wider place already on the group is not narrowed by a smaller one.
+            const wider = permissions.find((row) => added.some((key) => scopeContains(permissionKey(row), key)));
+            if (wider) {
+              showToast(`${placeName(wider, nodes)} is still in this group and covers everything below it. Take it off to limit access.`, "info");
+            }
           }}
         />
       ) : null}

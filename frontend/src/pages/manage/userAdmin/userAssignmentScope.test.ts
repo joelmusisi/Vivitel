@@ -25,6 +25,18 @@ describe("choosing places in the hierarchy", () => {
     expect(toggleScope(["d1"], "d1")).toEqual([]);
   });
 
+  it("narrows a chosen place to the single site ticked below it", () => {
+    for (const above of ["d1", "d1:o1", A]) {
+      const chosen = toggleScope(["d2", above], `${A}|s1`);
+      expect(chosen).toEqual(["d2", `${A}|s1`]);
+      expect(scopesToAssignment(chosen.slice(1), dealers)).toEqual({
+        tenantIds: [A],
+        siteAssignments: [{ tenantId: A, siteId: "s1", siteName: "S1" }]
+      });
+    }
+    expect(toggleScope([`${A}|s1`], `${A}|s2`)).toEqual([`${A}|s1`, `${A}|s2`]);
+  });
+
   it("moves a hidden level's content up", () => {
     const tree = buildScopeTree(dealers, { showDealer: false, showOrganisation: true, showDatabase: false });
     expect(tree.map((node) => node.name)).toEqual(["O1", "O2"]);

@@ -572,7 +572,7 @@ export default function UserEditorPage({ mode, entityId }: { mode: "create" | "e
           tree={tree}
           loading={loading}
           value={scopes}
-          hint="A place includes everything below it."
+          hint="Only ticked places are chosen. A ticked place includes everything below it."
           onCancel={() => setDialog(null)}
           onSelect={(keys) => {
             setScopes(keys);

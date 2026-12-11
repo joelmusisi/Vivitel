@@ -78,11 +78,14 @@ export function scopeContains(outer: string, inner: string): boolean {
   return inner.startsWith(`${outer}:`) || inner.startsWith(`${outer}|`);
 }
 
-/** Tick or untick a place. Ticking one drops the places below it, because they come with it. */
+/**
+ * Tick or untick a place. Ticking one drops the places below it, because they come with it. Ticking a place below
+ * a chosen one narrows the choice to it, so a single site can be picked after its database.
+ */
 export function toggleScope(selected: string[], key: string, multiple = true): string[] {
   if (selected.includes(key)) return selected.filter((item) => item !== key);
   if (!multiple) return [key];
-  return [...selected.filter((item) => !scopeContains(key, item)), key];
+  return [...selected.filter((item) => !scopeContains(key, item) && !scopeContains(item, key)), key];
 }
 
 /** What is stored on a user for the chosen places: their databases, and the sites that limit some of them. */
