@@ -200,6 +200,29 @@ describe("a video somebody asked for", () => {
     expect(JSON.stringify(clip)).not.toContain("secret-account-key");
   });
 
+  it("reads the list of a camera that answers after the wait on the next run, without asking again", async () => {
+    for (const clip of request()) await store().put(clip);
+    const silent: Answers = {
+      "/devices/42/video/recording_list_start": () => ({ ok: true, seq: 7 }),
+      "/devices/42/video/recording_list": () => ({ fresh: true, seq: 6, received_at: "2026-12-09 14:00:00", items: [] })
+    };
+    const first: Array<[string, any]> = [];
+    await workOnClips(work(silent, first), store());
+    expect(first.map(([path]) => path)).toEqual(["/devices/42/video/recording_list_start"]);
+    expect((await everything())[0]).toMatchObject({ status: "waiting", listAsked: { atMs: NOW, seq: 7 } });
+
+    const late: Answers = {
+      "/devices/42/video/recording_list": () => ({ fresh: true, seq: 7, received_at: "2026-12-09 15:01:00", items: [recording()] }),
+      "/devices/42/video/file_download_start": () => ({ ok: true })
+    };
+    const second: Array<[string, any]> = [];
+    await workOnClips(work(late, second, { now: NOW + minutes(3) }), store());
+    expect(second.map(([path]) => path)).toEqual(["/devices/42/video/file_download_start"]);
+    const [clip] = await everything();
+    expect(clip.status).toBe("requested");
+    expect(clip.listAsked).toBeUndefined();
+  });
+
   it("takes the small recording when that was chosen", async () => {
     for (const clip of request({ smallFile: true })) await store().put(clip);
     const asked: Array<[string, any]> = [];

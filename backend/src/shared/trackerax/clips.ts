@@ -44,6 +44,8 @@ export type Clip = {
   failures?: number;
   /** The platform was asked to repeat the event's own upload. */
   retried?: boolean;
+  /** The camera was asked for its recording list and had not answered yet: read it later instead of asking again. */
+  listAsked?: { atMs: number; seq?: number; before: string };
   /** Start of the recording the camera is sending, to find it back in the platform's list. */
   recording?: string;
   /** Requests made together: one per camera view. */
@@ -392,14 +394,19 @@ export async function askCamera(work: ClipWork, clip: Clip): Promise<Clip[]> {
   }
   const tooOld = now - clip.createdMs > GIVE_UP_MS;
   const setup = await readAccountSetup(config, options);
-  const before = text(record(await trackeraxDevice(config, clip.platformDeviceId, "video/recording_list", null, options)).received_at);
-  const asked = record(
-    await trackeraxDevice(config, clip.platformDeviceId, "video/recording_list_start", {
-      channel: clip.channel ?? 1,
-      start_time: toAccountTime(clip.fromMs! - MINUTE, setup),
-      end_time: toAccountTime(clip.toMs! + MINUTE, setup)
-    }, options)
-  );
+  // A slow camera answers after the wait: its list is read on the next run, not asked for again.
+  const pending = clip.listAsked && now - clip.listAsked.atMs < 10 * MINUTE ? clip.listAsked : null;
+  const before = pending ? pending.before : text(record(await trackeraxDevice(config, clip.platformDeviceId, "video/recording_list", null, options)).received_at);
+  const asked = pending
+    ? { ok: true, seq: pending.seq }
+    : record(
+        await trackeraxDevice(config, clip.platformDeviceId, "video/recording_list_start", {
+          channel: clip.channel ?? 1,
+          start_time: toAccountTime(clip.fromMs! - MINUTE, setup),
+          end_time: toAccountTime(clip.toMs! + MINUTE, setup)
+        }, options)
+      );
+  const askedAt = pending ? pending.atMs : now;
   const offline = (why: string) => {
     // Says why a video keeps waiting: the camera refused the list, or did not answer in time.
     console.warn(`Camera video ${clip.id} (device ${clip.platformDeviceId}, channel ${clip.channel ?? 1}): ${why}`);
@@ -418,7 +425,13 @@ export async function askCamera(work: ClipWork, clip: Clip): Promise<Clip[]> {
     if (Date.now() >= deadline) break;
     await new Promise((resolve) => setTimeout(resolve, work.pollMs ?? 2_000));
   }
-  if (!answer) return offline("no recording list from the camera within the wait");
+  if (!answer) {
+    if (tooOld) return offline("no recording list from the camera within the wait");
+    console.warn(`Camera video ${clip.id} (device ${clip.platformDeviceId}): recording list not in yet, read again next run`);
+    const seq = asked.seq == null ? undefined : Number(asked.seq);
+    return [later({ ...clip, listAsked: { atMs: askedAt, before, ...(seq === undefined ? {} : { seq }) } }, now, 2 * MINUTE)];
+  }
+  clip = { ...clip, listAsked: undefined };
 
   const recordings = chooseRecordings(readRecordings(answer, setup), clip);
   if (!recordings.length) {
