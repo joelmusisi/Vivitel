@@ -25,7 +25,7 @@ export type PlaybackOptions = TrackeraxCallOptions & {
   quietMs?: number;
 };
 /** The parts of one MP4 file, or why there is none. */
-export type PlaybackResult = { parts: Uint8Array[]; seconds: number } | { refused: string } | { busy: true };
+export type PlaybackResult = { parts: Uint8Array[]; seconds: number; sound: boolean } | { refused: string } | { busy: true };
 
 const record = (value: unknown) => (value && typeof value === "object" && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
 
@@ -51,6 +51,7 @@ export async function recordPlayback(config: TrackeraxConfig, input: PlaybackInp
   const firstMs = options.firstMs ?? 25_000;
   const quietMs = options.quietMs ?? 8_000;
   let seconds = 0;
+  let missed = 0;
   try {
     const began = Date.now();
     const started = record(
@@ -67,19 +68,23 @@ export async function recordPlayback(config: TrackeraxConfig, input: PlaybackInp
 
     let newest = began;
     while (Date.now() - began < input.seconds * 2_000 + firstMs) {
-      await new Promise((resolve) => setTimeout(resolve, options.pollMs ?? 1_000));
-      const status = record(await trackeraxDevice(config, deviceId, `live_stream_status/${channel}`, null, options, { playback: 1 }).catch(() => null));
+      await new Promise((resolve) => setTimeout(resolve, options.pollMs ?? 500));
+      const status = taken.size ? { segments: 1 } : record(await trackeraxDevice(config, deviceId, `live_stream_status/${channel}`, null, options, { playback: 1 }).catch(() => null));
       if (status.nak && !taken.size) return { refused: "the camera refused to play it" };
       if (Number(status.segments) >= 1) {
-        const listed = readPlaylist(new TextDecoder().decode(await trackeraxPlaybackFile(config, deviceId, channel, "live.m3u8", options)));
+        const playlist = await trackeraxPlaybackFile(config, deviceId, channel, "live.m3u8", options).catch(() => new Uint8Array());
+        const listed = readPlaylist(new TextDecoder().decode(playlist));
         for (const piece of listed.pieces) {
           if (taken.has(piece.name)) continue;
-          movie.add(await trackeraxPlaybackFile(config, deviceId, channel, piece.name, options));
+          const bytes = await trackeraxPlaybackFile(config, deviceId, channel, piece.name, options).catch(() => null);
+          // Only the newest pieces are kept on the platform: one that is gone must not cost the rest.
+          if (bytes) movie.add(bytes);
+          else missed += piece.seconds;
           taken.add(piece.name);
-          seconds += piece.seconds;
+          if (bytes) seconds += piece.seconds;
           newest = Date.now();
         }
-        if (listed.ended || seconds >= input.seconds + 1) break;
+        if (listed.ended || seconds + missed >= input.seconds + 1) break;
       }
       if (Date.now() - newest > (taken.size ? quietMs : firstMs)) break;
     }
@@ -88,8 +93,9 @@ export async function recordPlayback(config: TrackeraxConfig, input: PlaybackInp
     await trackeraxDevice(config, deviceId, "video/playback_control", { channel, control: 2 }, options).catch(() => undefined);
   }
   const parts = movie.parts();
+  if (missed) console.warn(`Camera playback of ${deviceId}: ${missed.toFixed(1)} s of video were missed`);
   if (!parts.length) return { refused: taken.size ? "the camera sent no H.264 picture" : "no video arrived from the camera" };
-  return { parts, seconds };
+  return { parts, seconds, sound: movie.sound() };
 }
 
 const at = (bytes: Uint8Array, offset: number) => ((bytes[offset] << 24) | (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3]) >>> 0;
@@ -147,7 +153,10 @@ export function movieBuilder() {
     muxer.push(piece);
     muxer.flush();
   };
+  let sound = false;
   return {
+    /** Known after `parts`. */
+    sound: () => sound,
     add(piece: Uint8Array) {
       convert(piece);
       if (init) return;
@@ -173,6 +182,7 @@ export function movieBuilder() {
           put(header, trackBox + 28, seconds * at(header, movieBox + 20));
         }
         if (type === "hdlr" && name(header, box + 16) === "vide" && ends.get(track)) longest.picture = true;
+        if (type === "hdlr" && name(header, box + 16) === "soun" && ends.get(track)) sound = true;
       });
       if (!longest.picture) return [];
       put(header, movieBox + 24, longest.seconds * at(header, movieBox + 20));

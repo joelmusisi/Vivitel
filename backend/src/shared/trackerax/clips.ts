@@ -58,6 +58,10 @@ export type Clip = {
   told?: boolean;
   error?: string;
   storageKey?: string;
+  /** The bucket of `storageKey`, when it is not the default one. */
+  bucket?: "track";
+  /** Whether the stored video has sound. */
+  sound?: boolean;
   contentType?: string;
   size?: number;
 };
@@ -236,20 +240,22 @@ export async function collectEventClips(
         names: clipNames(event, specs),
         kind: isPhoto(event) ? "image" : "video"
       };
+      const video = (specsForEvent(specs, event)[0] ?? specs.find((spec) => spec.type === event.alertType || spec.type === event.type))?.video;
+      const channel = video?.channel || (/^(dms_|sos)/.test(event.type) || /^(dms_|sos)/.test(event.alertType) ? driverChannel(asset) : 1);
       if (event.hasClip) {
-        if (current && !["waiting", "requested"].includes(current.status) && !(current.status === "failed" && !current.path)) continue;
-        await store.put({ ...base, path: `/events/${event.id}/attachment` });
+        const unfinished = current && (["waiting", "requested"].includes(current.status) || (current.status === "failed" && !current.path) || (current.status === "ready" && !current.channel && !isPhoto(event)));
+        if (current && !unfinished) continue;
+        await store.put({ ...base, ...(isPhoto(event) ? {} : { channel }), path: `/events/${event.id}/attachment` });
         result.found += 1;
         continue;
       }
       const age = now - event.timeMs;
       if (current || isPhoto(event) || age < CLIP_ARRIVES_MS || age > RECOVERY_MS) continue;
-      const video = (specsForEvent(specs, event)[0] ?? specs.find((spec) => spec.type === event.alertType || spec.type === event.type))?.video;
       if (!video) continue;
       await store.put({
         ...base,
         status: "waiting",
-        channel: video.channel || (/^(dms_|sos)/.test(event.type) || /^(dms_|sos)/.test(event.alertType) ? driverChannel(asset) : 1),
+        channel,
         fromMs: event.timeMs - EVENT_VIDEO_SECONDS * 1000,
         toMs: event.timeMs + EVENT_VIDEO_SECONDS * 1000
       });
@@ -323,6 +329,19 @@ export async function takeTripStartSnaps(
   return asked;
 }
 
+/**
+ * When a recording was filmed, from a name like CH1_20261211134821_20261211135027_tx_clip_164921_6s.mp4: its start
+ * and end in UTC, and for a cut the start of the cut in account time. The platform's own date is that of the upload.
+ */
+export function filmedAt(name: string, setup: AccountSetup): number {
+  const [, from, , cut] = name.match(/(?:^|\/)ch\d_(\d{14})_(\d{14})[^/]*?(?:_clip_(\d{6})_\d+s)?\.\w+$/i) ?? [];
+  if (!from) return NaN;
+  const startMs = Date.parse(from.replace(/(....)(..)(..)(..)(..)(..)/, "$1-$2-$3T$4:$5:$6Z"));
+  if (!cut || !Number.isFinite(startMs)) return startMs;
+  const cutMs = fromAccountTime(`${toAccountTime(startMs, setup).slice(0, 10)} ${cut.replace(/(..)(..)(..)/, "$1:$2:$3")}`, setup);
+  return cutMs < startMs - MINUTE ? cutMs + DAY : cutMs;
+}
+
 /** Files the camera uploaded by itself, without an event. */
 export async function collectCameraFiles(
   config: TrackeraxConfig,
@@ -340,39 +359,47 @@ export async function collectCameraFiles(
     const listed = files.flatMap((file) => {
       const name = text(file.file) || text(file.name);
       const path = trackeraxMediaPath(file.url);
-      const atMs = fromAccountTime(file.created_at, setup);
+      const sentMs = fromAccountTime(file.created_at, setup);
+      const filmed = filmedAt(name, setup);
+      const atMs = filmed <= sentMs && sentMs - filmed < 40 * DAY ? filmed : sentMs;
       const kind = text(file.type);
       const visible = kind === "image" || (kind === "video" && (file.playable !== false || file.convertible === true));
-      return name && path && Number.isFinite(atMs) && atMs > sinceMs && visible ? [{ name, path, atMs, kind: kind as "video" | "image" }] : [];
+      return name && path && Number.isFinite(atMs) && atMs > sinceMs && visible ? [{ name, path, atMs, sentMs, kind: kind as "video" | "image" }] : [];
     });
     if (listed.length) {
-      const times = listed.map((file) => file.atMs);
+      const times = listed.flatMap((file) => [file.atMs, file.sentMs]);
       const near = (await store.between(Math.min(...times) - 15 * MINUTE, Math.max(...times) + 5 * MINUTE, 20_000)).filter((clip) => clip.platformDeviceId === deviceId);
       for (const file of listed) {
         const id = `file:${deviceId}:${file.name}`;
-        if (near.some((clip) => clip.id === id)) continue;
+        const known = near.find((clip) => clip.id === id);
+        if (known && !["ready", "duplicate"].includes(known.status)) continue;
         const channel = Number(file.name.match(/(?:^|[^a-z])ch[_-]?(\d)(?!\d)/i)?.[1]) || undefined;
         const tripSnap = file.kind === "image" && near.some((clip) => isTripSnapMarker(clip) && file.atMs >= clip.fromMs! && file.atMs <= clip.toMs!);
         // The file of an event or a request lies in the same folder; it is listed under that already.
-        const same = near.some((clip) =>
+        const twins = near.filter((clip) =>
           !isTripSnapMarker(clip) && clip.origin !== "camera" && clip.kind === file.kind && (!channel || !clip.channel || clip.channel === channel)
           && file.atMs >= (clip.fromMs ?? clip.atMs) - 2 * MINUTE && file.atMs <= (clip.toMs ?? clip.atMs) + 2 * MINUTE);
+        // Until the event has its own video, this file is the only one there is to see.
+        const same = twins.some((clip) => ["ready", "saved"].includes(clip.status));
+        const names = twins.length ? twins[0].names : [tripSnap ? TRIP_SNAP_NAME : file.kind === "image" ? "Camera photo" : "Camera recording"];
+        const status = same ? "duplicate" : "ready";
+        if (known && (known.storageKey || (known.atMs === file.atMs && known.status === status && known.names[0] === names[0]))) continue;
         await store.put({
           id,
           tenantId: owner.tenantId,
           assetId: text(owner.asset.id),
           platformDeviceId: deviceId,
-          status: same ? "duplicate" : "ready",
+          status,
           atMs: file.atMs,
           updatedMs: now,
-          createdMs: now,
+          createdMs: known?.createdMs ?? now,
           origin: "camera",
-          names: [tripSnap ? TRIP_SNAP_NAME : file.kind === "image" ? "Camera photo" : "Camera recording"],
+          names,
           kind: file.kind,
           ...(channel ? { channel } : {}),
           path: file.path
         });
-        if (!same) found += 1;
+        if (!same && !known) found += 1;
       }
     }
     if (!(Number(record(body.pagination).last_page) > page)) break;
@@ -421,7 +448,7 @@ export type ClipWork = {
   /** False when the platform refuses every download: cameras are then not asked, which would only use SIM data. */
   mayDownload?: boolean;
   /** Copies a file into Vivi's storage. Without one, the platform's copy stays in use. */
-  save?: (clip: Clip, file: Response) => Promise<{ storageKey: string; size: number; contentType: string }>;
+  save?: (clip: Clip, file: Response) => Promise<{ storageKey: string; bucket?: "track"; size: number; contentType: string }>;
   /** Plays the wanted seconds and stores them, instead of having the camera upload whole files. Needs `save`. */
   playback?: PlaybackOptions;
   /** Camera channels per device. The platform refuses a channel that is not among them. */
@@ -439,7 +466,7 @@ export async function askCamera(work: ClipWork, clip: Clip): Promise<Clip[]> {
   const { config, options } = work;
   const now = work.now ?? Date.now();
   const eventId = clip.id.match(/^event:(\d+)$/)?.[1];
-  if (eventId && !clip.retried) {
+  if (eventId && !clip.retried && !work.playback) {
     const answer = await trackeraxPost(config, "/events/video_retry", { id: Number(eventId) }, options).catch((error) => {
       if (error instanceof TrackeraxError && !error.refused && error.status !== 502) throw error;
       return { ok: 0 } as Record<string, unknown>;
@@ -573,8 +600,8 @@ async function playClip(
   // Counted like a refusal: every new try has the camera send the video again over its SIM.
   const stored = await work.save(clip, movieResponse(result.parts)).catch((error) => String((error as Error)?.message ?? error));
   if (typeof stored === "string") return again(stored);
-  console.log(`Camera video saved: ${clip.id} (device ${clip.platformDeviceId}, ${Math.round(result.seconds)} s, ${stored.size} bytes)`);
-  return { ...clip, ...stored, kind: "video", status: "saved", atMs: clip.origin === "event" ? clip.atMs : start };
+  console.log(`Camera video saved: ${clip.id} (device ${clip.platformDeviceId}, ${Math.round(result.seconds)} s, ${stored.size} bytes, ${result.sound ? "with" : "no"} sound)`);
+  return { ...clip, ...stored, sound: result.sound, kind: "video", status: "saved", atMs: clip.origin === "event" ? clip.atMs : start };
 }
 
 const RETRY_CODES = new Set(["timeout_upload", "timeout_waiting", "send_failed", "broken", "quota", "upload_failed"]);
@@ -628,6 +655,9 @@ export async function saveClip(work: ClipWork & Required<Pick<ClipWork, "save">>
   return { ...clip, ...stored, kind, status: twin ? "duplicate" : "saved" };
 }
 
+/** An event's video as the platform made it: compressed again, and without sound. */
+const isCompressed = (clip: Clip, now: number) => clip.origin === "event" && clip.kind === "video" && !clip.storageKey && (clip.failures ?? 0) < PLAY_FAILURES && Boolean(clip.channel) && now - clip.atMs < RECOVERY_MS;
+
 const ASKS_PER_RUN = 5;
 const SAVES_PER_RUN = 6;
 
@@ -654,22 +684,26 @@ export async function workOnClips(work: ClipWork, store: ClipStore, budget = { a
   for (const clip of all) if (!work.owns(clip)) await put(failed(clip, "This camera is no longer linked to the asset."));
 
   const sending = new Map<string, Clip[]>();
-  for (const clip of open) if (clip.status === "requested") sending.set(clip.platformDeviceId, [...(sending.get(clip.platformDeviceId) ?? []), clip]);
+  // With playback the originals are taken from the camera; files it still uploads appear on their own.
+  for (const clip of work.playback ? [] : open) if (clip.status === "requested") sending.set(clip.platformDeviceId, [...(sending.get(clip.platformDeviceId) ?? []), clip]);
   for (const [deviceId, clips] of sending) await attempt(async () => {
     for (const clip of await checkUploads(work, deviceId, clips)) await put(clip);
   });
 
   // One question at a time per camera: it keeps only its last answer. What a person asked for goes first.
-  const waiting = (work.mayDownload === false ? [] : open).filter((clip) => clip.status === "waiting").sort((a, b) => Number(b.origin === "request") - Number(a.origin === "request") || b.atMs - a.atMs);
+  const improvable = (clip: Clip) => Boolean(work.playback) && isCompressed(clip, now);
+  const better = work.playback ? (await store.ready()).filter((clip) => improvable(clip) && due(clip) && work.owns(clip)) : [];
+  const toAsk = (clip: Clip) => clip.status === "waiting" || (Boolean(work.playback) && clip.status === "requested");
+  const waiting = (work.mayDownload === false ? [] : [...open.filter(toAsk), ...better]).sort((a, b) => Number(b.origin === "request") - Number(a.origin === "request") || b.atMs - a.atMs);
   const began = Date.now();
   for (const clip of waiting) {
     // Playing takes as long as the video: the next run goes on before this one gets too old.
     if (budget.asks <= 0 || Date.now() - began > MAX_REQUEST_MS) break;
     if (work.playback) {
       // Playing takes minutes, so two runs can be at work together: look again at what the other one did.
-      const current = await store.pending();
+      const current = [...(await store.pending()), ...(await store.ready()).filter(improvable)];
       const playing = current.some((other) => other.platformDeviceId === clip.platformDeviceId && (other.playingUntilMs ?? 0) > Date.now() - began + now);
-      if (playing || !current.some((other) => other.id === clip.id && other.status === "waiting" && due(other))) continue;
+      if (playing || !current.some((other) => other.id === clip.id && due(other))) continue;
     }
     budget.asks -= 1;
     // Clips queued before the length was fixed at a few seconds still carry their old, longer window.
@@ -680,13 +714,23 @@ export async function workOnClips(work: ClipWork, store: ClipStore, budget = { a
     }
     const wanted = clip.origin === "event" ? { ...clip, channel: channelOfView(clip.channel ?? 1, views), fromMs: clip.atMs - EVENT_VIDEO_SECONDS * 1000, toMs: clip.atMs + EVENT_VIDEO_SECONDS * 1000 } : clip;
     await attempt(async () => {
-      for (const next of await askCamera({ ...work, onPlaying: (playing) => store.put(playing) }, wanted)) await put(next);
+      const asked = { ...wanted, ...(clip.status === "requested" ? { status: "waiting" as const } : {}) };
+      const answers = await askCamera({ ...work, onPlaying: (playing) => store.put(playing) }, asked).catch(async (error) => {
+        // For example a full download queue: the other clips go first.
+        await store.put(later(clip, now, 10 * MINUTE));
+        throw error;
+      });
+      for (const next of answers) {
+        // A compressed copy stays visible until its original is here.
+        if (clip.status !== "ready" || next.status === "saved") await put(next);
+        else await store.put({ ...next, status: "ready", failures: next.status === "failed" ? PLAY_FAILURES : next.failures });
+      }
     });
   }
 
   const { save } = work;
   if (!save) return ended;
-  for (const clip of (await store.ready()).filter((row) => row.path && due(row))) {
+  for (const clip of (await store.ready()).filter((row) => row.path && due(row) && !improvable(row))) {
     if (budget.saves <= 0) break;
     budget.saves -= 1;
     await attempt(async () => {

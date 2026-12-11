@@ -112,7 +112,8 @@ import {
   resolveB2Credentials,
   resolveB2Purpose,
   resolveB2ReadCredentials,
-  b2DefaultConfigured
+  b2DefaultConfigured,
+  b2TrackConfigured
 } from "./shared/b2BucketRouter";
 import {
   actionUserAlertForUser,
@@ -577,6 +578,8 @@ const b2UploadCache = new Map<string, B2UploadState>();
 const b2EnvOf = (env: Env) => env;
 
 const b2ArchiveEnabled = (env: Env) => b2DefaultConfigured(b2EnvOf(env));
+/** Camera videos go to the default bucket, or to Track's when there is no default one. */
+const cameraBucket = (env: Env): B2Purpose | null => (b2ArchiveEnabled(env) ? "default" : b2TrackConfigured(b2EnvOf(env)) ? "track" : null);
 
 const archiveSafePart = (value: string) =>
   String(value ?? "")
@@ -694,7 +697,8 @@ async function b2AuthorizeForPurpose(env: Env, purpose: B2Purpose): Promise<{
         Authorization: auth.authorizationToken,
         "content-type": "application/json"
       },
-      body: JSON.stringify({ accountId: auth.accountId })
+      // A key for one bucket may only ask for that bucket: without the id the answer is a refusal.
+      body: JSON.stringify({ accountId: auth.accountId, bucketId })
     });
     if (!response.ok) return null;
     const body = (await response.json()) as any;
@@ -3104,7 +3108,7 @@ const mediaTypeOf = (clip: Pick<Clip, "kind">, raw: unknown) => {
 };
 
 /** Copies a camera file into Vivi's storage, straight through when its size is known: videos do not fit in memory. */
-async function saveCameraFile(env: Env, clip: Clip, file: Response): Promise<{ storageKey: string; size: number; contentType: string }> {
+async function saveCameraFile(env: Env, clip: Clip, file: Response): Promise<{ storageKey: string; bucket?: "track"; size: number; contentType: string }> {
   const contentType = mediaTypeOf(clip, file.headers.get("content-type"));
   const part = (value: string) => value.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 120);
   const extension = contentType === "image/jpeg" ? "jpg" : contentType === "video/mp4" ? "mp4" : contentType.split("/")[1];
@@ -3119,7 +3123,8 @@ async function saveCameraFile(env: Env, clip: Clip, file: Response): Promise<{ s
     body = bytes;
   }
   if (!size) throw new Error("The camera file is empty.");
-  const target = await b2AuthorizeForPurpose(env, "default");
+  const bucket = cameraBucket(env) ?? "default";
+  const target = await b2AuthorizeForPurpose(env, bucket);
   const upload = target && (await b2GetUploadTarget(target.auth, target.bucketId, true));
   if (!upload) throw new Error("The video storage did not answer.");
   const response = await fetch(upload.uploadUrl, {
@@ -3134,7 +3139,7 @@ async function saveCameraFile(env: Env, clip: Clip, file: Response): Promise<{ s
     body
   });
   if (!response.ok) throw new Error(`The video storage answered with an error (${response.status}).`);
-  return { storageKey, size, contentType };
+  return { storageKey, ...(bucket === "track" ? { bucket } : {}), size, contentType };
 }
 
 /** The video somebody asked for has arrived, or will not: one email for all the views they chose. */
@@ -3242,6 +3247,10 @@ async function runStreamaxClips(env: Env) {
   }
   await env.ViviTEL.put(STREAMAX_CLIPS_STATE, JSON.stringify(state));
 
+  // Checked first: a camera must not send video over its SIM that then has nowhere to go.
+  const bucket = cameraBucket(env);
+  const canStore = Boolean(bucket && (await b2AuthorizeForPurpose(env, bucket).catch(() => null)));
+  if (bucket && !canStore) console.warn("Camera videos are not saved: the video storage did not answer.");
   const access = await readVideoAccess(config);
   if (access?.problems.length) console.warn("Camera video rights:", access.problems.join("; "));
   const views = await loadCameraViews(config).catch(() => undefined);
@@ -3255,7 +3264,7 @@ async function runStreamaxClips(env: Env) {
         ...(access ? { mayDownload: access.mayDownload } : {}),
         ...(views ? { views } : {}),
         owns: (clip) => String(tenant.assets.get(clip.assetId)?.platformDeviceId ?? "").trim() === clip.platformDeviceId,
-        ...(b2ArchiveEnabled(env) ? { save: (clip: Clip, file: Response) => saveCameraFile(env, clip, file), playback: {} } : {})
+        ...(canStore ? { save: (clip: Clip, file: Response) => saveCameraFile(env, clip, file), playback: {} } : {})
       };
       const ended = await workOnClips(work, clipStore(tenant.env.VIVI_D1, tenantId), budget);
       await tellAboutRequestedVideo(tenant.env, tenantId, ended, tenant.assets);
@@ -3365,7 +3374,7 @@ async function playCameraClip(request: Request, env: Env, url: URL, token: strin
   const range = request.headers.get("range");
   const name = url.searchParams.get("download") ? `video-${new Date(clip.atMs).toISOString().slice(0, 19)}.${clip.kind === "image" ? "jpg" : "mp4"}` : "";
   if (clip.storageKey) {
-    const target = await b2AuthorizeForPurpose(env, "default");
+    const target = await b2AuthorizeForPurpose(env, clip.bucket ?? "default");
     if (!target?.auth.downloadUrl) return new Response(null, { status: 502 });
     const path = clip.storageKey.split("/").map(encodeURIComponent).join("/");
     const file = await fetch(`${target.auth.downloadUrl.replace(/\/$/, "")}/file/${encodeURIComponent(target.bucketName)}/${path}`, {

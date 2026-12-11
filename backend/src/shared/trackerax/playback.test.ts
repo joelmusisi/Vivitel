@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import Database from "better-sqlite3";
 import { beforeEach, describe, expect, it } from "vitest";
-import { clipStore, requestedClips, workOnClips, type ClipWork } from "./clips";
+import { clipStore, filmedAt, requestedClips, workOnClips, type ClipWork } from "./clips";
 import { channelOfView } from "./devices";
 import { resetStreamaxHistoryCaches } from "./history";
 import { movieBuilder, movieResponse, readPlaylist, recordPlayback } from "./playback";
@@ -102,7 +102,7 @@ describe("playing a recording", () => {
       expect(stops(asked)).toHaveLength(1);
     }
     const { asked, options } = camera({ broken: true });
-    await expect(recordPlayback(config, input, options)).rejects.toThrow();
+    expect(await recordPlayback(config, input, options)).toHaveProperty("refused");
     expect(stops(asked)).toHaveLength(1);
   });
 });
@@ -159,6 +159,27 @@ describe("a clip in the gallery", () => {
     const made = camera();
     await run(made);
     expect(made.asked).toEqual([]);
+  });
+
+  it("replaces the platform's compressed copy of an event, which stays visible until then", async () => {
+    const event = { ...clip, id: "event:9", origin: "event" as const, status: "ready" as const, atMs: NOW - 2 * 3_600_000, path: "/events/9/attachment", fromMs: undefined, toMs: undefined };
+    await store().put({ ...clip, status: "failed" });
+    await store().put(event);
+    await run(camera({ refuse: true }));
+    expect(await store().get("event:9")).toMatchObject({ status: "ready", failures: 1, path: "/events/9/attachment" });
+    const made = camera();
+    await run(made, { now: NOW + 3_600_000 });
+    expect(started(made)[0][1]).toMatchObject({ start_time: "2026-12-09 12:59:57", end_time: "2026-12-09 13:00:03" });
+    expect(await store().get("event:9")).toMatchObject({ status: "saved", sound: true });
+  });
+
+  it("knows when a recording was filmed from its name", () => {
+    const setup = { offsetMinutes: 180 } as any;
+    const iso = (name: string) => new Date(filmedAt(name, setup)).toISOString();
+    expect(iso("X/CH1_20261211134821_20261211135027_tx.mp4")).toBe("2026-12-11T13:48:21.000Z");
+    expect(iso("X/CH1_20261211134821_20261211135027_tx_clip_164921_6s.mp4")).toBe("2026-12-11T13:49:21.000Z");
+    expect(iso("CH1_20261211205950_20261211210150_tx_clip_000010_6s.mp4")).toBe("2026-12-11T21:00:10.000Z");
+    expect(filmedAt("ch1_20261005170711.mp4", setup)).toBeNaN();
   });
 
   it("gives up after a few tries when the video cannot be stored", async () => {
