@@ -164,6 +164,45 @@ export async function loadGalleryEventIds(config: TrackeraxConfig, options?: Tra
   return ids;
 }
 
+export type VideoAccess = { mayDownload: boolean; problems: string[] };
+
+/**
+ * What the platform lets Vivi's account do with video. Listing recordings needs the right to view video, fetching
+ * them the right to edit it. Null when the account could not be read: nothing is then held back.
+ */
+export async function readVideoAccess(config: TrackeraxConfig, options?: TrackeraxCallOptions): Promise<VideoAccess | null> {
+  try {
+    const user = await trackeraxGet(config, "/get_user_data", {}, options);
+    const permissions = record(user.permissions);
+    if (!Object.keys(permissions).length) return null;
+    const may = (key: string, action: "view" | "edit") => record(permissions[key])[action] === true;
+    const missing = ([["video", "view"], ["video", "edit"], ["camera", "view"], ["events", "view"], ["cameras_module", "view"]] as const).filter(([key, action]) => !may(key, action));
+    const days = user.days_left == null ? NaN : Number(user.days_left);
+    return {
+      // Either right lets an event's clip be asked for again; recordings need the first.
+      mayDownload: may("video", "edit") || may("cameras_module", "edit"),
+      problems: [
+        ...missing.map(([key, action]) => `no right ${key}.${action}`),
+        ...(user.cameras_module === false ? ["the cameras module is off"] : []),
+        ...(days <= 0 ? ["the account has expired"] : [])
+      ]
+    };
+  } catch (error) {
+    console.warn("Camera video rights not read:", (error as Error)?.message ?? error);
+    return null;
+  }
+}
+
+/** Says what the event clips that the platform fetches by itself are waiting for. */
+export async function logVideoQueue(config: TrackeraxConfig, options?: TrackeraxCallOptions): Promise<void> {
+  try {
+    const { devices } = await trackeraxGet(config, "/events/video_queue", {}, options);
+    console.log("Camera event video queue:", JSON.stringify(devices ?? []).slice(0, 1500));
+  } catch (error) {
+    console.warn("Camera event video queue not read:", (error as Error)?.message ?? error);
+  }
+}
+
 export async function collectEventClips(
   events: StreamaxEvent[],
   owners: Map<string, LinkedTenantAsset>,
@@ -392,6 +431,8 @@ export type ClipWork = {
   waitMs?: number;
   /** Whether this camera is still the one of this customer's asset. */
   owns: (clip: Clip) => boolean;
+  /** False when the platform refuses every download: cameras are then not asked, which would only use SIM data. */
+  mayDownload?: boolean;
   /** Copies a file into Vivi's storage. Without one, the platform's copy stays in use. */
   save?: (clip: Clip, file: Response) => Promise<{ storageKey: string; size: number; contentType: string }>;
   now?: number;
@@ -579,7 +620,7 @@ export async function workOnClips(work: ClipWork, store: ClipStore, budget = { a
   });
 
   // One question at a time per camera: it keeps only its last answer. What a person asked for goes first.
-  const waiting = open.filter((clip) => clip.status === "waiting").sort((a, b) => Number(b.origin === "request") - Number(a.origin === "request") || b.atMs - a.atMs);
+  const waiting = (work.mayDownload === false ? [] : open).filter((clip) => clip.status === "waiting").sort((a, b) => Number(b.origin === "request") - Number(a.origin === "request") || b.atMs - a.atMs);
   for (const clip of waiting) {
     if (budget.asks <= 0) break;
     budget.asks -= 1;

@@ -184,7 +184,7 @@ import { acceptedBeforeRecords, compiledSettingsKey, desiredStreamaxSettings, li
 import { slug } from "./shared/trackerax/alerts";
 import { TrackeraxError, trackeraxMedia, trackeraxTakePhoto } from "./shared/trackerax/client";
 import { loadTrackeraxPositions } from "./shared/trackerax/devices";
-import { clipResponse, clipStore, collectCameraFiles, collectEventClips, loadGalleryEventIds, MAX_OPEN_REQUESTS, MAX_REQUEST_MS, readClipTicket, requestedClips, signClipTicket, takeTripStartSnaps, workOnClips, type Clip, type ClipWork, type TripState } from "./shared/trackerax/clips";
+import { clipResponse, clipStore, collectCameraFiles, collectEventClips, loadGalleryEventIds, logVideoQueue, readVideoAccess, MAX_OPEN_REQUESTS, MAX_REQUEST_MS, readClipTicket, requestedClips, signClipTicket, takeTripStartSnaps, workOnClips, type Clip, type ClipWork, type TripState } from "./shared/trackerax/clips";
 import { openStreamaxLive, readLiveTicket, relayLiveMedia, signLiveTicket } from "./shared/trackerax/live";
 import { handleTrackeraxRequest } from "./shared/trackerax/handleRequest";
 import { PLATFORM_FIELDS, STREAMAX_PLATFORM, isLinkedToStreamax, streamaxPositionPatch } from "./shared/trackerax/positions";
@@ -3207,10 +3207,15 @@ async function runStreamaxClips(env: Env) {
     const step = 7 * 24 * 60 * 60_000;
     // Events whose video the platform already holds are fetched from it, not asked of the camera.
     const gallery = await loadGalleryEventIds(config);
+    let withClip = 0;
+    let seen = 0;
     for (let back = 0; back < span; back += step) {
       const events = await loadStreamaxEvents(config, { fromMs: now - Math.min(span, back + step), toMs: now - back + (back ? 0 : 5 * 60_000) });
+      seen += events.length;
+      withClip += events.filter((event) => event.hasClip).length;
       await collectEventClips(events.map((event) => (gallery.has(String(event.id)) ? { ...event, hasClip: true } : event)), owners, store, now);
     }
+    console.log(`Camera events: ${seen}, with a video or photo: ${withClip}, in the gallery: ${gallery.size}`);
     if (full) state.fullAt = now;
   } catch (error) {
     console.warn("Camera clips failed:", errorText(error, "unknown"));
@@ -3237,11 +3242,15 @@ async function runStreamaxClips(env: Env) {
   }
   await env.ViviTEL.put(STREAMAX_CLIPS_STATE, JSON.stringify(state));
 
+  const access = await readVideoAccess(config);
+  if (access?.problems.length) console.warn("Camera video rights:", access.problems.join("; "));
+  await logVideoQueue(config);
   const budget = { asks: 5, saves: 6 };
   for (const [tenantId, tenant] of tenants) {
     try {
       const work: ClipWork = {
         config,
+        ...(access ? { mayDownload: access.mayDownload } : {}),
         owns: (clip) => String(tenant.assets.get(clip.assetId)?.platformDeviceId ?? "").trim() === clip.platformDeviceId,
         ...(b2ArchiveEnabled(env) ? { save: (clip: Clip, file: Response) => saveCameraFile(env, clip, file) } : {})
       };

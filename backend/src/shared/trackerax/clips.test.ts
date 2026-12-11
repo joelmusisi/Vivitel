@@ -2,7 +2,7 @@ import Database from "better-sqlite3";
 import { beforeEach, describe, expect, it } from "vitest";
 import worker from "../../worker";
 import { CAMERA_EVENTS } from "./alerts";
-import { clipStore, collectCameraFiles, collectEventClips, loadGalleryEventIds, readClipTicket, requestedClips, signClipTicket, takeTripStartSnaps, TRIP_SNAP_NAME, workOnClips, type Clip, type ClipWork, type TripState } from "./clips";
+import { clipStore, collectCameraFiles, collectEventClips, loadGalleryEventIds, readClipTicket, readVideoAccess, requestedClips, signClipTicket, takeTripStartSnaps, TRIP_SNAP_NAME, workOnClips, type Clip, type ClipWork, type TripState } from "./clips";
 import { trackeraxMediaPath } from "./client";
 import type { LinkedTenantAsset } from "./eventAlerts";
 import { resetStreamaxHistoryCaches, type StreamaxEvent } from "./history";
@@ -134,6 +134,29 @@ describe("files the camera uploaded by itself", () => {
     expect(await collectCameraFiles(config, owner(), store(), NOW, work(answers).options)).toBe(1);
     const own = (await everything()).filter((clip) => clip.origin === "camera");
     expect(own.map((clip) => [clip.status, clip.channel, new Date(clip.atMs).toISOString()])).toEqual([["duplicate", 1, "2026-12-09T11:54:50.000Z"], ["ready", 2, "2026-12-09T07:00:00.000Z"]]);
+  });
+});
+
+describe("what the account may do with video", () => {
+  const all = { view: true, edit: true };
+  const read = (body: object) => readVideoAccess(config, work({ "/get_user_data": () => body }).options);
+
+  it("names each right that is missing, and knows nothing when the account cannot be read", async () => {
+    expect(await read({ permissions: { video: all, camera: all, events: all, cameras_module: all }, cameras_module: true, days_left: null })).toEqual({ mayDownload: true, problems: [] });
+    expect(await read({ permissions: { video: { view: true, edit: false }, camera: all, events: all }, cameras_module: false, days_left: 0 })).toEqual({
+      mayDownload: false,
+      problems: ["no right video.edit", "no right cameras_module.view", "the cameras module is off", "the account has expired"]
+    });
+    expect(await read({ permissions: {} })).toBeNull();
+    expect(await readVideoAccess(config, work({}).options)).toBeNull();
+  });
+
+  it("does not ask cameras for videos the platform would refuse, and keeps them for later", async () => {
+    await collect([event(1, "adas_ldw", 600, false)]);
+    const asked: Array<[string, any]> = [];
+    await workOnClips(work({}, asked, { mayDownload: false }), store());
+    expect(asked).toEqual([]);
+    expect((await everything())[0]).toMatchObject({ status: "waiting" });
   });
 });
 

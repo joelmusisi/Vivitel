@@ -324,6 +324,7 @@ export async function applyStreamaxAlerts(
       if (!(error instanceof TrackeraxError) || !error.refused) throw error;
       // A device whose video the platform cannot fetch must still raise the alert.
       if (payload.download_video === 1) {
+        console.warn(`Streamax alert ${payload.name}: kept without video. ${error.message}`);
         const { media_type: _media, video_seconds_before: _before, video_seconds_after: _after, video_channel: _channel, ...rest } = payload;
         return write(key, path, { ...rest, download_video: 0 });
       }
