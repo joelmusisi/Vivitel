@@ -63,9 +63,16 @@ describe("loadTripsWithDayCache", () => {
   });
 
   it("passes short ranges straight through", async () => {
-    const now = Date.now();
-    const fetchRange = vi.fn(async () => ({ ok: true, trips: [] as Trip[] }));
-    await loadTripsWithDayCache<Trip>(["1"], new Date(now - 3_600_000).toISOString(), new Date(now).toISOString(), "test-c", fetchRange);
-    expect(fetchRange).toHaveBeenCalledTimes(1);
+    // Midday, so the last hour never crosses midnight (that range is split per day on purpose).
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 5, 15, 12, 0, 0));
+    try {
+      const now = Date.now();
+      const fetchRange = vi.fn(async () => ({ ok: true, trips: [] as Trip[] }));
+      await loadTripsWithDayCache<Trip>(["1"], new Date(now - 3_600_000).toISOString(), new Date(now).toISOString(), "test-c", fetchRange);
+      expect(fetchRange).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
