@@ -2,7 +2,7 @@ import { CAMERA_EVENTS, EVENT_VIDEO_SECONDS, specsForEvent, type StreamaxAlertSp
 import { trackeraxDevice, TrackeraxError, trackeraxGet, trackeraxMedia, trackeraxMediaPath, trackeraxPost, type TrackeraxCallOptions } from "./client";
 import { channelOfView, type CameraViews } from "./devices";
 import type { LinkedTenantAsset } from "./eventAlerts";
-import { fromAccountTime, readAccountSetup, toAccountTime, type AccountSetup, type StreamaxEvent } from "./history";
+import { fromAccountTime, readAccountSetup, toAccountTime, type AccountSetup, type StreamaxEvent, type StreamaxRoutePoint } from "./history";
 import { movieResponse, recordPlayback, type PlaybackOptions } from "./playback";
 import type { TrackeraxConfig } from "./secrets";
 
@@ -60,6 +60,9 @@ export type Clip = {
   storageKey?: string;
   /** The bucket of `storageKey`, when it is not the default one. */
   bucket?: "track";
+  /** Time of the first picture of the stored video, and its length. */
+  filmedFromMs?: number;
+  filmedSeconds?: number;
   /** Whether the stored video has sound. */
   sound?: boolean;
   contentType?: string;
@@ -453,6 +456,8 @@ export type ClipWork = {
   playback?: PlaybackOptions;
   /** Camera channels per device. The platform refuses a channel that is not among them. */
   views?: Map<string, CameraViews>;
+  /** Whether this camera already has a stored video of another moment with exactly this size. */
+  sameSize?: (clip: Clip, size: number) => Promise<boolean>;
   /** Told before the camera starts to play. */
   onPlaying?: (clip: Clip) => Promise<void>;
   now?: number;
@@ -563,6 +568,9 @@ export async function askCamera(work: ClipWork, clip: Clip): Promise<Clip[]> {
 }
 
 const PLAY_FAILURES = 6;
+/** Played on after the wanted seconds, so that the last one is complete. */
+const PLAY_MARGIN_MS = 2_000;
+const CAMERAS_AT_ONCE = 4;
 
 /** Plays the wanted seconds from the camera's card and stores them as one video. */
 async function playClip(
@@ -573,12 +581,16 @@ async function playClip(
   offline: (why: string) => Clip[]
 ): Promise<Clip> {
   const now = work.now ?? Date.now();
-  const [first] = recordings;
+  // Cameras play a file from its first second whatever time is asked. The file that starts last before the wanted
+  // seconds costs the least SIM data to get there.
+  const before = recordings.filter((row) => row.startMs <= clip.fromMs! && row.endMs > clip.fromMs!);
+  const first = before[before.length - 1] ?? recordings[0];
   const start = Math.max(first.startMs, clip.fromMs!);
   const end = Math.min(Math.max(...recordings.map((row) => row.endMs)), clip.toMs!);
   const seconds = Math.max(1, Math.round((end - start) / 1000));
   const number = (...names: string[]) => Number(pick(first.item, ...names) ?? 0);
-  const playing = { ...clip, playingUntilMs: now + seconds * 2_000 + 2 * MINUTE };
+  const skipSeconds = (start - first.startMs) / 1000;
+  const playing = { ...clip, playingUntilMs: now + (skipSeconds + seconds) * 2_000 + 2 * MINUTE };
   await work.onPlaying?.(playing);
   const again = (why: string): Clip => {
     const failures = (clip.failures ?? 0) + 1;
@@ -588,8 +600,9 @@ async function playClip(
   const result = await recordPlayback(work.config, {
     deviceId: clip.platformDeviceId,
     channel: clip.channel ?? 1,
-    startTime: toAccountTime(start, setup),
-    endTime: toAccountTime(end, setup),
+    startTime: toAccountTime(first.startMs, setup),
+    endTime: toAccountTime(end + PLAY_MARGIN_MS, setup),
+    skipSeconds,
     seconds,
     mediaType: number("media_type", "mediaType"),
     streamType: number("stream_type", "streamType"),
@@ -597,11 +610,14 @@ async function playClip(
   }, { ...work.options, ...work.playback }).catch((error) => ({ refused: String((error as Error)?.message ?? error) }));
   if ("busy" in result) return later(clip, now, 5 * MINUTE);
   if ("refused" in result) return again(result.refused);
+  // Two different moments never make the same file: this would be footage of another event.
+  const size = result.parts.reduce((sum, part) => sum + part.length, 0);
+  if (await work.sameSize?.(clip, size)) return again("the platform sent the video of another moment");
   // Counted like a refusal: every new try has the camera send the video again over its SIM.
   const stored = await work.save(clip, movieResponse(result.parts)).catch((error) => String((error as Error)?.message ?? error));
   if (typeof stored === "string") return again(stored);
   console.log(`Camera video saved: ${clip.id} (device ${clip.platformDeviceId}, ${Math.round(result.seconds)} s, ${stored.size} bytes, ${result.sound ? "with" : "no"} sound)`);
-  return { ...clip, ...stored, sound: result.sound, kind: "video", status: "saved", atMs: clip.origin === "event" ? clip.atMs : start };
+  return { ...clip, ...stored, sound: result.sound, filmedFromMs: Math.round(first.startMs + result.from * 1000), filmedSeconds: result.seconds, kind: "video", status: "saved", atMs: clip.origin === "event" ? clip.atMs : start };
 }
 
 const RETRY_CODES = new Set(["timeout_upload", "timeout_waiting", "send_failed", "broken", "quota", "upload_failed"]);
@@ -696,36 +712,62 @@ export async function workOnClips(work: ClipWork, store: ClipStore, budget = { a
   const toAsk = (clip: Clip) => clip.status === "waiting" || (Boolean(work.playback) && clip.status === "requested");
   const waiting = (work.mayDownload === false ? [] : [...open.filter(toAsk), ...better]).sort((a, b) => Number(b.origin === "request") - Number(a.origin === "request") || b.atMs - a.atMs);
   const began = Date.now();
-  for (const clip of waiting) {
+  /** Cameras that did not answer in this run: their other clips need not be tried now. */
+  const silent = new Set<string>();
+  const takeClip = async (clip: Clip) => {
+    if (work.playback && silent.has(clip.platformDeviceId)) return;
     // Playing takes as long as the video: the next run goes on before this one gets too old.
-    if (budget.asks <= 0 || Date.now() - began > MAX_REQUEST_MS) break;
+    if (budget.asks <= 0 || Date.now() - began > MAX_REQUEST_MS) return;
     if (work.playback) {
       // Playing takes minutes, so two runs can be at work together: look again at what the other one did.
       const current = [...(await store.pending()), ...(await store.ready()).filter(improvable)];
       const playing = current.some((other) => other.platformDeviceId === clip.platformDeviceId && (other.playingUntilMs ?? 0) > Date.now() - began + now);
-      if (playing || !current.some((other) => other.id === clip.id && due(other))) continue;
+      if (playing || !current.some((other) => other.id === clip.id && due(other))) return;
     }
     budget.asks -= 1;
     // Clips queued before the length was fixed at a few seconds still carry their old, longer window.
     const views = work.views?.get(clip.platformDeviceId);
     if (clip.origin !== "event" && views?.channels.length && !views.channels.includes(clip.channel ?? 1)) {
       await put(failed(clip, "This vehicle has no such camera view."));
-      continue;
+      return;
     }
     const wanted = clip.origin === "event" ? { ...clip, channel: channelOfView(clip.channel ?? 1, views), fromMs: clip.atMs - EVENT_VIDEO_SECONDS * 1000, toMs: clip.atMs + EVENT_VIDEO_SECONDS * 1000 } : clip;
     await attempt(async () => {
       const asked = { ...wanted, ...(clip.status === "requested" ? { status: "waiting" as const } : {}) };
-      const answers = await askCamera({ ...work, onPlaying: (playing) => store.put(playing) }, asked).catch(async (error) => {
+      const answers = await askCamera({
+        ...work,
+        onPlaying: (playing) => store.put(playing),
+        sameSize: async (one, size) => (await store.between(now - RECOVERY_MS, now, 20_000)).some((other) =>
+          other.id !== one.id && other.platformDeviceId === one.platformDeviceId && other.status === "saved" && other.size === size
+          && (other.fromMs !== one.fromMs || other.channel !== one.channel))
+      }, asked).catch(async (error) => {
         // For example a full download queue: the other clips go first.
         await store.put(later(clip, now, 10 * MINUTE));
         throw error;
       });
+      if (work.playback && answers.some((next) => next.status === "waiting" && (next.failures ?? 0) === (clip.failures ?? 0))) {
+        // Cheap for everybody: no video was sent, so the cameras that are online keep their turns.
+        silent.add(clip.platformDeviceId);
+        budget.asks += 1;
+      }
       for (const next of answers) {
         // A compressed copy stays visible until its original is here.
         if (clip.status !== "ready" || next.status === "saved") await put(next);
         else await store.put({ ...next, status: "ready", failures: next.status === "failed" ? PLAY_FAILURES : next.failures });
       }
     });
+  };
+  if (!work.playback) for (const clip of waiting) await takeClip(clip);
+  else {
+    // What a person asked for can be minutes long and is kept in memory: one at a time. Events are a few seconds.
+    for (const clip of waiting.filter((row) => row.origin === "request")) await takeClip(clip);
+    const cameras = [...new Set(waiting.map((clip) => clip.platformDeviceId))];
+    const next = async (): Promise<void> => {
+      for (let deviceId = cameras.shift(); deviceId; deviceId = cameras.shift()) {
+        for (const clip of waiting) if (clip.origin !== "request" && clip.platformDeviceId === deviceId) await takeClip(clip);
+      }
+    };
+    await Promise.all(Array.from({ length: CAMERAS_AT_ONCE }, next));
   }
 
   const { save } = work;
@@ -805,6 +847,25 @@ export async function readClipTicket(key: CryptoKey, token: string, now = Date.n
   } catch {
     return null;
   }
+}
+
+/** The time a clip covers, for the stamp on the picture. */
+export function stampWindow(clip: Clip): { fromMs: number; toMs: number } {
+  if (clip.filmedFromMs) return { fromMs: clip.filmedFromMs, toMs: clip.filmedFromMs + (clip.filmedSeconds ?? 6) * 1000 };
+  const around = EVENT_VIDEO_SECONDS * 1000;
+  if (clip.origin === "event") return { fromMs: clip.atMs - around, toMs: clip.atMs + around };
+  const length = clip.toMs && clip.fromMs ? clip.toMs - clip.fromMs : MAX_REQUEST_MS;
+  return { fromMs: clip.atMs, toMs: clip.atMs + Math.min(length, 10 * MINUTE) };
+}
+
+const KPH_PER_KNOT = 1.852;
+
+/** Speeds of the vehicle during a clip, each with the second of the video from which it counts. */
+export function clipSpeeds(points: Array<Pick<StreamaxRoutePoint, "fixTime" | "speed">>, fromMs: number, toMs: number): Array<{ at: number; kph: number }> {
+  return points
+    .map((point) => ({ at: Math.round((Date.parse(point.fixTime) - fromMs) / 100) / 10, kph: Math.round(point.speed * KPH_PER_KNOT) }))
+    .filter((point) => Number.isFinite(point.at) && Number.isFinite(point.kph) && point.at >= -60 && point.at <= (toMs - fromMs) / 1000 + 60)
+    .sort((a, b) => a.at - b.at);
 }
 
 /** A file for the player, with seeking and without any header or address of where it came from. */

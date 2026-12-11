@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { VIVITEL_TRIP_RULES } from "../traccarTrips";
 import { ensureStreamaxGeofences, parseArea } from "./geofences";
-import { fromAccountTime, resetStreamaxHistoryCaches, streamaxHistoryId, toAccountTime } from "./history";
+import { fromAccountTime, resetStreamaxHistoryCaches, streamaxHistoryId, toAccountTime, parseHistory } from "./history";
 import { answerStreamaxHistory, answerStreamaxProxy, type StreamaxProxyDeps } from "./proxy";
 import { desiredStreamaxSettings, monitoredNames, readSettingsState } from "./settings";
 
@@ -66,6 +66,14 @@ describe("Streamax history", () => {
     expect(trips[0]).toMatchObject({ deviceId: id, deviceName: "UA 1" });
     // Route and trips of one period are one question to the platform.
     expect(asked.filter((url) => url.pathname.endsWith("/get_history"))).toHaveLength(1);
+  });
+
+  it("takes positions under the platform's internal number of this device, and of no other", () => {
+    const setup = { offsetMinutes: 180, kphPerUnit: 1 } as any;
+    const row = (device_id: number, minute: string) => ({ id: 1, device_id, raw_time: `2026-12-11 19:${minute}:00`, speed: 57, latitude: -6, longitude: 35 });
+    const body = (id: number) => ({ device: { id, traccar_device_id: 4111 }, items: [{ status: 1, items: [row(4111, "56"), row(4094, "57")] }] });
+    expect(parseHistory(body(4105), "4105", setup).map((point) => point.fixTime)).toEqual(["2026-12-11T16:56:00.000Z"]);
+    expect(parseHistory(body(4094), "4105", setup)).toEqual([]);
   });
 
   it("lists only this camera's events", async () => {

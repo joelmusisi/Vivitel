@@ -185,7 +185,7 @@ import { acceptedBeforeRecords, compiledSettingsKey, desiredStreamaxSettings, li
 import { slug } from "./shared/trackerax/alerts";
 import { TrackeraxError, trackeraxMedia, trackeraxTakePhoto } from "./shared/trackerax/client";
 import { loadCameraViews, loadTrackeraxPositions } from "./shared/trackerax/devices";
-import { clipResponse, clipStore, collectCameraFiles, collectEventClips, loadGalleryEventIds, readVideoAccess, MAX_OPEN_REQUESTS, MAX_REQUEST_MS, readClipTicket, requestedClips, signClipTicket, takeTripStartSnaps, workOnClips, type Clip, type ClipWork, type TripState } from "./shared/trackerax/clips";
+import { clipResponse, clipSpeeds, clipStore, stampWindow, collectCameraFiles, collectEventClips, loadGalleryEventIds, readVideoAccess, MAX_OPEN_REQUESTS, MAX_REQUEST_MS, readClipTicket, requestedClips, signClipTicket, takeTripStartSnaps, workOnClips, type Clip, type ClipWork, type TripState } from "./shared/trackerax/clips";
 import { openStreamaxLive, readLiveTicket, relayLiveMedia, signLiveTicket } from "./shared/trackerax/live";
 import { handleTrackeraxRequest } from "./shared/trackerax/handleRequest";
 import { PLATFORM_FIELDS, STREAMAX_PLATFORM, isLinkedToStreamax, streamaxPositionPatch } from "./shared/trackerax/positions";
@@ -3256,7 +3256,7 @@ async function runStreamaxClips(env: Env) {
   const views = await loadCameraViews(config).catch(() => undefined);
   const linked = [...(views ?? [])].filter(([deviceId]) => owners.has(deviceId));
   if (linked.length) console.log("Camera channels:", linked.map(([deviceId, view]) => `${deviceId}=${view.channels.map((channel) => `${channel}${view.roles[channel] ? `:${view.roles[channel]}` : ""}`).join("+") || "?"}`).join(", "));
-  const budget = { asks: 5, saves: 6 };
+  const budget = { asks: 10, saves: 6 };
   for (const [tenantId, tenant] of tenants) {
     try {
       const work: ClipWork = {
@@ -3371,6 +3371,12 @@ async function playCameraClip(request: Request, env: Env, url: URL, token: strin
   const tenantEnv = envForStorageTenant(env, ticket.tenantId);
   const clip = await clipStore(tenantEnv.VIVI_D1, ticket.tenantId).get(ticket.clipId);
   if (!clip) return notFound();
+  if (url.searchParams.get("stamp")) {
+    const config = readTrackeraxConfig(env);
+    const { fromMs, toMs } = stampWindow(clip);
+    const points = config ? await loadStreamaxPositions(config, clip.platformDeviceId, fromMs - 60_000, toMs + 60_000).catch(() => []) : [];
+    return json({ fromMs, speeds: clipSpeeds(points, fromMs, toMs) });
+  }
   const range = request.headers.get("range");
   const name = url.searchParams.get("download") ? `video-${new Date(clip.atMs).toISOString().slice(0, 19)}.${clip.kind === "image" ? "jpg" : "mp4"}` : "";
   if (clip.storageKey) {

@@ -3,6 +3,7 @@ import { notificationDisplayName } from "../utils/notificationDisplayName";
 import { notificationToken, useTrackedNotifications } from "../utils/trackedNotifications";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import StampedVideo from "../components/StampedVideo";
 import ScheduleDateTimePicker from "../components/ScheduleDateTimePicker";
 import VideoGalleryIcon from "../components/VideoGalleryIcon";
 import { getAssetsFromApi, getDriversFromApi, getSiteTimeZoneSettings, resolveTimeZoneForSite, timeZoneShortName, type SiteTimeZoneSettings } from "../utils/api";
@@ -33,6 +34,7 @@ import {
 } from "../utils/cms808";
 import { loadCameraClips, type CameraClipItem } from "../utils/cameraClips";
 import { isCms808Server } from "../utils/regionServers";
+import { loadVideoStamp, stampVideo } from "../utils/videoStamp";
 import "../index.css";
 
 const roundBtn: React.CSSProperties = {
@@ -215,12 +217,25 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
         ).values()
       ).sort((left, right) => (channelOf(left) ?? 0) - (channelOf(right) ?? 0) || left.atMs - right.atMs)
     : [];
+  const stampOf = (clip: Cms808EvidenceItem) => {
+    const timeZone = resolveTimeZoneForSite(clip.site, siteTimeZones);
+    return { registration: clip.plate || clip.deviceId, timeZone, zoneName: timeZoneShortName(timeZone, new Date(clip.atMs || Date.now())) };
+  };
   const downloadClip = async (clip: Cms808EvidenceItem, label: string) => {
     const name = `${clip.plate || clip.deviceId}-${label.replace(/\s+/g, "")}-${clip.atMs || Date.now()}.mp4`;
     try {
       const response = await fetch(clip.url);
       if (!response.ok) throw new Error("download failed");
-      const href = URL.createObjectURL(await response.blob());
+      let file = await response.blob();
+      const stamp = clip.mediaKind === "image" ? null : await loadVideoStamp(clip.url, stampOf(clip));
+      if (stamp) {
+        showToast("Writing the registration, speed and time on the video…", "info");
+        file = await stampVideo(file, stamp).catch(() => {
+          showToast("This browser could not write on the video. It is saved without the stamp.", "info");
+          return file;
+        });
+      }
+      const href = URL.createObjectURL(file);
       const link = document.createElement("a");
       link.href = href;
       link.download = name;
@@ -872,26 +887,18 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
                 {playerChannels.length ? (
                   playerChannels.map((clip, index) => (
                     <div key={clip.id} style={{ position: "relative", background: "#d9d9d9", borderRadius: 6, overflow: "hidden" }}>
-                      <video
-                        ref={(node) => {
+                      <StampedVideo
+                        videoRef={(node) => {
                           playerVideoRefs.current[clip.id] = node;
                         }}
                         src={clip.url}
+                        {...stampOf(clip)}
                         poster={posterFor(clip)}
                         controls
                         preload="metadata"
                         playsInline
-                        style={{ width: "100%", maxHeight: 260, background: "#000", display: "block" }}
+                        style={{ width: "100%", maxHeight: 420, background: "#000", display: "block" }}
                       />
-                      <button
-                        type="button"
-                        aria-label="Maximise"
-                        title="Maximise (Esc to exit)"
-                        onClick={() => void playerVideoRefs.current[clip.id]?.requestFullscreen?.()}
-                        style={{ position: "absolute", top: 8, left: 8, width: 30, height: 30, border: 0, borderRadius: 8, background: "rgba(17,17,17,.75)", color: "#fff", cursor: "pointer", fontSize: 16 }}
-                      >
-                        <VideoGalleryIcon name="expand" size={16} />
-                      </button>
                       <span style={{ position: "absolute", top: 8, right: 8, background: "#111", color: "#fff", fontSize: 12, fontWeight: 700, padding: "3px 8px", borderRadius: 6 }}>
                         {channelLabel(clip, index)}
                       </span>

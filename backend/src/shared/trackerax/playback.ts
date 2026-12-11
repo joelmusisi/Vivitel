@@ -12,6 +12,8 @@ export type PlaybackInput = {
   /** In the clock of the platform account. */
   startTime: string;
   endTime: string;
+  /** Video before the wanted part: played, but not kept. */
+  skipSeconds?: number;
   seconds: number;
   mediaType: number;
   streamType: number;
@@ -25,7 +27,7 @@ export type PlaybackOptions = TrackeraxCallOptions & {
   quietMs?: number;
 };
 /** The parts of one MP4 file, or why there is none. */
-export type PlaybackResult = { parts: Uint8Array[]; seconds: number; sound: boolean } | { refused: string } | { busy: true };
+export type PlaybackResult = { parts: Uint8Array[]; seconds: number; sound: boolean; /** Seconds between the start of the playback and the first stored picture. */ from: number } | { refused: string } | { busy: true };
 
 const record = (value: unknown) => (value && typeof value === "object" && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
 
@@ -40,18 +42,58 @@ export function readPlaylist(playlist: string): { pieces: Array<{ name: string; 
   return { pieces, ended: /^#EXT-X-ENDLIST/m.test(playlist) };
 }
 
+/** First and last picture time of a piece, in seconds since the playback began. Null without pictures. */
+export function pieceTimes(bytes: Uint8Array): { from: number; to: number } | null {
+  let from = Infinity;
+  let to = -Infinity;
+  for (let at = 0; at + 188 <= bytes.length; at += 188) {
+    if (bytes[at] !== 0x47 || !(bytes[at + 1] & 0x40)) continue;
+    const pes = at + 4 + (bytes[at + 3] & 0x20 ? bytes[at + 4] + 1 : 0);
+    if (bytes[pes] || bytes[pes + 1] || bytes[pes + 2] !== 1 || (bytes[pes + 3] & 0xf0) !== 0xe0 || !(bytes[pes + 7] & 0x80)) continue;
+    const time = pes + 9;
+    const ticks = ((bytes[time] >> 1) & 7) * 2 ** 30 + (bytes[time + 1] << 22) + ((bytes[time + 2] >> 1) << 15) + (bytes[time + 3] << 7) + (bytes[time + 4] >> 1);
+    from = Math.min(from, ticks / 90_000);
+    to = Math.max(to, ticks / 90_000);
+  }
+  return to >= from ? { from, to } : null;
+}
+
+/** Tells two pieces of video apart whatever they are called. */
+function fingerprint(bytes: Uint8Array): string {
+  let sum = 2166136261;
+  const step = Math.max(1, Math.floor(bytes.length / 4096));
+  for (let at = 0; at < bytes.length; at += step) sum = Math.imul(sum ^ bytes[at], 16777619);
+  return `${bytes.length}:${sum >>> 0}`;
+}
+
 export async function recordPlayback(config: TrackeraxConfig, input: PlaybackInput, options: PlaybackOptions = {}): Promise<PlaybackResult> {
   const { deviceId, channel } = input;
   // Playing a recording can end the live view of the same camera: whoever is watching goes first.
   const live = record(await trackeraxDevice(config, deviceId, `live_stream_status/${channel}`, null, options).catch(() => null));
   if (live.active === true) return { busy: true };
 
+  const readList = async () => new TextDecoder().decode(await trackeraxPlaybackFile(config, deviceId, channel, "live.m3u8", options).catch(() => new Uint8Array()));
+  const readPiece = (file: string) => trackeraxPlaybackFile(config, deviceId, channel, file, options).catch(() => null);
+  // The platform goes on listing the last playback of this camera until the new one arrives, and may use the same file
+  // names again. Those pieces show another moment: storing them would put false footage under an event.
+  const oldList = await readList();
+  const old = new Set<string>();
+  for (const piece of readPlaylist(oldList).pieces) {
+    const bytes = await readPiece(piece.name);
+    if (bytes) old.add(fingerprint(bytes));
+  }
+
   const movie = movieBuilder();
   const taken = new Set<string>();
+  const skip = input.skipSeconds ?? 0;
   const firstMs = options.firstMs ?? 25_000;
   const quietMs = options.quietMs ?? 8_000;
   let seconds = 0;
   let missed = 0;
+  /** How far the camera has played, and the time of its first picture. */
+  let played = 0;
+  let origin: number | null = null;
+  let kept: number | null = null;
   try {
     const began = Date.now();
     const started = record(
@@ -67,24 +109,49 @@ export async function recordPlayback(config: TrackeraxConfig, input: PlaybackInp
     if (started.ok === false) return { refused: String(started.error ?? started.message ?? "") || "no reason given" };
 
     let newest = began;
-    while (Date.now() - began < input.seconds * 2_000 + firstMs) {
-      await new Promise((resolve) => setTimeout(resolve, options.pollMs ?? 500));
+    while (Date.now() - began < (skip + input.seconds) * 2_000 + firstMs) {
+      await new Promise((resolve) => setTimeout(resolve, options.pollMs ?? (played < skip - 5 ? 1_000 : 500)));
       const status = taken.size ? { segments: 1 } : record(await trackeraxDevice(config, deviceId, `live_stream_status/${channel}`, null, options, { playback: 1 }).catch(() => null));
       if (status.nak && !taken.size) return { refused: "the camera refused to play it" };
       if (Number(status.segments) >= 1) {
-        const playlist = await trackeraxPlaybackFile(config, deviceId, channel, "live.m3u8", options).catch(() => new Uint8Array());
-        const listed = readPlaylist(new TextDecoder().decode(playlist));
+        const playlist = await readList();
+        const listed = playlist === oldList ? { pieces: [], ended: false } : readPlaylist(playlist);
+        let fresh = taken.size > 0;
+        let done = false;
         for (const piece of listed.pieces) {
           if (taken.has(piece.name)) continue;
-          const bytes = await trackeraxPlaybackFile(config, deviceId, channel, piece.name, options).catch(() => null);
+          // Known to be of this playback, and well before the wanted seconds: not worth fetching.
+          if (fresh && played + piece.seconds < skip - 4) {
+            taken.add(piece.name);
+            played += piece.seconds;
+            newest = Date.now();
+            continue;
+          }
+          const bytes = await readPiece(piece.name);
+          if (bytes && old.has(fingerprint(bytes))) continue;
+          // A piece of the last playback that is already gone says nothing about this one.
+          if (!bytes && !fresh) continue;
+          fresh = true;
           // Only the newest pieces are kept on the platform: one that is gone must not cost the rest.
-          if (bytes) movie.add(bytes);
-          else missed += piece.seconds;
+          const times = bytes && pieceTimes(bytes);
+          if (times) {
+            // The clock starts at zero with the playback, also when the first pieces were already gone.
+            origin ??= times.from < 5 ? 0 : times.from;
+            // The stream's own clock is exact; the lengths in the list only tell about where to look.
+            played = times.to - origin;
+            done ||= played >= skip + input.seconds;
+          } else played += piece.seconds;
+          const wanted = times ? times.to - origin! > skip && times.from - origin! < skip + input.seconds : played > skip;
+          if (wanted && bytes) {
+            movie.add(bytes);
+            kept ??= times ? times.from - origin! : null;
+          }
+          else if (wanted) missed += piece.seconds;
           taken.add(piece.name);
-          if (bytes) seconds += piece.seconds;
+          if (wanted && bytes) seconds += piece.seconds;
           newest = Date.now();
         }
-        if (listed.ended || seconds + missed >= input.seconds + 1) break;
+        if ((listed.ended && fresh) || done) break;
       }
       if (Date.now() - newest > (taken.size ? quietMs : firstMs)) break;
     }
@@ -94,8 +161,8 @@ export async function recordPlayback(config: TrackeraxConfig, input: PlaybackInp
   }
   const parts = movie.parts();
   if (missed) console.warn(`Camera playback of ${deviceId}: ${missed.toFixed(1)} s of video were missed`);
-  if (!parts.length) return { refused: taken.size ? "the camera sent no H.264 picture" : "no video arrived from the camera" };
-  return { parts, seconds, sound: movie.sound() };
+  if (!parts.length) return { refused: taken.size ? "the recording has no H.264 picture at this time" : "no video arrived from the camera" };
+  return { parts, seconds, sound: movie.sound(), from: kept ?? skip };
 }
 
 const at = (bytes: Uint8Array, offset: number) => ((bytes[offset] << 24) | (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3]) >>> 0;

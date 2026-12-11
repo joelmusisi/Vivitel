@@ -131,13 +131,16 @@ export function parseHistory(body: unknown, platformDeviceId: string, setup: Acc
   const groups = record(body).items;
   if (!Array.isArray(groups)) throw unreadable();
   const deviceId = streamaxHistoryId(platformDeviceId);
+  // Positions carry the platform's internal number of the device, which the answer gives beside the public one.
+  const device = record(record(body).device);
+  const internalId = String(device.id ?? "") === platformDeviceId ? String(device.traccar_device_id ?? "") : "";
   const byTime = new Map<number, StreamaxRoutePoint>();
   for (const value of groups) {
     const group = record(value);
     if (Number(group.status) === EVENT_GROUP || !Array.isArray(group.items)) continue;
     for (const row of group.items) {
       const item = record(row);
-      if (item.device_id != null && String(item.device_id) !== platformDeviceId) continue;
+      if (item.device_id != null && ![platformDeviceId, internalId].includes(String(item.device_id))) continue;
       const ms = positionMs(item, setup);
       const latitude = Number(item.latitude ?? item.lat);
       const longitude = Number(item.longitude ?? item.lng);

@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import Database from "better-sqlite3";
 import { beforeEach, describe, expect, it } from "vitest";
-import { clipStore, filmedAt, requestedClips, workOnClips, type ClipWork } from "./clips";
+import { clipSpeeds, clipStore, filmedAt, stampWindow, requestedClips, workOnClips, type ClipWork } from "./clips";
 import { channelOfView } from "./devices";
 import { resetStreamaxHistoryCaches } from "./history";
-import { movieBuilder, movieResponse, readPlaylist, recordPlayback } from "./playback";
+import { movieBuilder, movieResponse, pieceTimes, readPlaylist, recordPlayback } from "./playback";
 
 const config = { baseUrl: "https://platform.test/api", apiHash: "secret-account-key" };
 const NOW = Date.parse("2026-12-09T12:00:00Z");
@@ -12,9 +12,11 @@ const segment = (name: string) => new Uint8Array(readFileSync(`node_modules/mux.
 const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
 const input = { deviceId: "42", channel: 1, startTime: "2026-12-09 13:00:00", endTime: "2026-12-09 13:00:06", seconds: 6, mediaType: 0, streamType: 1, storageType: 0 };
 
-type Camera = { live?: boolean; refuse?: boolean; nak?: boolean; silent?: boolean; broken?: boolean };
+type Camera = { live?: boolean; refuse?: boolean; nak?: boolean; silent?: boolean; broken?: boolean; /** Polls for which the last playback is still listed. */ stale?: number; staleEnded?: boolean };
 const camera = (kind: Camera = {}) => {
   const asked: Array<[string, any]> = [];
+  let lists = 0;
+  const isStale = () => kind.stale !== undefined && lists <= kind.stale;
   const fetchImpl = async (address: string, init: RequestInit) => {
     const url = new URL(address);
     const path = url.pathname.replace("/api", "");
@@ -22,15 +24,22 @@ const camera = (kind: Camera = {}) => {
     if (init.method === "POST") asked.push([path, body]);
     if (path === "/edit_setup_data") return json({ item: { utc_offset_minutes: 180, unit_of_distance: "km" } });
     if (path.endsWith("/recording_list_start")) return json({ ok: true, seq: 3 });
-    if (path.endsWith("/recording_list")) return json({ fresh: true, seq: 3, received_at: "2026-12-09 15:00:00", items: [{ channel: 1, utc_start: "261209095500", utc_end: "261209100500", streamType: 1 }] });
+    if (path.endsWith("/recording_list")) return json({ fresh: true, seq: 3, received_at: "2026-12-09 15:00:00", items: [{ channel: 1, utc_start: "261209095500", utc_end: "261209100500", streamType: 1 }, { channel: 1, utc_start: "261209100000", utc_end: "261209100200", streamType: 1 }, { channel: 1, utc_start: "261209095957", utc_end: "261209095959", streamType: 1 }] });
     if (path.endsWith("/playback_start")) return json(kind.refuse ? { ok: false, error: "busy" } : { ok: true });
     if (path.endsWith("/playback_control")) return json({ ok: true });
     if (path.endsWith("/live_stream_status/1")) return json(url.searchParams.get("playback") ? { segments: kind.silent || kind.nak ? 0 : 1, nak: kind.nak ? 1 : null } : { active: Boolean(kind.live) });
+    if (path.endsWith("/live.m3u8") && kind.stale !== undefined) {
+      lists += 1;
+      // The second time the old list looks different, though its pieces are the same.
+      if (isStale()) return new Response(`#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:${lists}\n#EXTINF:6.0,\nseg_1.ts\n${kind.staleEnded ? "#EXT-X-ENDLIST\n" : ""}`);
+    }
+    if (path.endsWith("/live.m3u8") && kind.stale === undefined && !asked.some(([asking]) => asking.endsWith("/playback_start"))) return new Response("", { status: 404 });
+    if (path.endsWith("/seg_1.ts") && isStale()) return new Response(segment("test-no-audio-segment"));
     if (path.endsWith("/live.m3u8")) return new Response("#EXTM3U\n#EXTINF:6.0,\nhttps://x/api/seg_1.ts?user_api_hash=secret-account-key\n");
     if (path.endsWith("/seg_1.ts")) return kind.broken ? new Response("", { status: 500 }) : new Response(segment("test-segment"));
     throw new Error(`Not expected: ${path}`);
   };
-  return { asked, options: { fetchImpl, pollMs: 1, firstMs: 30, quietMs: 30 } };
+  return { asked, options: { fetchImpl, pollMs: 1, firstMs: kind.stale === undefined ? 60 : 600, quietMs: 60 } };
 };
 
 describe("one movie from the pieces of a stream", () => {
@@ -89,6 +98,54 @@ describe("playing a recording", () => {
     expect(stops(asked)).toEqual([{ channel: 1, control: 2 }]);
   });
 
+  it("never takes pieces of the last playback, even under the same name", async () => {
+    const alone = (await recordPlayback(config, input, camera().options)) as any;
+    for (const staleEnded of [false, true]) {
+      const result = (await recordPlayback(config, input, camera({ stale: 4, staleEnded }).options)) as any;
+      expect(result.seconds).toBe(6);
+      expect(result.parts.map((part: Uint8Array) => part.length)).toEqual(alone.parts.map((part: Uint8Array) => part.length));
+    }
+    expect(await recordPlayback(config, input, camera({ stale: 1e9 }).options)).toHaveProperty("refused");
+  });
+
+  it("keeps only the wanted seconds of a file the camera plays from its start", async () => {
+    // Four pieces of 8.9 seconds, one after the other.
+    const later = (ticks: number) => {
+      const bytes = segment("test-segment");
+      const move = (at: number) => {
+        const time = ((bytes[at] >> 1) & 7) * 2 ** 30 + (bytes[at + 1] << 22) + ((bytes[at + 2] >> 1) << 15) + (bytes[at + 3] << 7) + (bytes[at + 4] >> 1) + ticks;
+        bytes.set([(bytes[at] & 0xf1) | ((Math.floor(time / 2 ** 30) & 7) << 1), (time >> 22) & 255, (((time >> 15) & 127) << 1) | 1, (time >> 7) & 255, ((time & 127) << 1) | 1], at);
+      };
+      for (let at = 0; at + 188 <= bytes.length; at += 188) {
+        const pes = at + 4 + (bytes[at + 3] & 0x20 ? bytes[at + 4] + 1 : 0);
+        if (!(bytes[at + 1] & 0x40) || bytes[pes] || bytes[pes + 1] || bytes[pes + 2] !== 1) continue;
+        if (bytes[pes + 7] & 0x80) move(pes + 9);
+        if (bytes[pes + 7] & 0x40) move(pes + 14);
+      }
+      return bytes;
+    };
+    const pieces = [0, 1, 2, 3].map((index) => later(index * 804_000));
+    const base = camera();
+    let asked = 0;
+    const fetched: string[] = [];
+    const fetchImpl = async (address: string, init: RequestInit) => {
+      const file = new URL(address).pathname.split("/").pop()!;
+      if (file === "live.m3u8") {
+        if (!base.asked.length) return new Response("", { status: 404 });
+        asked = Math.min(4, asked + 1);
+        return new Response(`#EXTM3U\n${pieces.slice(0, asked).map((_piece, index) => `#EXTINF:8.9,\n${index}.ts`).join("\n")}\n`);
+      }
+      if (/^\d\.ts$/.test(file)) return fetched.push(file), new Response(pieces[Number(file[0])].slice());
+      return base.options.fetchImpl(address, init);
+    };
+    const result = (await recordPlayback(config, { ...input, skipSeconds: 21, seconds: 6 }, { ...base.options, fetchImpl })) as any;
+    // The third piece runs from 19.3 to 28.2 seconds: the only one with the wanted 21 to 27.
+    expect(result.from).toBeCloseTo(pieceTimes(pieces[2])!.from, 1);
+    expect(result.seconds).toBeCloseTo(8.9);
+    expect(fetched).toEqual(["0.ts", "1.ts", "2.ts"]);
+    expect(stops(base.asked)).toHaveLength(1);
+  });
+
   it("leaves a camera alone that somebody is watching live", async () => {
     const { asked, options } = camera({ live: true });
     expect(await recordPlayback(config, input, options)).toEqual({ busy: true });
@@ -134,7 +191,8 @@ describe("a clip in the gallery", () => {
     const made = camera();
     expect((await run(made)).map((row) => row.status)).toEqual(["saved"]);
     expect(made.asked.some(([path]) => path.endsWith("file_download_start"))).toBe(false);
-    expect(started(made)[0][1]).toMatchObject({ start_time: "2026-12-09 13:00:00", end_time: "2026-12-09 13:00:06", stream_type: 1 });
+    // The recording that starts last before the wanted seconds, from its start, and a little past them.
+    expect(started(made)[0][1]).toMatchObject({ start_time: "2026-12-09 13:00:00", end_time: "2026-12-09 13:00:08", stream_type: 1 });
     const saved = (await store().get(clip.id))!;
     expect(saved).toMatchObject({ status: "saved", storageKey: "k", contentType: "video/mp4" });
     expect(saved.playingUntilMs).toBeUndefined();
@@ -162,15 +220,34 @@ describe("a clip in the gallery", () => {
   });
 
   it("replaces the platform's compressed copy of an event, which stays visible until then", async () => {
-    const event = { ...clip, id: "event:9", origin: "event" as const, status: "ready" as const, atMs: NOW - 2 * 3_600_000, path: "/events/9/attachment", fromMs: undefined, toMs: undefined };
+    const event = { ...clip, id: "event:9", origin: "event" as const, status: "ready" as const, atMs: NOW - 2 * 3_600_000 + 3_000, path: "/events/9/attachment", fromMs: undefined, toMs: undefined };
     await store().put({ ...clip, status: "failed" });
     await store().put(event);
     await run(camera({ refuse: true }));
     expect(await store().get("event:9")).toMatchObject({ status: "ready", failures: 1, path: "/events/9/attachment" });
     const made = camera();
     await run(made, { now: NOW + 3_600_000 });
-    expect(started(made)[0][1]).toMatchObject({ start_time: "2026-12-09 12:59:57", end_time: "2026-12-09 13:00:03" });
-    expect(await store().get("event:9")).toMatchObject({ status: "saved", sound: true });
+    const saved = (await store().get("event:9"))!;
+    expect(saved).toMatchObject({ status: "saved", sound: true });
+    // The sample video starts at 1.5 seconds on its own clock.
+    expect(saved.filmedFromMs! - Date.parse("2026-12-09T10:00:00Z")).toBeGreaterThan(0);
+    expect(saved.filmedFromMs! - Date.parse("2026-12-09T10:00:00Z")).toBeLessThan(2_000);
+    expect(stampWindow(saved).fromMs).toBe(saved.filmedFromMs);
+  });
+
+  it("knows the time and speed to stamp on the picture", () => {
+    expect(stampWindow({ ...clip, origin: "event", atMs: NOW })).toEqual({ fromMs: NOW - 3_000, toMs: NOW + 3_000 });
+    expect(stampWindow(clip)).toEqual({ fromMs: clip.atMs, toMs: clip.atMs + 6_000 });
+    const point = (seconds: number, kph: number) => ({ fixTime: new Date(NOW + seconds * 1000).toISOString(), speed: kph / 1.852 });
+    expect(clipSpeeds([point(4, 60), point(-10, 52), point(500, 10)], NOW, NOW + 6_000)).toEqual([{ at: -10, kph: 52 }, { at: 4, kph: 60 }]);
+  });
+
+  it("is not stored when it is the video of another event", async () => {
+    await run(camera());
+    const other = { ...clip, id: "request:g3:1", fromMs: clip.fromMs! + 60_000, toMs: clip.toMs! + 60_000 };
+    await store().put(other);
+    await run(camera());
+    expect(await store().get(other.id)).toMatchObject({ status: "waiting", failures: 1 });
   });
 
   it("knows when a recording was filmed from its name", () => {
