@@ -2,6 +2,7 @@ import { CAMERA_EVENTS, EVENT_VIDEO_SECONDS, specsForEvent, type StreamaxAlertSp
 import { trackeraxDevice, TrackeraxError, trackeraxGet, trackeraxMedia, trackeraxMediaPath, trackeraxPost, type TrackeraxCallOptions } from "./client";
 import type { LinkedTenantAsset } from "./eventAlerts";
 import { fromAccountTime, readAccountSetup, toAccountTime, type AccountSetup, type StreamaxEvent } from "./history";
+import { movieResponse, recordPlayback, type PlaybackOptions } from "./playback";
 import type { TrackeraxConfig } from "./secrets";
 
 /**
@@ -46,6 +47,8 @@ export type Clip = {
   retried?: boolean;
   /** The camera was asked for its recording list and had not answered yet: read it later instead of asking again. */
   listAsked?: { atMs: number; seq?: number; before: string };
+  /** The camera is playing this clip for Vivi until then: another run must not start a second one on it. */
+  playingUntilMs?: number;
   /** Start of the recording the camera is sending, to find it back in the platform's list. */
   recording?: string;
   /** Requests made together: one per camera view. */
@@ -418,6 +421,10 @@ export type ClipWork = {
   mayDownload?: boolean;
   /** Copies a file into Vivi's storage. Without one, the platform's copy stays in use. */
   save?: (clip: Clip, file: Response) => Promise<{ storageKey: string; size: number; contentType: string }>;
+  /** Plays the wanted seconds and stores them, instead of having the camera upload whole files. Needs `save`. */
+  playback?: PlaybackOptions;
+  /** Told before the camera starts to play. */
+  onPlaying?: (clip: Clip) => Promise<void>;
   now?: number;
 };
 
@@ -489,6 +496,8 @@ export async function askCamera(work: ClipWork, clip: Clip): Promise<Clip[]> {
     return emptyAnswers >= 4 ? [failed({ ...clip, emptyAnswers }, "The camera has no recording of this time.")] : [later({ ...clip, emptyAnswers }, now, 15 * MINUTE)];
   }
 
+  if (work.playback && work.save) return [await playClip({ ...work, save: work.save, playback: work.playback }, clip, recordings, setup, offline)];
+
   const out: Clip[] = [];
   for (const [index, recording] of recordings.entries()) {
     const start = Math.max(recording.startMs, clip.fromMs!);
@@ -521,6 +530,48 @@ export async function askCamera(work: ClipWork, clip: Clip): Promise<Clip[]> {
     });
   }
   return out;
+}
+
+const PLAY_FAILURES = 6;
+
+/** Plays the wanted seconds from the camera's card and stores them as one video. */
+async function playClip(
+  work: ClipWork & Required<Pick<ClipWork, "save" | "playback">>,
+  clip: Clip,
+  recordings: Recording[],
+  setup: AccountSetup,
+  offline: (why: string) => Clip[]
+): Promise<Clip> {
+  const now = work.now ?? Date.now();
+  const [first] = recordings;
+  const start = Math.max(first.startMs, clip.fromMs!);
+  const end = Math.min(Math.max(...recordings.map((row) => row.endMs)), clip.toMs!);
+  const seconds = Math.max(1, Math.round((end - start) / 1000));
+  const number = (...names: string[]) => Number(pick(first.item, ...names) ?? 0);
+  const playing = { ...clip, playingUntilMs: now + seconds * 2_000 + 2 * MINUTE };
+  await work.onPlaying?.(playing);
+  const again = (why: string): Clip => {
+    const failures = (clip.failures ?? 0) + 1;
+    const [waiting] = offline(`playback: ${why}`);
+    return failures >= PLAY_FAILURES ? failed({ ...clip, failures }, "The camera did not send this video.") : { ...waiting, failures };
+  };
+  const result = await recordPlayback(work.config, {
+    deviceId: clip.platformDeviceId,
+    channel: clip.channel ?? 1,
+    startTime: toAccountTime(start, setup),
+    endTime: toAccountTime(end, setup),
+    seconds,
+    mediaType: number("media_type", "mediaType"),
+    streamType: number("stream_type", "streamType"),
+    storageType: number("storage_type", "storageType")
+  }, { ...work.options, ...work.playback }).catch((error) => ({ refused: String((error as Error)?.message ?? error) }));
+  if ("busy" in result) return later(clip, now, 5 * MINUTE);
+  if ("refused" in result) return again(result.refused);
+  // Counted like a refusal: every new try has the camera send the video again over its SIM.
+  const stored = await work.save(clip, movieResponse(result.parts)).catch((error) => String((error as Error)?.message ?? error));
+  if (typeof stored === "string") return again(stored);
+  console.log(`Camera video saved: ${clip.id} (device ${clip.platformDeviceId}, ${Math.round(result.seconds)} s, ${stored.size} bytes)`);
+  return { ...clip, ...stored, kind: "video", status: "saved", atMs: clip.origin === "event" ? clip.atMs : start };
 }
 
 const RETRY_CODES = new Set(["timeout_upload", "timeout_waiting", "send_failed", "broken", "quota", "upload_failed"]);
@@ -607,13 +658,21 @@ export async function workOnClips(work: ClipWork, store: ClipStore, budget = { a
 
   // One question at a time per camera: it keeps only its last answer. What a person asked for goes first.
   const waiting = (work.mayDownload === false ? [] : open).filter((clip) => clip.status === "waiting").sort((a, b) => Number(b.origin === "request") - Number(a.origin === "request") || b.atMs - a.atMs);
+  const began = Date.now();
   for (const clip of waiting) {
-    if (budget.asks <= 0) break;
+    // Playing takes as long as the video: the next run goes on before this one gets too old.
+    if (budget.asks <= 0 || Date.now() - began > MAX_REQUEST_MS) break;
+    if (work.playback) {
+      // Playing takes minutes, so two runs can be at work together: look again at what the other one did.
+      const current = await store.pending();
+      const playing = current.some((other) => other.platformDeviceId === clip.platformDeviceId && (other.playingUntilMs ?? 0) > Date.now() - began + now);
+      if (playing || !current.some((other) => other.id === clip.id && other.status === "waiting" && due(other))) continue;
+    }
     budget.asks -= 1;
     // Clips queued before the length was fixed at a few seconds still carry their old, longer window.
     const wanted = clip.origin === "event" ? { ...clip, fromMs: clip.atMs - EVENT_VIDEO_SECONDS * 1000, toMs: clip.atMs + EVENT_VIDEO_SECONDS * 1000 } : clip;
     await attempt(async () => {
-      for (const next of await askCamera(work, wanted)) await put(next);
+      for (const next of await askCamera({ ...work, onPlaying: (playing) => store.put(playing) }, wanted)) await put(next);
     });
   }
 

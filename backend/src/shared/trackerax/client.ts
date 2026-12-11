@@ -183,7 +183,7 @@ export async function trackeraxEditDevice(
 }
 
 const DEVICE_READ = /^(live_stream_status\/[1-8]|media|video\/recording_list|video\/downloads)$/;
-const DEVICE_WRITE = ["live_stream_start", "live_stream_stop", "video/recording_list_start", "video/file_download_start"];
+const DEVICE_WRITE = ["live_stream_start", "live_stream_stop", "video/recording_list_start", "video/file_download_start", "video/playback_start", "video/playback_control"];
 
 /** Video calls of one device. A payload makes it a request to the camera; without one it only reads. */
 export async function trackeraxDevice(
@@ -196,6 +196,33 @@ export async function trackeraxDevice(
 ): Promise<unknown> {
   if (!/^\d+$/.test(deviceId) || !(payload ? DEVICE_WRITE.includes(action) : DEVICE_READ.test(action))) throw notAllowed();
   return call(config, `/devices/${deviceId}/${action}`, query, payload, options);
+}
+
+const PLAYBACK_FILE = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.(m3u8|ts)$/;
+
+/** The playlist, or one piece of video, of the recording a camera is playing now. */
+export async function trackeraxPlaybackFile(
+  config: TrackeraxConfig,
+  deviceId: string,
+  channel: number,
+  file: string,
+  options: TrackeraxCallOptions = {}
+): Promise<Uint8Array> {
+  if (!/^\d+$/.test(deviceId) || !Number.isInteger(channel) || channel < 1 || channel > 8 || !PLAYBACK_FILE.test(file)) throw notAllowed();
+  const url = new URL(`${config.baseUrl}/devices/${deviceId}/live_stream_proxy/${channel}/${file}`);
+  url.searchParams.set("playback", "1");
+  url.searchParams.set("user_api_hash", config.apiHash);
+  const fetchImpl: TrackeraxFetch = options.fetchImpl ?? ((target, init) => fetch(target, init));
+  let response: Response;
+  let bytes: Uint8Array;
+  try {
+    response = await fetchImpl(url.toString(), { method: "GET", redirect: "manual", signal: AbortSignal.timeout(options.timeoutMs ?? 20_000) });
+    bytes = new Uint8Array(await response.arrayBuffer());
+  } catch {
+    throw new TrackeraxError("The Streamax server could not be reached.", 502);
+  }
+  if (response.status !== 200 || !bytes.length) throw new TrackeraxError(`The Streamax server answered with an error (${response.status}) to a recording.`, 502);
+  return bytes;
 }
 
 const MEDIA_PATH = /^\/(events\/\d+\/attachment|devices\/\d+\/media\/file\/[A-Za-z0-9%_=+.-]+|device_media\/camera\/file\/\d+\/[A-Za-z0-9%_=+.-]+)$/;

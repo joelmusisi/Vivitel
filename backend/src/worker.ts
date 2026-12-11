@@ -3251,7 +3251,7 @@ async function runStreamaxClips(env: Env) {
         config,
         ...(access ? { mayDownload: access.mayDownload } : {}),
         owns: (clip) => String(tenant.assets.get(clip.assetId)?.platformDeviceId ?? "").trim() === clip.platformDeviceId,
-        ...(b2ArchiveEnabled(env) ? { save: (clip: Clip, file: Response) => saveCameraFile(env, clip, file) } : {})
+        ...(b2ArchiveEnabled(env) ? { save: (clip: Clip, file: Response) => saveCameraFile(env, clip, file), playback: {} } : {})
       };
       const ended = await workOnClips(work, clipStore(tenant.env.VIVI_D1, tenantId), budget);
       await tellAboutRequestedVideo(tenant.env, tenantId, ended, tenant.assets);
