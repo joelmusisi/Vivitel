@@ -1,3 +1,4 @@
+import { fuelNeedsBindingChart } from "../utils/traccarFuel";
 import "../index.css";
 import "./HomeDashboard.css";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -598,12 +599,14 @@ export function Home() {
         }
         setModel((prev) => {
           const totalDistanceKm = prev.totalDistanceKm ?? tripDistanceKm;
-          const totalFuelL = fuel.totalFuelL > 0 ? fuel.totalFuelL : (prev.totalFuelL ?? tripFuelL);
+          // Without a calibration chart the total is 0, and that 0 replaces any earlier figure.
+          const useFuel = fuelNeedsBindingChart() || fuel.totalFuelL > 0;
+          const totalFuelL = useFuel ? fuel.totalFuelL : (prev.totalFuelL ?? tripFuelL);
           const next = {
             ...prev,
             totalFuelL,
-            fuelSource: (fuel.totalFuelL > 0 ? "comparative" : (prev.fuelSource ?? "trips")) as HomeFuelSource,
-            fuelSeries: fuel.totalFuelL > 0 ? fuel.fuelSeries : (prev.fuelSeries ?? []),
+            fuelSource: (useFuel ? "comparative" : (prev.fuelSource ?? "trips")) as HomeFuelSource,
+            fuelSeries: useFuel ? fuel.fuelSeries : (prev.fuelSeries ?? []),
             avgEfficiency: totalFuelL > 0 ? totalDistanceKm / totalFuelL : 0,
             idleMs: fuel.idleMs > 0 ? fuel.idleMs : (prev.idleMs ?? 0)
           };

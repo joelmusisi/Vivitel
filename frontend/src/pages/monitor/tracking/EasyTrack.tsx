@@ -7,6 +7,8 @@ import L from "leaflet";
 import { useNavigate } from "react-router-dom";
 import StreetViewMini from "../../../components/StreetViewMini";
 import { getApiKey, getAssetsFromApi, getTenantId, buildApiUrl, getBindings } from "../../../utils/api";
+import { loadFuelConfigResolver } from "../../../utils/bindingFuelConfig";
+import { extractFuelLitersFromPayload, fuelNeedsBindingChart } from "../../../utils/traccarFuel";
 import { computeAssetDotStatus } from "../../../utils/assetStatus";
 import {
   clearUserPref,
@@ -384,7 +386,10 @@ export default function EasyTrack() {
     let mounted = true;
     let timer: number | null = null;
     const load = async () => {
-      const apiAssets = await getAssetsFromApi<Record<string, unknown>>();
+      const [apiAssets, fuelConfigFor] = await Promise.all([
+        getAssetsFromApi<Record<string, unknown>>(),
+        loadFuelConfigResolver()
+      ]);
       if (!mounted) return;
       const mapped: EasyAsset[] = apiAssets
         .map((raw, idx) => {
@@ -413,7 +418,9 @@ export default function EasyTrack() {
             driver: String((raw as any).driver ?? ""),
             heading,
             ignition: String((raw as any).ignition ?? (raw as any)?.telemetryLatest?.io?.Ignition ?? ""),
-            fuel: String((raw as any).fuel ?? ""),
+            fuel: fuelNeedsBindingChart()
+              ? extractFuelLitersFromPayload(raw, fuelConfigFor(raw))?.toFixed(2) ?? ""
+              : String((raw as any).fuel ?? ""),
             status,
             lat: coords.lat,
             lng: coords.lng

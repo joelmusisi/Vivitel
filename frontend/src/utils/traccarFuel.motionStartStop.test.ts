@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { TraccarRoutePoint } from "./api";
 import type { FuelChangePoint } from "./fuelTrendStabilizer";
 import {
@@ -8,6 +8,13 @@ import {
   isFuelAddedInTrip,
   isRapidFuelChangeWhileMoving
 } from "./traccarFuel";
+
+// These cases cover servers that report their own litres (GPS IoT, CMS 808). The chart-only rule of
+// Traccar servers is covered in traccarFuel.bindingChart.test.ts.
+vi.mock("./regionServers", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./regionServers")>()),
+  isGpsIotServer: () => true
+}));
 
 const point = (overrides: Partial<TraccarRoutePoint> & { fixTime: string }): TraccarRoutePoint => ({
   id: 0,

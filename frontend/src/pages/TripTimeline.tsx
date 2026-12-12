@@ -34,10 +34,12 @@ import { isCms808Server } from "../utils/regionServers";
 import {
   buildFuelTrendFromRoute,
   extractFuelLitersFromPayload,
+  fuelNeedsBindingChart,
   extractIgnitionFromPayload,
   filterFuelChangePointsForMotion,
   formatFuelChartTime
 } from "../utils/traccarFuel";
+import { loadFuelConfigResolver } from "../utils/bindingFuelConfig";
 import {
   fuelAxisBounds,
   stabilizeFuelTrend,
@@ -1754,7 +1756,7 @@ export default function TripTimeline() {
                 distance: `${Math.max(0, distanceKm).toFixed(2)} km`,
                 // Traccar reports speed in knots.
                 maxSpeed: `${(Number(trip.maxSpeed ?? 0) * 1.852).toFixed(0)} km/h`,
-                fuelUsed: Number(trip.spentFuel ?? 0) > 0 ? `${Number(trip.spentFuel ?? 0).toFixed(2)} L` : "N/A",
+                fuelUsed: !fuelNeedsBindingChart() && Number(trip.spentFuel ?? 0) > 0 ? `${Number(trip.spentFuel ?? 0).toFixed(2)} L` : "N/A",
                 segments: [{ start, end, type: "moving" as const }]
               };
             })
@@ -1841,7 +1843,12 @@ export default function TripTimeline() {
           );
 
           setTachoPoints(routeTachoPoints);
-          applyFuelTrend(buildFuelTrendFromRoute(routeReport), routeReport);
+          void loadFuelConfigResolver()
+            .then((fuelConfigFor) => {
+              if (controller.signal.aborted) return;
+              applyFuelTrend(buildFuelTrendFromRoute(routeReport, fuelConfigFor(timelineAsset)), routeReport);
+            })
+            .catch(() => undefined);
         };
 
         const fetchTelemetryEvents = async (): Promise<any[]> => {
@@ -2402,13 +2409,16 @@ export default function TripTimeline() {
           return;
         }
 
+        const telemetryFuelConfig = (await loadFuelConfigResolver())(timelineAsset);
+        if (controller.signal.aborted) return;
         const rawFuelTrend: FuelTrendPoint[] = [];
         for (const row of rawEvents) {
           const data = row?.data && typeof row.data === "object" ? row.data : {};
           const at = String(row?.createdAt ?? row?.created_at ?? row?.at ?? data?.lastSeen ?? "").trim();
           const atMs = Date.parse(at);
           if (!Number.isFinite(atMs)) continue;
-          const liters = extractFuelLitersFromPayload(row) ?? extractFuelLitersFromPayload(data);
+          const liters = extractFuelLitersFromPayload(row, telemetryFuelConfig)
+            ?? extractFuelLitersFromPayload(data, telemetryFuelConfig);
           if (typeof liters !== "number" || liters < 0) continue;
           const ignition = extractIgnitionFromPayload(row) ?? extractIgnitionFromPayload(data);
           rawFuelTrend.push(ignition === null ? { atMs, liters } : { atMs, liters, ignition });
@@ -2445,7 +2455,7 @@ export default function TripTimeline() {
             duration: formatDurationFromMs(endMs - startMs),
             distance: `${trip.distanceKm.toFixed(2)} km`,
             maxSpeed: `${trip.maxSpeed.toFixed(0)} km/h`,
-            fuelUsed: trip.fuelUsedLiters > 0 ? `${trip.fuelUsedLiters.toFixed(2)} L` : "N/A",
+            fuelUsed: !fuelNeedsBindingChart() && trip.fuelUsedLiters > 0 ? `${trip.fuelUsedLiters.toFixed(2)} L` : "N/A",
             segments: trip.segments
           };
           const tripIndex = derivedTrips.length;

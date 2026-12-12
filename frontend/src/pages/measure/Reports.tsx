@@ -55,7 +55,15 @@ import {
 } from "../../utils/reportUtilisationExcel";
 import { finishSampleTable, REPORT_NO_DATA_MESSAGE, writeSummaryTotalsRow } from "../../utils/reportSampleExcel";
 import { readUserScopedJson, writeUserScopedJson, readActiveUserId, readActiveTenantId } from "../../utils/tenantContext";
-import { computeTripUsedFuelLitres, extractFuelStartStopFromRoute, extractFuelTrendEventsFromRoute } from "../../utils/traccarFuel";
+import {
+  computeTripUsedFuelLitres,
+  extractFuelLitersFromAttributes,
+  extractFuelStartStopFromRoute,
+  extractFuelTrendEventsFromRoute,
+  fuelNeedsBindingChart,
+  type DeviceFuelConfig
+} from "../../utils/traccarFuel";
+import { loadFuelConfigResolver, loadUsedFuelForWindows } from "../../utils/bindingFuelConfig";
 import {
   fuelKindShowsTripTotals,
   fuelReportColumns,
@@ -2652,6 +2660,8 @@ export default function Reports() {
     fleetNumber?: string;
     /** ISP / SIM serial as entered on the asset (stored in its fleetNumber field); never a fallback. */
     ispSerial?: string;
+    /** Calibration chart of the device binding attached to the asset. */
+    fuelConfig?: DeviceFuelConfig | null;
   };
 
   const resolveScopedReportAssets = async (): Promise<ScopedReportAsset[]> => {
@@ -2679,6 +2689,7 @@ export default function Reports() {
         .filter((asset) => !cmsv6StandaloneBypassesTraccar(asset) && !(Number(asset?.traccarDeviceId) > 0))
         .map((asset) => String(asset?.imei ?? "").trim())
     );
+    const fuelConfigFor = await loadFuelConfigResolver();
     const resolved = filteredAssets.map((asset): ScopedReportAsset | null => {
       // Off ZA, standalone CMSV6 cameras report from CMSV6 by device ID, never Traccar.
       if (cmsv6StandaloneBypassesTraccar(asset)) {
@@ -2704,6 +2715,7 @@ export default function Reports() {
           driverName: extractScopedDriverName(asset) || "Unknown",
           driverId: extractDriverIdentifier(asset),
           deviceId: String(directId),
+          fuelConfig: fuelConfigFor(asset, selectedSite),
           fleetNumber: String(asset?.fleetNumber ?? asset?.imei ?? "").trim(),
           ispSerial: String(asset?.fleetNumber ?? "").trim()
         };
@@ -2719,6 +2731,7 @@ export default function Reports() {
         driverName: extractScopedDriverName(asset) || "Unknown",
         driverId: extractDriverIdentifier(asset),
         deviceId: String(deviceId),
+        fuelConfig: fuelConfigFor(asset, selectedSite),
         fleetNumber: String(asset?.fleetNumber ?? uniqueId).trim(),
         ispSerial: String(asset?.fleetNumber ?? "").trim()
       };
@@ -4579,6 +4592,7 @@ export default function Reports() {
     fuelTankCapacityLiters?: number;
     gpsIotAssetId?: string;
     imei?: string;
+    fuelConfig?: DeviceFuelConfig | null;
   }>> => {
     if (runBasis !== "asset") return [];
     const targets = selectedScopeItems.length > 0 ? selectedScopeItems : (scopeItems.length > 0 ? scopeItems : []);
@@ -4592,10 +4606,12 @@ export default function Reports() {
             .filter((asset) => asset && !(Number(asset.traccarDeviceId) > 0))
             .map((asset) => String(asset?.imei ?? "").trim())
         );
+    const fuelConfigFor = await loadFuelConfigResolver();
     const results = await Promise.all(
       targets.map(async (reg) => {
         const match = assets.find((asset) => String(asset?.registration ?? "").trim() === reg);
         if (!match) return null;
+        const fuelConfig = fuelConfigFor(match, selectedSite);
         const tankCapacity = Number((match as any)?.fuelTankCapacity ?? 0);
         const fuelTankCapacityLiters = Number.isFinite(tankCapacity) && tankCapacity > 0 ? tankCapacity : undefined;
         const imei = String(match.imei ?? "").trim();
@@ -4619,12 +4635,12 @@ export default function Reports() {
 
         const directId = Number(match.traccarDeviceId);
         if (Number.isFinite(directId) && directId > 0) {
-          return { registration: reg, deviceId: String(directId), fuelTankCapacityLiters };
+          return { registration: reg, deviceId: String(directId), fuelTankCapacityLiters, fuelConfig };
         }
         if (!imei) return null;
         const deviceId = Number(deviceIdByImei.get(imei));
         return Number.isFinite(deviceId) && deviceId > 0
-          ? { registration: reg, deviceId: String(deviceId), fuelTankCapacityLiters }
+          ? { registration: reg, deviceId: String(deviceId), fuelTankCapacityLiters, fuelConfig }
           : null;
       })
     );
@@ -4872,6 +4888,15 @@ export default function Reports() {
       const trips = [...(tripsByDevice.get(String(asset.deviceId)) ?? [])].sort(
         (a, b) => Date.parse(String(a.startTime ?? "")) - Date.parse(String(b.startTime ?? ""))
       );
+      const tripFuel = await loadUsedFuelForWindows({
+        deviceId: asset.deviceId,
+        fuelConfig: asset.fuelConfig,
+        windows: trips.map((trip) => ({
+          startMs: Date.parse(String(trip.startTime ?? "")),
+          endMs: Date.parse(String(trip.endTime ?? "")),
+          spentFuel: trip.spentFuel
+        }))
+      });
       const base = {
         category: selectedCategory,
         report,
@@ -4886,7 +4911,7 @@ export default function Reports() {
 
       if (isSummaryOutput) {
         const totalDistanceKm = trips.reduce((sum, trip) => sum + normalizeReportedDistanceKm(trip.distance), 0);
-        const totalFuel = trips.reduce((sum, trip) => sum + Number(trip.spentFuel ?? 0), 0);
+        const totalFuel = tripFuel.reduce((sum, liters) => sum + liters, 0);
         const maxSpeed = trips.reduce((max, trip) => Math.max(max, Number(trip.maxSpeed ?? 0)), 0);
         const drivingMs = trips.reduce((sum, trip) => sum + computeTripDrivingDurationMs(trip), 0);
         allRows.push({
@@ -4903,7 +4928,7 @@ export default function Reports() {
         continue;
       }
 
-      for (const trip of trips) {
+      for (const [tripIndex, trip] of trips.entries()) {
         const start = new Date(String(trip.startTime ?? ""));
         const end = new Date(String(trip.endTime ?? trip.startTime ?? ""));
         const drivingTime = formatDurationHms(computeTripDrivingDurationMs(trip));
@@ -4922,7 +4947,7 @@ export default function Reports() {
           distanceKm,
           avgSpeedKph: (Math.max(0, Number(trip.averageSpeed ?? 0)) * 1.852).toFixed(1),
           speedKph: Math.round(Math.max(0, Number(trip.maxSpeed ?? 0)) * 1.852).toString(),
-          fuelUsedL: Number(trip.spentFuel ?? 0).toFixed(2)
+          fuelUsedL: tripFuel[tripIndex].toFixed(2)
         };
         allRows.push(row);
         placeJobs.push(Promise.all([
@@ -5349,6 +5374,15 @@ export default function Reports() {
           trip.startLat,
           trip.startLon
         )));
+        const tripFuel = await loadUsedFuelForWindows({
+          deviceId: assetData.deviceId,
+          fuelConfig: assetData.fuelConfig,
+          windows: sortedTrips.map((trip) => ({
+            startMs: Date.parse(String(trip.startTime ?? "")),
+            endMs: Date.parse(String(trip.endTime ?? "")),
+            spentFuel: trip.spentFuel
+          }))
+        });
         const detailedRows = await Promise.all(sortedTrips.map(async (trip, index) => {
           const startTime = new Date(String(trip.startTime ?? ""));
           const endTime = new Date(String(trip.endTime ?? ""));
@@ -5393,7 +5427,7 @@ export default function Reports() {
           const movingMs = avgSpeedKph > 0 && distanceKm > 0
             ? Math.min(durationMs, (distanceKm / avgSpeedKph) * 3_600_000)
             : durationMs;
-          const fuelUsedL = Number(trip.spentFuel ?? 0);
+          const fuelUsedL = tripFuel[index];
           const csvRow = [
             section.assetDescription,
             section.registrationNumber,
@@ -5720,7 +5754,7 @@ export default function Reports() {
       });
     }
 
-    for (const { registration, deviceId, fuelTankCapacityLiters, gpsIotAssetId, imei } of resolved) {
+    for (const { registration, deviceId, fuelTankCapacityLiters, gpsIotAssetId, imei, fuelConfig } of resolved) {
       const assetLabel = registration || "Asset";
       const prefetched = fuelPrefetch.get(String(deviceId));
 
@@ -5985,7 +6019,8 @@ export default function Reports() {
               startMs,
               endMs,
               distanceKm,
-              tankCapacityLiters: fuelTankCapacityLiters
+              tankCapacityLiters: fuelTankCapacityLiters,
+              fuelConfig
             });
             section.rows.push([
               formatReportDateTime(start),
@@ -6006,7 +6041,8 @@ export default function Reports() {
               startMs: new Date(customFrom).getTime(),
               endMs: new Date(customTo).getTime(),
               distanceKm,
-              tankCapacityLiters: fuelTankCapacityLiters
+              tankCapacityLiters: fuelTankCapacityLiters,
+              fuelConfig
             });
             section.rows.push([
               periodStart,
@@ -6034,6 +6070,7 @@ export default function Reports() {
         const trendEvents = extractFuelTrendEventsFromRoute({
           routePoints: route,
           tankCapacityLiters: fuelTankCapacityLiters,
+          fuelConfig,
           risingOnly: fuelKind === "refills",
           droppingOnly: fuelKind === "drops"
         });
@@ -6053,7 +6090,8 @@ export default function Reports() {
       if (fuelKind === "start-stop") {
         const startStopRows = extractFuelStartStopFromRoute({
           routePoints: route,
-          tankCapacityLiters: fuelTankCapacityLiters
+          tankCapacityLiters: fuelTankCapacityLiters,
+          fuelConfig
         });
         startStopRows.forEach((row) => {
           pushRowWithPlaces([
@@ -6079,7 +6117,9 @@ export default function Reports() {
               formatReportDateTime(String(event.eventTime ?? event.serverTime ?? "")),
               String(event.type ?? "fuel"),
               String(event.attributes?.alarm ?? event.attributes?.message ?? event.type ?? "Fuel event"),
-              String(event.attributes?.fuel ?? event.attributes?.value ?? "—")
+              fuelNeedsBindingChart()
+                ? extractFuelLitersFromAttributes(event.attributes as Record<string, unknown>, {}, fuelConfig)?.toFixed(2) ?? "—"
+                : String(event.attributes?.fuel ?? event.attributes?.value ?? "—")
             ]);
           });
         continue;
@@ -6102,7 +6142,8 @@ export default function Reports() {
             startMs,
             endMs,
             distanceKm,
-            tankCapacityLiters: fuelTankCapacityLiters
+            tankCapacityLiters: fuelTankCapacityLiters,
+            fuelConfig
           });
           const bucket = byDay.get(dayKey) ?? { engineHours: 0, fuel: 0, distance: 0 };
           bucket.engineHours += durationMs / 3_600_000;
@@ -6135,7 +6176,8 @@ export default function Reports() {
           startMs: new Date(customFrom).getTime(),
           endMs: new Date(customTo).getTime(),
           distanceKm,
-          tankCapacityLiters: fuelTankCapacityLiters
+          tankCapacityLiters: fuelTankCapacityLiters,
+          fuelConfig
         });
         tableRows.push([
           assetLabel,
@@ -6158,7 +6200,8 @@ export default function Reports() {
           startMs: new Date(customFrom).getTime(),
           endMs: new Date(customTo).getTime(),
           distanceKm,
-          tankCapacityLiters: fuelTankCapacityLiters
+          tankCapacityLiters: fuelTankCapacityLiters,
+          fuelConfig
         });
         dashboardAssetCount += 1;
         totalDashboardDistance += distanceKm;
@@ -6177,7 +6220,8 @@ export default function Reports() {
             startMs,
             endMs,
             distanceKm,
-            tankCapacityLiters: fuelTankCapacityLiters
+            tankCapacityLiters: fuelTankCapacityLiters,
+            fuelConfig
           });
           const bucket = monthBuckets.get(monthKey) ?? { distance: 0, fuel: 0, hours: 0 };
           bucket.distance += distanceKm;
@@ -6231,7 +6275,8 @@ export default function Reports() {
             startMs: new Date(customFrom).getTime(),
             endMs: new Date(customTo).getTime(),
             distanceKm,
-            tankCapacityLiters: fuelTankCapacityLiters
+            tankCapacityLiters: fuelTankCapacityLiters,
+            fuelConfig
           });
           tableRows.push([
             String(summary.deviceName ?? assetLabel),
@@ -6262,7 +6307,8 @@ export default function Reports() {
             startMs,
             endMs,
             distanceKm,
-            tankCapacityLiters: fuelTankCapacityLiters
+            tankCapacityLiters: fuelTankCapacityLiters,
+            fuelConfig
           });
           const efficiency = distanceKm > 0 ? usedFuel / distanceKm : 0;
           const engineHours = (durationMs / 3_600_000).toFixed(2);
@@ -6299,7 +6345,8 @@ export default function Reports() {
             startMs: new Date(customFrom).getTime(),
             endMs: new Date(customTo).getTime(),
             distanceKm,
-            tankCapacityLiters: fuelTankCapacityLiters
+            tankCapacityLiters: fuelTankCapacityLiters,
+            fuelConfig
           });
           tableRows.push([
             String(summary.deviceName ?? assetLabel),
@@ -6385,16 +6432,25 @@ export default function Reports() {
       const n = Number(value ?? 0);
       return Number.isFinite(n) ? n.toFixed(digits) : "0.00";
     };
-    const summaryBatches = await mapWithLimit(resolved, 6, async ({ registration, deviceId }) => ({
-      registration,
-      summaries: await getTraccarSummary({ from, to, deviceId, registration, deviceName: registration })
-    }));
+    const summaryBatches = await mapWithLimit(resolved, 6, async ({ registration, deviceId, fuelConfig }) => {
+      const summaries = await getTraccarSummary({ from, to, deviceId, registration, deviceName: registration });
+      const usedFuel = await loadUsedFuelForWindows({
+        deviceId,
+        fuelConfig,
+        windows: summaries.map((summary) => ({
+          startMs: Date.parse(from),
+          endMs: Date.parse(to),
+          spentFuel: summary.spentFuel
+        }))
+      });
+      return { registration, summaries, usedFuel };
+    });
     const rows: ReportExportRow[] = [];
-    for (const { registration, summaries } of summaryBatches) {
-      for (const summary of summaries) {
+    for (const { registration, summaries, usedFuel } of summaryBatches) {
+      for (const [summaryIndex, summary] of summaries.entries()) {
         const source = String(summary.deviceName ?? registration ?? summary.deviceId ?? "device");
         const distanceKm = normalizeReportedDistanceKm(summary.distance);
-        const spentFuel = Number(summary.spentFuel ?? 0);
+        const spentFuel = usedFuel[summaryIndex];
         const costPerKm = distanceKm > 0 ? spentFuel / distanceKm : 0;
         rows.push(
           {
@@ -6434,7 +6490,7 @@ export default function Reports() {
             category: selectedCategory,
             report: selectedReportName || selectedCategory,
             metric: `${source} spentFuel (L)`,
-            value: `${formatNumber(summary.spentFuel)} L`,
+            value: `${formatNumber(spentFuel)} L`,
             change: "0",
             scope: `${selectedDatabase} / ${selectedSite}`,
             basis: runBasis,

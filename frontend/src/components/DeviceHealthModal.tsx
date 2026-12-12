@@ -8,9 +8,13 @@ import {
   type DeviceHealthRow
 } from "../utils/deviceHealth";
 import { loadDeviceHealth } from "../utils/deviceHealthApi";
+import { loadFuelConfigResolver } from "../utils/bindingFuelConfig";
+import { extractFuelLitersFromAttributes, fuelNeedsBindingChart, type DeviceFuelConfig } from "../utils/traccarFuel";
 import "./DeviceHealthModal.css";
 
 type Props = {
+  /** Used to find the asset's device binding, whose chart turns the fuel sender voltage into litres. */
+  asset: unknown;
   assetLabel: string;
   deviceId?: number | string;
   imei?: string;
@@ -36,7 +40,7 @@ const formatAge = (ms: number | null) => {
  * Live raw telemetry for one device, refreshed every 30 s from the backend's push feed
  * (Traccar socket / forwarding), not from per-call Traccar API reports.
  */
-export default function DeviceHealthModal({ assetLabel, deviceId, imei, onClose }: Props) {
+export default function DeviceHealthModal({ asset, assetLabel, deviceId, imei, onClose }: Props) {
   const [rows, setRows] = useState<DeviceHealthRow[]>([]);
   const [meta, setMeta] = useState<Pick<DeviceHealthResponse, "device" | "feed" | "via"> | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
@@ -45,6 +49,18 @@ export default function DeviceHealthModal({ assetLabel, deviceId, imei, onClose 
   const [now, setNow] = useState(Date.now());
   const [expandedRow, setExpandedRow] = useState<string | null>(null);
   const inFlight = useRef(false);
+  const [fuelConfig, setFuelConfig] = useState<DeviceFuelConfig | null | undefined>(undefined);
+
+  useEffect(() => {
+    if (!fuelNeedsBindingChart()) return;
+    let cancelled = false;
+    void loadFuelConfigResolver().then((fuelConfigFor) => {
+      if (!cancelled) setFuelConfig(fuelConfigFor(asset));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [asset]);
 
   const load = useCallback(async () => {
     if (inFlight.current) return;
@@ -155,7 +171,9 @@ export default function DeviceHealthModal({ assetLabel, deviceId, imei, onClose 
                           <td key={column.key} className={column.numeric ? "is-num" : ""}>
                             {column.key === "fixTime" || column.key === "serverTime"
                               ? formatTime(row[column.key] as string | undefined)
-                              : column.format(row)}
+                              : column.key === "fuel" && fuelNeedsBindingChart()
+                                ? extractFuelLitersFromAttributes(row.attributes, {}, fuelConfig)?.toFixed(2) ?? "—"
+                                : column.format(row)}
                           </td>
                         ))}
                       </tr>

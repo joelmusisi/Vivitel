@@ -48,6 +48,7 @@ import DeviceHealthModal from "../components/DeviceHealthModal";
 import { movementFromSpeedKph, parseSpeedKph } from "../utils/assetTelemetryFields";
 import { isCms808Server, isGpsIotServer } from "../utils/regionServers";
 import { rememberLivePositions } from "../utils/assetLiveCache";
+import { bindingListsIncomplete } from "../utils/bindingFuelConfig";
 import {
   buildFuelModelFromGpsIotInfo,
   formatGpsIotFuelStamp,
@@ -108,6 +109,8 @@ import {
   formatFuelChartTime,
   formatFuelLiters,
   formatFuelReadingFromBinding,
+  fuelNeedsBindingChart,
+  hasFuelChart,
   formatSmoothedFuelReading,
   nearestRoutePointAt,
   parseFuelNumber,
@@ -4915,6 +4918,7 @@ export default function LiveTracking() {
       ]);
       const deviceBindings = Array.isArray(bindings) ? bindings : [];
       const groupRows = Array.isArray(groups) ? groups : [];
+      if (bindingListsIncomplete(groupRows, deviceBindings)) return cache.byKey;
       // Keep other assets' entries when refreshing for a subset (e.g. one asset's fuel popup).
       const byKey = fresh ? new Map(cache.byKey) : new Map<string, DeviceFuelConfig | null>();
       const refreshed = new Set<string>();
@@ -4953,7 +4957,7 @@ export default function LiveTracking() {
 
     const fuelConfigFor = (asset: AssetRow) => {
       const cached = bindingFuelCacheRef.current.byKey.get(bindingFuelKey(asset));
-      if (cached) return cached;
+      if (cached || fuelNeedsBindingChart()) return cached ?? null;
       const record = asset as AssetRow & {
         viviFuelAnalogInput?: unknown;
         viviFuelAnalogMvMin?: unknown;
@@ -5250,7 +5254,10 @@ export default function LiveTracking() {
   ): AssetRow => {
     const attributes = snapshot?.attributes ?? row.fuelAttributes;
     const kept = attributes ? { ...row, fuelAttributes: attributes } : row;
-    const config = bindingFuelCacheRef.current.byKey.get(bindingFuelKey(kept)) ?? null;
+    const key = bindingFuelKey(kept);
+    const config = bindingFuelCacheRef.current.byKey.get(key) ?? null;
+    // Until the bindings are loaded the chart is unknown, so nothing is changed.
+    if (fuelNeedsBindingChart() && !bindingFuelCacheRef.current.byKey.has(key)) return kept;
     const reading = formatFuelReadingFromBinding(attributes, config);
     if (!reading) return kept;
     return { ...kept, fuelReading: reading };
@@ -5291,6 +5298,13 @@ export default function LiveTracking() {
   };
 
   const resolveTraccarFuelConfig = async (asset: AssetRow, deviceId?: number | null): Promise<DeviceFuelConfig | null> => {
+    if (fuelNeedsBindingChart()) {
+      // Only the device binding attached to this asset counts, never values stored on the tracker.
+      const byKey = await ensureBindingFuelCache([asset]);
+      const key = bindingFuelKey(asset);
+      if (!byKey.has(key)) throw new Error("The device binding did not load, so fuel cannot be calculated. Try again.");
+      return byKey.get(key) ?? null;
+    }
     const id = deviceId ?? (await resolveTraccarDeviceId(asset));
     if (!id) return null;
     const cached = traccarFuelConfigByDeviceIdRef.current.get(id);
@@ -5359,17 +5373,24 @@ export default function LiveTracking() {
       if (cancelled || !deviceId) return;
       const toMs = Date.now();
       // The device binding's calibration chart and the readings load side by side.
+      const configLoad = resolveTraccarFuelConfig(asset, deviceId).catch(() => undefined);
+      if (fuelNeedsBindingChart()) {
+        void configLoad.then((config) => {
+          // No chart is 0 whatever the readings say, so there is nothing to wait for.
+          if (!cancelled && config !== undefined && !hasFuelChart(config)) {
+            setPopupFilteredFuel({ assetId: asset.id, liters: 0 });
+          }
+        });
+      }
       const [route, fuelConfig] = await Promise.all([
         getTraccarFuelRoute({
           deviceId,
           from: new Date(toMs - POPUP_FUEL_WINDOW_MS).toISOString(),
           to: new Date(toMs).toISOString()
         }).catch(() => []),
-        resolveTraccarFuelConfig(asset, deviceId).catch(
-          () => bindingFuelCacheRef.current.byKey.get(bindingFuelKey(asset)) ?? null
-        )
+        configLoad
       ]);
-      if (cancelled || !route.length) return;
+      if (cancelled || !route.length || fuelConfig === undefined) return;
       const model = buildLiveFuelPopupFromRoute(route, fuelConfig);
       if (!model.line.length || !Number.isFinite(model.currentFuelL)) return;
       setPopupFilteredFuel({ assetId: asset.id, liters: model.currentFuelL });
@@ -5659,8 +5680,10 @@ export default function LiveTracking() {
         ?? traccarFuelConfigByDeviceIdRef.current.get(deviceId)
         ?? null;
       try {
-        fuelConfig = (await resolveTraccarFuelConfig(asset, deviceId)) ?? fuelConfig;
-      } catch {
+        const resolvedConfig = await resolveTraccarFuelConfig(asset, deviceId);
+        fuelConfig = fuelNeedsBindingChart() ? resolvedConfig : resolvedConfig ?? fuelConfig;
+      } catch (error) {
+        if (fuelNeedsBindingChart()) throw error;
         // Keep any cached config; graph can still plot from fuelLevel / io when present.
       }
       if (isStale()) return;
@@ -10036,6 +10059,7 @@ export default function LiveTracking() {
           )}
           {canViewDeviceHealth && deviceHealthAsset && (
             <DeviceHealthModal
+              asset={deviceHealthAsset}
               assetLabel={
                 String(deviceHealthAsset.assetDescription ?? "").trim()
                 || String(deviceHealthAsset.registration ?? "").trim()

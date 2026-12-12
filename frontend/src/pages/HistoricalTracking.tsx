@@ -34,6 +34,8 @@ import {
   type SiteTimeZoneSettings,
   type HierarchyRoot
 } from "../utils/api";
+import { loadFuelConfigResolver } from "../utils/bindingFuelConfig";
+import { extractFuelLitersFromPayload, fuelNeedsBindingChart } from "../utils/traccarFuel";
 import { mapPool } from "../utils/traccarNotificationLibrarySync";
 import { TRAIL_POINT_INTERVAL_MS } from "../utils/trailSampling";
 import { tripStartFlagIcon } from "../utils/tripStartFlagIcon";
@@ -1274,6 +1276,17 @@ const buildAssetIcon = (_asset?: HistoryMapAsset) => {
 
 const historyAssetIcon = buildAssetIcon();
 
+/** Litres from the device binding's calibration chart; other servers show the litres they report. */
+const historyFuelLabel = (
+  payload: unknown,
+  fuelConfig: Parameters<typeof extractFuelLitersFromPayload>[1],
+  ...reported: unknown[]
+): string => {
+  if (!fuelNeedsBindingChart()) return pickString(...reported, "—") || "—";
+  const liters = extractFuelLitersFromPayload(payload, fuelConfig);
+  return typeof liters === "number" ? `${liters.toFixed(2)} L` : "—";
+};
+
 export default function HistoricalTracking() {
   const navigate = useNavigate();
   const [activeTenantId, setActiveTenantId] = useState(() => String(getTenantId() ?? "").trim());
@@ -2109,6 +2122,7 @@ export default function HistoricalTracking() {
       const live = Array.isArray(body?.live) ? body.live : [];
       if (live.length === 0) return false;
 
+      const fuelConfigFor = await loadFuelConfigResolver();
       const nextMapAssets: HistoryMapAsset[] = live
         .map((row: any) => {
           const pos = row?.position;
@@ -2142,7 +2156,7 @@ export default function HistoricalTracking() {
             speed: `${speedKph} km/h`,
             heading: cardinalFromDegrees(Number(pos?.heading) || 0),
             ignition,
-            fuel: pickString(attrs?.fuelLevel, attrs?.fuel, "—") || "—",
+            fuel: historyFuelLabel({ attributes: attrs }, fuelConfigFor(libraryAsset), attrs?.fuelLevel, attrs?.fuel),
             status: parseStatus(speedKph, ignition),
             lat: Number(pos.lat),
             lng: Number(pos.lng)
@@ -2405,6 +2419,7 @@ export default function HistoricalTracking() {
         events: [] as Awaited<ReturnType<typeof getTraccarEvents>>
       }));
 
+      const fuelConfigFor = await loadFuelConfigResolver();
       const nextAssets: HistoryAssetRow[] = [];
       const nextMapAssets: HistoryMapAsset[] = [];
       const nextTrails: Record<string, HistoryTrailPoint[]> = {};
@@ -2620,7 +2635,12 @@ export default function HistoricalTracking() {
             speed: `${Math.max(0, Math.round(latestSpeed))} km/h`,
             heading: cardinalFromDegrees(Number(latestPoint.course ?? 0)),
             ignition: latestIgnition,
-            fuel: pickString((latestPoint.attributes as any)?.fuelLevel, (latestPoint.attributes as any)?.fuel, "—") || "—",
+            fuel: historyFuelLabel(
+              latestPoint,
+              fuelConfigFor(resolved.sourceAsset),
+              (latestPoint.attributes as any)?.fuelLevel,
+              (latestPoint.attributes as any)?.fuel
+            ),
             status: parseStatus(Math.max(0, Math.round(latestSpeed)), latestIgnition),
             lat: Number(latestPoint.latitude),
             lng: Number(latestPoint.longitude)
@@ -3276,6 +3296,7 @@ export default function HistoricalTracking() {
           latestForMap?: HistoryMapAsset;
         };
 
+        const fuelConfigFor = await loadFuelConfigResolver();
         const aggregated = new Map<string, Aggregated>();
         const trailSamplesByAsset = new Map<string, HistoryTrailSample[]>();
         const videoEventsByAsset = new Map<string, HistoryVideoTrailEvent[]>();
@@ -3438,7 +3459,7 @@ export default function HistoricalTracking() {
                 speed: `${speedNum.toFixed(0)} km/h`,
                 heading,
                 ignition,
-                fuel: pickString(data?.fuel, data?.fuelLevel, data?.fuelReading, "—") || "—",
+                fuel: historyFuelLabel(data, fuelConfigFor(libraryAsset), data?.fuel, data?.fuelLevel, data?.fuelReading),
                 status: parseStatus(speedNum, ignition),
                 lat,
                 lng

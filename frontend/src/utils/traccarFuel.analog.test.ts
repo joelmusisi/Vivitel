@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   buildFuelTrendFromRoute,
   computeFuelLitersFromAnalog,
@@ -10,6 +10,13 @@ import {
   readDeviceFuelConfig
 } from "./traccarFuel";
 import type { TraccarRoutePoint } from "./api";
+
+// These cases cover servers that report their own litres (GPS IoT, CMS 808). The chart-only rule of
+// Traccar servers is covered in traccarFuel.bindingChart.test.ts.
+vi.mock("./regionServers", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./regionServers")>()),
+  isGpsIotServer: () => true
+}));
 
 describe("device fuel config + analog fallback", () => {
   const config = readDeviceFuelConfig({

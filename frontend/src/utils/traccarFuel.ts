@@ -24,6 +24,7 @@ import {
   peakFuelCalibrationMv,
   type FuelCalibrationPoint
 } from "./fuelCalibration";
+import { isCms808Server, isGpsIotServer } from "./regionServers";
 import {
   buildFuelComputeConfigFromDeviceLine,
   resolveFuelAnalogLineFromDeviceBinding,
@@ -315,12 +316,35 @@ const isComputedFuelAttributeKey = (key: string): boolean => {
   );
 };
 
+/**
+ * On Traccar servers litres come only from the calibration chart of the device binding. Traccar's own
+ * `fuel` is a straight-line estimate, so it is never shown. GPS IoT and CMS 808 servers report their
+ * own litres and have no such chart.
+ */
+export const fuelNeedsBindingChart = (): boolean => !isGpsIotServer() && !isCms808Server();
+
+export const hasFuelChart = (config: DeviceFuelConfig | null | undefined): config is DeviceFuelConfig =>
+  Boolean(config && hasUsableFuelCalibration(config.calibrationPoints));
+
+/**
+ * No chart in the binding: 0. Undefined means no reading: either the packet has no sender voltage, or
+ * the binding is not known (config undefined).
+ */
+export const fuelLitersFromBindingChart = (
+  attributes: Record<string, unknown> | null | undefined,
+  config: DeviceFuelConfig | null | undefined
+): number | undefined => {
+  if (config === undefined) return undefined;
+  return hasFuelChart(config) ? computeFuelLitersFromAnalog(attributes, config) : 0;
+};
+
 export const extractFuelLitersFromAttributes = (
   attributes: Record<string, unknown> | null | undefined,
   extras: Record<string, unknown> = {},
   fuelConfig?: DeviceFuelConfig | null
 ): number | undefined => {
   const attrs = attributes && typeof attributes === "object" ? attributes : {};
+  if (fuelNeedsBindingChart()) return fuelLitersFromBindingChart(attrs, fuelConfig);
   const config = fuelConfig ?? readDeviceFuelConfig(extras);
   const tankCapacity = config?.tankCapacity;
   const fromAnalog = computeFuelLitersFromAnalog(attrs, config);
@@ -349,7 +373,14 @@ export const extractFuelLitersFromAttributes = (
   return typeof fromAnalog === "number" && fromAnalog >= 0 ? fromAnalog : undefined;
 };
 
-export const extractFuelLitersFromPayload = (payload: any): number | undefined => {
+/**
+ * `bindingConfig` is the asset's device binding (null = it has no fuel settings). Left out, the caller
+ * does not know the binding yet, so a Traccar server gives no reading rather than an estimate.
+ */
+export const extractFuelLitersFromPayload = (
+  payload: any,
+  bindingConfig?: DeviceFuelConfig | null
+): number | undefined => {
   if (!payload || typeof payload !== "object") return undefined;
 
   const position = payload?.position ?? payload?.data?.position ?? null;
@@ -378,6 +409,18 @@ export const extractFuelLitersFromPayload = (payload: any): number | undefined =
     payload?.data?.io && typeof payload.data.io === "object"
       ? (payload.data.io as Record<string, unknown>)
       : undefined;
+
+  if (fuelNeedsBindingChart()) {
+    if (bindingConfig === undefined) return undefined;
+    if (!hasFuelChart(bindingConfig)) return 0;
+    return (
+      computeFuelLitersFromAnalog(positionAttributes, bindingConfig)
+      ?? computeFuelLitersFromAnalog(nestedAttributes, bindingConfig)
+      ?? computeFuelLitersFromAnalog(telemetryAttributes, bindingConfig)
+      ?? computeFuelLitersFromAnalog(telemetryIo, bindingConfig)
+      ?? computeFuelLitersFromAnalog(dataIo, bindingConfig)
+    );
+  }
 
   const fuelConfig =
     readDeviceFuelConfig(payload?.fuelConfig)
@@ -521,6 +564,10 @@ export const formatFuelReadingFromBinding = (
   attributes: Record<string, unknown> | null | undefined,
   fuelConfig: DeviceFuelConfig | null | undefined
 ): string => {
+  if (fuelNeedsBindingChart()) {
+    const liters = fuelLitersFromBindingChart(attributes, fuelConfig);
+    return typeof liters === "number" ? liters.toFixed(2) : "";
+  }
   if (!attributes || !fuelConfig) return "";
   return formatFuelLiters(extractFuelLitersFromAttributes(attributes, {}, fuelConfig));
 };
@@ -530,6 +577,8 @@ export const extractFuelLitersFromTraccarLivePosition = (
   fuelConfig?: DeviceFuelConfig | null
 ): number | undefined => {
   if (!position || typeof position !== "object") return undefined;
+  // The live feed does not know the asset's binding; the page applies the chart to the attributes.
+  if (fuelNeedsBindingChart()) return undefined;
   return extractFuelLitersFromAttributes(position.attributes ?? {}, {}, fuelConfig);
 };
 
@@ -1019,6 +1068,8 @@ const computeFromCumulativeFuelUsed = (
 };
 
 const readingsLookLikeTankPercent = (levels: number[]) => {
+  // Chart litres are litres, however small the tank is.
+  if (fuelNeedsBindingChart()) return false;
   if (levels.length < 2) return false;
   const max = Math.max(...levels);
   const min = Math.min(...levels);
@@ -1029,12 +1080,13 @@ const computeFromTankTrend = (
   routePoints: TraccarRoutePoint[],
   startMs: number,
   endMs: number,
-  tankCapacityLiters?: number
+  tankCapacityLiters?: number,
+  fuelConfig?: DeviceFuelConfig | null
 ): number => {
   const windowPoints = filterRouteWindow(routePoints, startMs, endMs);
   if (windowPoints.length < 2) return 0;
 
-  const rawTrend = buildFuelTrendFromRoute(windowPoints);
+  const rawTrend = buildFuelTrendFromRoute(windowPoints, fuelConfig);
   if (rawTrend.length < 2) return 0;
 
   const levels = rawTrend.map((point) => point.liters);
@@ -1067,9 +1119,17 @@ export const computeTripUsedFuelLitres = (params: {
   endMs?: number;
   distanceKm?: number;
   tankCapacityLiters?: number;
+  /** The asset's device binding; its chart is the only source of litres on Traccar servers. */
+  fuelConfig?: DeviceFuelConfig | null;
 }): number => {
   const startMs = params.startMs;
   const endMs = params.endMs;
+  if (fuelNeedsBindingChart()) {
+    if (!hasFuelChart(params.fuelConfig) || !Array.isArray(params.routePoints)) return 0;
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return 0;
+    const used = computeFromTankTrend(params.routePoints, startMs!, endMs!, undefined, params.fuelConfig);
+    return Math.round(Math.max(0, used) * 100) / 100;
+  }
   const distanceKm = Math.max(0, Number(params.distanceKm ?? 0));
   const routePoints = params.routePoints;
   const candidates: number[] = [];
@@ -1119,6 +1179,8 @@ export type FuelTrendEventRow = {
 };
 
 const readingsLookLikeTankPercentForEvents = (levels: number[]) => {
+  // Chart litres are litres, however small the tank is.
+  if (fuelNeedsBindingChart()) return false;
   if (levels.length < 2) return false;
   const max = Math.max(...levels);
   const min = Math.min(...levels);

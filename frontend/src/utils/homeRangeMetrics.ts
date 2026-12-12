@@ -1,3 +1,4 @@
+import { fuelNeedsBindingChart } from "./traccarFuel";
 import { getTenantId, getTraccarTrips, getTraccarTripsStrict, type TraccarTrip } from "./api";
 import { resolveTripDriverName } from "./assetDriver";
 import type { HomeDayPoint, HomeRankRow } from "./homeDashboardApi";
@@ -357,7 +358,8 @@ async function fetchHomeTripMetricsUncached(fromDate: string, toDate: string): P
       const standingMs = sameDayStandingMs(endMs, nextStartMs, timeZone);
 
       const distanceKm = tripDistanceKm(trip);
-      const spent = Number(trip.spentFuel ?? 0);
+      // The comparative pass adds the chart litres; Traccar's own figure is an estimate.
+      const spent = fuelNeedsBindingChart() ? 0 : Number(trip.spentFuel ?? 0);
       const fuelL = Number.isFinite(spent) && spent > 0 ? spent : 0;
 
       totalDistanceKm += distanceKm;

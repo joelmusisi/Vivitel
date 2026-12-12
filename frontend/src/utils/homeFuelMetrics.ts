@@ -10,7 +10,8 @@ import { buildHomeTimeline, homeRangeBounds, homeTimelineBucketKey } from "./hom
 
 import { resolveHomeTimeZone } from "./homeTimeZone";
 
-import { computeTripUsedFuelLitres } from "./traccarFuel";
+import { loadFuelConfigResolver } from "./bindingFuelConfig";
+import { computeTripUsedFuelLitres, fuelNeedsBindingChart, hasFuelChart } from "./traccarFuel";
 
 
 
@@ -118,6 +119,8 @@ export async function fetchHomeFuelFromComparativeReport(
 
 
 
+  const fuelConfigFor = await loadFuelConfigResolver();
+
   let totalFuelL = 0;
 
   let idleMs = 0;
@@ -158,15 +161,21 @@ export async function fetchHomeFuelFromComparativeReport(
 
 
 
-    // Route points are the heavy comparative-fuel source. Only pull them when
-    // the summary and trips did not already report litres.
+    // Route points are the heavy comparative-fuel source. They are needed when
+    // the binding has a chart, or (other servers) when no litres were reported.
+    const fuelConfig = asset ? fuelConfigFor(asset) : null;
+
+    const routeNeeded = fuelNeedsBindingChart()
+      ? hasFuelChart(fuelConfig)
+      : !(summarySpent > 0 || tripSpent > 0);
+
     const route =
-
-      summarySpent > 0 || tripSpent > 0 || (summaryDistanceKm <= 0 && tripDistanceKmTotal <= 0)
-
+      !routeNeeded || (summaryDistanceKm <= 0 && tripDistanceKmTotal <= 0)
         ? []
-
-        : await getTraccarRoute({ from, to, deviceId, allowPositionsFallback: false }).catch(() => []);
+        : await getTraccarRoute({ from, to, deviceId, allowPositionsFallback: false }).catch(() => {
+            if (fuelNeedsBindingChart()) failed.add(deviceId);
+            return [];
+          });
 
 
 
@@ -184,7 +193,9 @@ export async function fetchHomeFuelFromComparativeReport(
 
       distanceKm: summaryDistanceKm || tripDistanceKmTotal,
 
-      tankCapacityLiters
+      tankCapacityLiters,
+
+      fuelConfig
 
     });
 
@@ -216,7 +227,9 @@ export async function fetchHomeFuelFromComparativeReport(
 
           distanceKm,
 
-          tankCapacityLiters
+          tankCapacityLiters,
+
+      fuelConfig
 
         })
 
