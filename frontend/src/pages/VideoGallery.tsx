@@ -1,8 +1,8 @@
-import { showToast } from "../utils/toast";
 import { notificationDisplayName } from "../utils/notificationDisplayName";
 import { notificationToken, useTrackedNotifications } from "../utils/trackedNotifications";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import ClipThumbnail from "../components/ClipThumbnail";
 import StampedVideo from "../components/StampedVideo";
 import ScheduleDateTimePicker from "../components/ScheduleDateTimePicker";
 import VideoGalleryIcon from "../components/VideoGalleryIcon";
@@ -34,7 +34,7 @@ import {
 } from "../utils/cms808";
 import { loadCameraClips, type CameraClipItem } from "../utils/cameraClips";
 import { isCms808Server } from "../utils/regionServers";
-import { loadVideoStamp, stampVideo } from "../utils/videoStamp";
+import { saveClip } from "../utils/saveClip";
 import "../index.css";
 
 const roundBtn: React.CSSProperties = {
@@ -75,6 +75,9 @@ const ghostBtn: React.CSSProperties = {
   fontWeight: 600,
   cursor: "pointer"
 };
+/** Cards drawn at first, about one screen; the same number is added each time the end is scrolled near. */
+const CARDS_PER_PAGE = 12;
+
 const textOf = (value: unknown) => String(value ?? "").trim();
 
 /** The place printed on a card, which is also what the Locations filter offers. */
@@ -221,31 +224,8 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
     const timeZone = resolveTimeZoneForSite(clip.site, siteTimeZones);
     return { registration: clip.plate || clip.deviceId, timeZone, zoneName: timeZoneShortName(timeZone, new Date(clip.atMs || Date.now())) };
   };
-  const downloadClip = async (clip: Cms808EvidenceItem, label: string) => {
-    const name = `${clip.plate || clip.deviceId}-${label.replace(/\s+/g, "")}-${clip.atMs || Date.now()}.mp4`;
-    try {
-      const response = await fetch(clip.url);
-      if (!response.ok) throw new Error("download failed");
-      let file = await response.blob();
-      const stamp = clip.mediaKind === "image" ? null : await loadVideoStamp(clip.url, stampOf(clip));
-      if (stamp) {
-        showToast("Writing the registration, speed and time on the video…", "info");
-        file = await stampVideo(file, stamp).catch(() => {
-          showToast("This browser could not write on the video. It is saved without the stamp.", "info");
-          return file;
-        });
-      }
-      const href = URL.createObjectURL(file);
-      const link = document.createElement("a");
-      link.href = href;
-      link.download = name;
-      link.click();
-      URL.revokeObjectURL(href);
-    } catch {
-      // Opening the clip's own address would take the user to the camera server.
-      showToast("This clip could not be downloaded. Try again in a moment.", "error");
-    }
-  };  const [showAssetsModal, setShowAssetsModal] = useState(false);
+  const downloadClip = (clip: Cms808EvidenceItem, label: string) => saveClip(clip, label, stampOf(clip));
+  const [showAssetsModal, setShowAssetsModal] = useState(false);
   const [showDriversModal, setShowDriversModal] = useState(false);
   const [showEventsModal, setShowEventsModal] = useState(false);
   const [selectedAssets, setSelectedAssets] = useState<string[]>([]);
@@ -267,6 +247,8 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [scopeLabel, setScopeLabel] = useState("All");
   const [siteTimeZones, setSiteTimeZones] = useState<SiteTimeZoneSettings | null>(null);
+  const moreCardsRef = useRef<HTMLDivElement | null>(null);
+  const [shownCards, setShownCards] = useState(CARDS_PER_PAGE);
   const [brokenMediaIds, setBrokenMediaIds] = useState<Record<string, true>>({});
   const visibleAssets = useMemo(
     () =>
@@ -515,6 +497,25 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
     // assetNamesKey: the camera names can arrive after the first evidence load has started.
   }, [assetNamesKey, endDateObj, scopeLabel, selectedAssets, startDateObj]);
 
+  // A new period or filter starts from the first cards again; more clips arriving does not.
+  useEffect(() => {
+    setShownCards(CARDS_PER_PAGE);
+  }, [endDateObj, scopeLabel, searchQuery, selectedAssets, selectedDrivers, selectedEvents, selectedLocations, sortBy, startDateObj]);
+
+  // Set up again after each addition, so a tall screen keeps filling until the end is out of view.
+  useEffect(() => {
+    const node = moreCardsRef.current;
+    if (!node) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) setShownCards((current) => current + CARDS_PER_PAGE);
+      },
+      { rootMargin: "300px" }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [evidenceItems.length, shownCards]);
+
   useEffect(() => {
     const query = searchQuery.trim().toLowerCase();
     const filtered = rawEvidenceItems.filter((item) => {
@@ -598,7 +599,7 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
 
   const evidenceByDate = useMemo(() => {
     const groups = new Map<string, { label: string; sortKey: string; items: CameraClipItem[] }>();
-    for (const item of evidenceItems) {
+    for (const item of evidenceItems.slice(0, shownCards)) {
       const stamp = item.atMs || Date.parse(item.at.includes("T") ? item.at : item.at.replace(" ", "T")) || 0;
       const day = Number.isFinite(stamp) && stamp > 0 ? new Date(stamp) : null;
       const sortKey = day
@@ -612,7 +613,7 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
       else groups.set(sortKey, { label, sortKey, items: [item] });
     }
     return Array.from(groups.values()).sort((a, b) => b.sortKey.localeCompare(a.sortKey));
-  }, [evidenceItems]);
+  }, [evidenceItems, shownCards]);
 
   const formatDisplayDateTime = (date: Date) => {
     const pad = (value: number) => String(value).padStart(2, "0");
@@ -806,15 +807,7 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
                             }}
                           >
                             {item.url && !isCms808PlayerUrl(item.url) && !mediaBroken ? (
-                              <video
-                                src={`${item.url}${item.url.includes("#") ? "" : "#t=0.5"}`}
-                                poster={posterFor(item)}
-                                preload="metadata"
-                                muted
-                                playsInline
-                                style={{ width: "100%", height: "100%", objectFit: "cover", pointerEvents: "none" }}
-                                onError={() => setBrokenMediaIds((current) => ({ ...current, [item.id]: true }))}
-                              />
+                              <ClipThumbnail key={item.url} src={item.url} poster={posterFor(item)} />
                             ) : posterFor(item) ? (
                               <img src={posterFor(item)} alt="Preview" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
                             ) : null}
@@ -830,6 +823,7 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
                           </div>                        ) : (
                           <img
                             src={item.url}
+                            loading="lazy"
                             style={{ cursor: "pointer" }}
                             onClick={() => setPlayerItem(item)}
                             alt={item.alarmType || item.plate || "Evidence"}
@@ -863,6 +857,11 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
               </div>
             </section>
           ))}
+          {evidenceItems.length > shownCards ? (
+            <div ref={moreCardsRef} role="status" style={{ textAlign: "center", padding: "8px 0 24px" }}>
+              {`Showing ${shownCards} of ${evidenceItems.length}. Scroll for more.`}
+            </div>
+          ) : null}
         </div>
       ) : (
         <div className="video-empty">

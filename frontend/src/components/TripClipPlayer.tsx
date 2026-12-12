@@ -1,8 +1,11 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { notificationDisplayName } from "../utils/notificationDisplayName";
 import { clipChannelName, momentPanes, type ClipMoment } from "../utils/tripTimelineClips";
 import { timeZoneShortName } from "../utils/api";
+import { saveClip } from "../utils/saveClip";
+import StampedVideo from "./StampedVideo";
+import VideoGalleryIcon from "./VideoGalleryIcon";
 
 /**
  * Replay of one notification's camera recording: every channel side by side (videos, or the
@@ -34,27 +37,34 @@ export default function TripClipPlayer(props: {
   const name = notificationDisplayName(moment.names[0] ?? "Camera recording");
   const videos = () => Object.values(videoRefs.current).filter((video): video is HTMLVideoElement => Boolean(video));
 
-  const save = () => {
-    panes.forEach((pane, index) => {
-      const clip = pane.video && !pane.video.failed && pane.video.url ? pane.video : pane.photo;
-      if (!clip?.url) return;
-      // Fetched into the page and saved from there: the browser never opens the camera server.
-      window.setTimeout(async () => {
-        try {
-          const response = await fetch(clip.url);
-          if (!response.ok) return;
-          const objectUrl = URL.createObjectURL(await response.blob());
-          const link = document.createElement("a");
-          link.href = objectUrl;
-          link.download = `${clip.plate || clip.deviceId}-${clipChannelName(pane.channel, index).replace(/\s+/g, "")}-${clip.atMs}${clip.mediaKind === "image" ? ".jpg" : ".mp4"}`;
-          link.click();
-          window.setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
-        } catch {
-          // A clip that cannot be fetched is skipped; the others still save.
-        }
-      }, index * 400);
-    });
+  type Clip = NonNullable<(typeof panes)[number]["video"]>;
+  const stampOf = (clip: Clip) => ({
+    registration: clip.plate || clip.deviceId,
+    timeZone,
+    zoneName: timeZoneShortName(timeZone, new Date(clip.atMs || moment.atMs))
+  });
+  const readyVideos = panes.flatMap((pane, index) =>
+    pane.video && !pane.video.failed && pane.video.url ? [{ clip: pane.video, label: clipChannelName(pane.channel, index) }] : []
+  );
+  const [saving, setSaving] = useState(false);
+  /** One after the other: writing the stamp takes the whole processor. */
+  const save = async (wanted: Array<{ clip: Clip; label: string }>) => {
+    setSaving(true);
+    for (const { clip, label } of wanted) await saveClip(clip, label, stampOf(clip));
+    setSaving(false);
   };
+  const downloadButton = (clip: Clip, label: string) => (
+    <button
+      type="button"
+      aria-label={`Download ${label}`}
+      title={`Download ${label}`}
+      disabled={saving}
+      onClick={() => void save([{ clip, label }])}
+      style={{ position: "absolute", top: 8, right: 8, zIndex: 2, width: 30, height: 30, border: 0, borderRadius: 8, display: "flex", alignItems: "center", justifyContent: "center", background: "rgba(17,17,17,.75)", color: "#fff", cursor: saving ? "wait" : "pointer" }}
+    >
+      <VideoGalleryIcon name="download" size={16} />
+    </button>
+  );
 
   return createPortal(
     <div className="tt-clip-overlay" role="dialog" aria-modal="true" aria-label="Replay video" onClick={onClose}>
@@ -76,8 +86,10 @@ export default function TripClipPlayer(props: {
               return (
                 <div className="tt-clip-pane" key={key}>
                   <span className="tt-clip-label">{label}</span>
-                  <video
-                    ref={(node) => {
+                  {downloadButton(video, label)}
+                  <StampedVideo
+                    {...stampOf(video)}
+                    videoRef={(node) => {
                       videoRefs.current[key] = node;
                     }}
                     src={video.url}
@@ -93,6 +105,7 @@ export default function TripClipPlayer(props: {
               return (
                 <div className="tt-clip-pane" key={key}>
                   <span className="tt-clip-label">{label}</span>
+                  {downloadButton(pane.photo, `${label} photo`)}
                   <img src={pane.photo.url} alt={`${label} photo`} />
                   {video?.failed && <span className="tt-clip-note">The video clip upload to the server has failed.</span>}
                 </div>
@@ -135,7 +148,7 @@ export default function TripClipPlayer(props: {
           </button>
           <span className="tt-clip-sep" aria-hidden="true" />
           <button type="button" className="tt-clip-action" onClick={() => onRequestHighRes(moment)}>Request high-res video</button>
-          <button type="button" className="tt-clip-action" onClick={save} disabled={!panes.some((pane) => pane.video?.url || pane.photo?.url)}>Save videos</button>
+          <button type="button" className="tt-clip-action" onClick={() => void save(readyVideos)} disabled={saving || !readyVideos.length}>{saving ? "Saving…" : "Save videos"}</button>
           <span style={{ flex: 1 }} />
           <button type="button" className="tt-clip-close" onClick={onClose}>Close</button>
         </div>

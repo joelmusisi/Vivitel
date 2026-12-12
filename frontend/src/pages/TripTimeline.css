@@ -790,6 +790,8 @@
 .tt-clip-panes {
   display: grid;
   grid-template-columns: repeat(var(--tt-clip-cols, 3), minmax(0, 1fr));
+  /* Rows as tall as their pictures: stacked views would cover each other on a narrow screen. */
+  grid-auto-rows: max-content;
   gap: 12px;
   padding: 14px 26px;
   min-height: 0;
@@ -820,10 +822,16 @@
   background: transparent;
 }
 
+/* The frame of a stamped video. */
+.tt-clip-pane > div {
+  width: 100%;
+  height: 100%;
+}
+
 .tt-clip-label {
   position: absolute;
   top: 12px;
-  left: 10px;
+  left: 46px;
   z-index: 1;
   padding: 3px 7px;
   border-radius: 4px;

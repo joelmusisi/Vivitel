@@ -12,6 +12,7 @@ const SHAPES = {
   back: <path d="M19 12H5m6-6l-6 6 6 6" />,
   play: <path d="M8 5.5v13l10.5-6.5z" fill="currentColor" />,
   expand: <path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5" />,
+  download: <path d="M12 4v11m-5-5l5 5 5-5M5 20h14" />,
   close: <path d="M6 6l12 12M18 6L6 18" />
 } satisfies Record<string, ReactNode>;
 

@@ -26,7 +26,8 @@ if (typeof window !== "undefined") {
         isLoopbackHost(targetHost) ||
         targetHost.endsWith("vivitelematics.ca") ||
         targetHost.endsWith("workers.dev");
-      if (!toApp) return originalFetch(input, init);
+      // A signed clip address is complete as it is, and its server refuses this extra header.
+      if (!toApp || /\/camera\/clip\//.test(rawUrl)) return originalFetch(input, init);
       const headers = new Headers(init?.headers);
       if (input instanceof Request) {
         input.headers.forEach((value, key) => {
