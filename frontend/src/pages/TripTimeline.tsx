@@ -20,6 +20,7 @@ import {
   getTraccarTrips,
   getForwardedTraccarTrips,
   getForwardedTraccarRoute,
+  clearForwardedHistoryCache,
   forwardedCoverageSpans,
   type TraccarEvent,
   type TraccarRoutePoint
@@ -1315,7 +1316,8 @@ export default function TripTimeline() {
   }, [committedStartMs, timelineWindowMs]);
 
   useEffect(() => {
-    if (!overviewRange || !hasSelection) return;
+    // The window's own trips go first; the wider overview query waits so it does not compete.
+    if (!overviewRange || !hasSelection || timelineLoading) return;
     const identity = timelineLoadIdentityRef.current;
     const finder = tripFinderRef.current;
     if (!finder || finder.identity !== identity) return;
@@ -1338,7 +1340,7 @@ export default function TripTimeline() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [overviewRange?.startMs, overviewRange?.endMs, tripFinderVersion, reloadNonce, hasSelection]);
+  }, [overviewRange?.startMs, overviewRange?.endMs, tripFinderVersion, reloadNonce, hasSelection, timelineLoading]);
 
   /**
    * Bottom strip: drag the viewport (or anywhere on the strip) left or right to move the
@@ -1397,6 +1399,9 @@ export default function TripTimeline() {
   const refreshTimeline = () => {
     if (!hasSelection || refreshing) return;
     setRefreshing(true);
+    // Marked loading now so the overview query waits for the window's own trips.
+    setTimelineLoading(true);
+    clearForwardedHistoryCache();
     setReloadNonce((n) => n + 1);
   };
 
@@ -2209,18 +2214,37 @@ export default function TripTimeline() {
 
           // Trips-first from the VPS store: ignition sessions with driving legs split by the
           // device binding's arming / standing delays. Traccar's slow trips report is the fallback.
+          // The stored route is asked for alongside the trips so the tacho arrives with them.
+          const storedRoutePromise = getForwardedTraccarRoute({ deviceId: resolvedDeviceId, from: fromIso, to: toIso })
+            .catch(() => null);
           const forwarded = await getForwardedTraccarTrips({
             deviceIds: [resolvedDeviceId],
             from: fromIso,
             to: toIso,
             imeiByDeviceId: imei ? { [String(resolvedDeviceId)]: imei } : undefined
           }).catch(() => null);
+          if (controller.signal.aborted) return;
           const storeCovers = Boolean(
             forwarded && forwardedCoverageSpans(forwarded.coverage, resolvedDeviceId, Date.parse(fromIso), Date.parse(toIso))
           );
-          let derivedTrips = storeCovers && forwarded
-            ? mapForwardedTrips(forwarded.trips)
-            : mapTraccarTrips(await getTraccarTrips({ deviceId: resolvedDeviceId, from: fromIso, to: toIso }));
+          let derivedTrips: TimelineTrip[];
+          if (storeCovers && forwarded) {
+            derivedTrips = mapForwardedTrips(forwarded.trips);
+          } else {
+            const storeTrips = forwarded ? mapForwardedTrips(forwarded.trips) : [];
+            // The store holds part of the window: show those trips now; Traccar's slower report replaces them.
+            if (storeTrips.length > 0) {
+              setTrips(storeTrips);
+              setTimelineLoading(false);
+            }
+            const traccarTrips = mapTraccarTrips(
+              await getTraccarTrips({ deviceId: resolvedDeviceId, from: fromIso, to: toIso }).catch((error) => {
+                if (storeTrips.length > 0) return [];
+                throw error;
+              })
+            );
+            derivedTrips = traccarTrips.length > 0 ? traccarTrips : storeTrips;
+          }
           // A newer window or asset took over while the trips report ran: its trips must not be replaced.
           if (controller.signal.aborted) return;
 
@@ -2229,9 +2253,7 @@ export default function TripTimeline() {
             setTimelineLoading(false);
             if (!controller.signal.aborted) endSavingDone("Loaded");
 
-            const storedRoute = storeCovers
-              ? await getForwardedTraccarRoute({ deviceId: resolvedDeviceId, from: fromIso, to: toIso }).catch(() => null)
-              : null;
+            const storedRoute = storeCovers ? await storedRoutePromise : null;
             let routeReport = storedRoute && storedRoute.length > 1 ? storedRoute : await routeFromTraccar();
             if (routeReport.length === 0) {
               routeReport = await getTraccarRoute({

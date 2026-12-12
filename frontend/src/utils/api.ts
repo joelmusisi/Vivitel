@@ -7607,6 +7607,45 @@ export type ForwardedTraccarCoverage = Record<string, { firstMs: number | null; 
  * Trips computed on the VPS from positions Traccar forwards there (US Traccar only).
  * Returns null when the store is unreachable so callers fall back to Traccar reports.
  */
+/**
+ * Short-lived memory of VPS store answers, so moving back to a window (or reopening the page)
+ * shows it at once. Windows that reach the last few minutes are kept briefly, as new positions
+ * still arrive; past windows longer. The Trip Timeline refresh button clears it.
+ */
+const FORWARDED_CACHE_LIVE_MS = 60_000;
+const FORWARDED_CACHE_PAST_MS = 10 * 60_000;
+const FORWARDED_CACHE_MAX = 80;
+const forwardedHistoryCache = new Map<string, { at: number; ttl: number; value: Promise<unknown> }>();
+
+export function clearForwardedHistoryCache(): void {
+  forwardedHistoryCache.clear();
+}
+
+function cachedForwarded<T>(path: string, toIso: string, load: () => Promise<T | null>): Promise<T | null> {
+  const now = Date.now();
+  // Keyed per site: the same device id is never answered from another site's request.
+  const key = `${getTenantId() ?? ""}|${path}`;
+  const hit = forwardedHistoryCache.get(key);
+  if (hit && now - hit.at < hit.ttl) return hit.value as Promise<T | null>;
+  const toMs = Date.parse(toIso);
+  const ttl = Number.isFinite(toMs) && toMs < now - 5 * 60_000 ? FORWARDED_CACHE_PAST_MS : FORWARDED_CACHE_LIVE_MS;
+  const value = load().then((result) => {
+    // Failures are not remembered: the next call asks again.
+    if (result === null) forwardedHistoryCache.delete(key);
+    return result;
+  }, (error) => {
+    forwardedHistoryCache.delete(key);
+    throw error;
+  });
+  forwardedHistoryCache.set(key, { at: now, ttl, value });
+  while (forwardedHistoryCache.size > FORWARDED_CACHE_MAX) {
+    const oldest = forwardedHistoryCache.keys().next().value;
+    if (oldest === undefined) break;
+    forwardedHistoryCache.delete(oldest);
+  }
+  return value;
+}
+
 export type ForwardedTripSegment = { type: "moving" | "idle"; start: string; end: string; distance: number };
 
 export async function getForwardedTraccarTrips(params: {
@@ -7624,9 +7663,12 @@ export async function getForwardedTraccarTrips(params: {
   for (const [id, imei] of Object.entries(params.imeiByDeviceId ?? {})) {
     if (imei) query.append("asset", `${id}:${imei}`);
   }
-  const result = await fetchJson<{ trips?: TraccarTrip[]; coverage?: ForwardedTraccarCoverage }>(`/history/traccar/trips?${query}`);
-  if (!result || !Array.isArray(result.trips)) return null;
-  return { trips: result.trips, coverage: result.coverage ?? {} };
+  const path = `/history/traccar/trips?${query}`;
+  return cachedForwarded(path, params.to, async () => {
+    const result = await fetchJson<{ trips?: TraccarTrip[]; coverage?: ForwardedTraccarCoverage }>(path);
+    if (!result || !Array.isArray(result.trips)) return null;
+    return { trips: result.trips, coverage: result.coverage ?? {} };
+  });
 }
 
 export async function getForwardedTraccarRoute(params: {
@@ -7635,8 +7677,11 @@ export async function getForwardedTraccarRoute(params: {
   to: string;
 }): Promise<TraccarRoutePoint[] | null> {
   const query = new URLSearchParams({ deviceId: String(params.deviceId), from: params.from, to: params.to });
-  const result = await fetchJson<{ positions?: TraccarRoutePoint[] }>(`/history/traccar/route?${query}`);
-  return result && Array.isArray(result.positions) ? result.positions : null;
+  const path = `/history/traccar/route?${query}`;
+  return cachedForwarded(path, params.to, async () => {
+    const result = await fetchJson<{ positions?: TraccarRoutePoint[] }>(path);
+    return result && Array.isArray(result.positions) ? result.positions : null;
+  });
 }
 
 /**
