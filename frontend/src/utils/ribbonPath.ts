@@ -6,8 +6,23 @@ export function ribbonPageIsSiteLevel(pathname: string): boolean {
   return /^\/Control\/config(\/|$)/i.test(String(pathname ?? ""));
 }
 
-/** The ribbon path shown on this page: the selected asset is left off on site-level pages. */
-export function ribbonPathForPage(path: string, asset: string, pathname: string): string {
+/**
+ * Device Health Status lists every device on the regional server (all organisations and sites),
+ * so its ribbon names the server instead of the selected organisation path.
+ */
+export function ribbonPageIsServerWide(pathname: string): boolean {
+  return /^\/Control\/config\/Vivi-d-Track-configuration\/?$/i.test(String(pathname ?? ""));
+}
+
+/**
+ * The ribbon path shown on this page: server-wide pages name the server, site-level pages leave
+ * the selected asset off, every other page shows the selection as it is.
+ */
+export function ribbonPathForPage(path: string, asset: string, pathname: string, serverId = ""): string {
+  if (ribbonPageIsServerWide(pathname)) {
+    const server = String(serverId ?? "").trim().toUpperCase();
+    return server ? `ALL ORGANISATIONS · ${server} SERVER` : "ALL ORGANISATIONS";
+  }
   const assetName = String(asset ?? "").trim();
   if (!assetName || !ribbonPageIsSiteLevel(pathname)) return path;
   const suffix = ` / ${assetName}`;

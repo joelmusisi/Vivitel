@@ -39,7 +39,7 @@ import {
   shouldPersistHierarchyCache
 } from "../utils/hierarchyDisplay";
 import { filterDealerRowsForActiveRegion, isDemoHierarchyName, isLegacyFlatTenantId, isZaHierarchySiteName } from "../utils/regionHierarchy";
-import { readActiveRegion } from "../utils/regionServers";
+import { readActiveRegion, readActiveRegionServer } from "../utils/regionServers";
 import { assetLabelsForHierarchySite, assetSiteMatchesHierarchySite, resolveAssetSiteName } from "../utils/selectionScope";
 import { groupSitesByFamily, parseViviSiteLabel } from "../utils/viviCategories";
 import {
@@ -1484,7 +1484,7 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
   const ribbonPath = (
     orgModalOpen
       ? draftPath || selectedPath
-      : ribbonPathForPage(selectedPath || draftPath, activeAsset, location.pathname)
+      : ribbonPathForPage(selectedPath || draftPath, activeAsset, location.pathname, readActiveRegionServer()?.id ?? "")
   ) || "Select organisation";
 
   useEffect(() => {

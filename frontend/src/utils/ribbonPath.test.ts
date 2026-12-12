@@ -20,4 +20,11 @@ describe("ribbonPathForPage", () => {
       "AFRICA / MMULU COMPANY"
     );
   });
+
+  it("names the server on Device Health Status, which lists every organisation's devices", () => {
+    expect(ribbonPathForPage(path, asset, "/Control/config/Vivi-d-Track-configuration", "us")).toBe(
+      "ALL ORGANISATIONS · US SERVER"
+    );
+    expect(ribbonPathForPage(path, "", "/Control/config/Vivi-d-Track-configuration")).toBe("ALL ORGANISATIONS");
+  });
 });
