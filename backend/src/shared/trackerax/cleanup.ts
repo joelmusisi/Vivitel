@@ -1,5 +1,6 @@
 import { groupForAsset } from "../devicePlatformReport";
 import type { TrackeraxDevice } from "./devices";
+import { pairedCamera } from "./pairedCamera";
 import { STREAMAX_PLATFORM } from "./positions";
 
 /**
@@ -30,6 +31,10 @@ export type StreamaxCleanupPlan = { keep: StreamaxCleanupRow[]; remove: Streamax
 export const NOT_COMMISSIONED = "Not commissioned from Vivi.";
 export const NO_CONFIGURATION_GROUP = "Its asset has no configuration group.";
 
+/** The camera beside a tracker is linked by its serial number. */
+const pairsWith = (asset: Row, device: TrackeraxDevice) =>
+  pairedCamera(asset)?.platformDeviceId === device.platformDeviceId && text(asset.cameraSerial).toLowerCase() === device.platformImei.toLowerCase();
+
 const linksTo = (asset: Row, device: TrackeraxDevice) =>
   asset.devicePlatform === STREAMAX_PLATFORM &&
   text(asset.platformDeviceId) === device.platformDeviceId &&
@@ -44,7 +49,7 @@ export function planStreamaxCleanup(input: { devices: TrackeraxDevice[]; tenants
     let linked: { tenantId: string; asset: Row; grouped: boolean } | null = null;
     for (const tenant of input.tenants) {
       for (const asset of tenant.assets) {
-        if (!linksTo(asset, device)) continue;
+        if (!linksTo(asset, device) && !pairsWith(asset, device)) continue;
         const grouped = groupForAsset(tenant.groups, asset) !== null;
         // A grouped link wins over an ungrouped one for the same device.
         if (!linked || (grouped && !linked.grouped)) linked = { tenantId: tenant.tenantId, asset, grouped };

@@ -92,7 +92,7 @@ import {
   mergeCatalogOption
 } from "../utils/libraryCatalog";
 import { showToast } from "../utils/toast";
-import { deviceTypeForConfigurationGroup, isStandaloneCameraDeviceType } from "../utils/assetDeviceBinding";
+import { deviceTypeForConfigurationGroup, fittedSerialProblem, fittedWithDevice, isStandaloneCameraDeviceType } from "../utils/assetDeviceBinding";
 import {
   beginSaving,
   endSavingDone,
@@ -161,6 +161,8 @@ type Asset = {
   selectedChannelsCount?: number;
   channelCount?: number;
   cameraSerial?: string;
+  /** Serial number of the Bluetooth sensor the tracker reads. */
+  bluetoothSerial?: string;
   cameraStatus?: string;
   cameraFirmware?: string;
   faults?: string;
@@ -258,6 +260,7 @@ type MobileDeviceRow = {
   cameraSerial: string;
   cameraStatus: string;
   cameraFirmware: string;
+  bluetoothSerial?: string;
 };
 
 type InlineAddKind =
@@ -380,7 +383,7 @@ const ASSET_TAB_META: Record<string, { title: string; description: string }> = {
   },
   "Mobile device settings": {
     title: "Mobile device settings",
-    description: "Configure tracking devices, cameras, firmware, and commissioning details."
+    description: ""
   },
   "Required driver certificates": {
     title: "Required driver certificates",
@@ -2820,7 +2823,8 @@ export default function Assets() {
         ).join(", "),
         cameraSerial: String((asset as any).cameraSerial ?? "").trim(),
         cameraStatus: String((asset as any).cameraStatus ?? "").trim(),
-        cameraFirmware: String((asset as any).cameraFirmware ?? "").trim()
+        cameraFirmware: String((asset as any).cameraFirmware ?? "").trim(),
+        bluetoothSerial: String((asset as any).bluetoothSerial ?? "").trim()
       }
     ]);
     const editDevice = String((asset as any).device ?? asset.mobileDevice ?? "").trim();
@@ -3457,6 +3461,7 @@ export default function Assets() {
       selectedChannelsCount: channels.length,
       channelCount: channels.length,
       cameraSerial: String(mobileRow.cameraSerial ?? formValues.cameraSerial ?? "").trim(),
+      bluetoothSerial: String(mobileRow.bluetoothSerial ?? "").trim(),
       cameraStatus: String(mobileRow.cameraStatus ?? "").trim(),
       cameraFirmware: String(mobileRow.cameraFirmware ?? "").trim(),
       faults: formValues.faults || ""
@@ -3474,6 +3479,12 @@ export default function Assets() {
     if (!imei || isDashPlaceholder(imei)) {
       setMissingRequiredFields((current) => new Set([...current, "imei"]));
       showToast("Enter the unique identifier before compiling.", "error");
+      return;
+    }
+    const serialProblem = missingFittedSerial();
+    if (serialProblem) {
+      setMissingRequiredFields((current) => new Set([...current, serialProblem.field]));
+      showToast(serialProblem.error, "error");
       return;
     }
     const configGroup = String(formValues.configurationGroup ?? "").trim();
@@ -3567,7 +3578,7 @@ export default function Assets() {
     bindings: []
   });
   useEffect(() => {
-    if (activeAddTab !== "Mobile device settings") return;
+    if (!showAddModal) return;
     let cancelled = false;
     void Promise.all([
       getConfigurationGroups<any>().catch(() => [] as any[]),
@@ -3578,7 +3589,7 @@ export default function Assets() {
     return () => {
       cancelled = true;
     };
-  }, [activeAddTab, editingAssetId]);
+  }, [showAddModal, editingAssetId, activeAddTab === "Mobile device settings"]);
 
   const bindingDeviceTypeFor = (groupRef: unknown) =>
     deviceTypeForConfigurationGroup(
@@ -3587,6 +3598,25 @@ export default function Assets() {
       groupRef,
       String(formValues.site ?? "").trim() || readActiveSiteName()
     );
+
+  /** What the group's device binding says is fitted beside the tracker. A camera that is the device itself is not "beside". */
+  const fittedWith = (groupRef: unknown, context = deviceBindingContext, site = String(formValues.site ?? "").trim() || readActiveSiteName()) => {
+    const deviceType = deviceTypeForConfigurationGroup(context.groups, context.bindings, groupRef, site);
+    const fitted = fittedWithDevice(context.groups, context.bindings, groupRef, site);
+    const cameraItself = /streamax/i.test(deviceType) || isStandaloneCameraDeviceType(deviceType);
+    return { videoTelematics: fitted.videoTelematics && !cameraItself, bluetooth: fitted.bluetooth };
+  };
+
+  /** The serial number the binding asks for and this asset does not have yet. */
+  const missingFittedSerial = () => {
+    const row = mobileDeviceRows[0];
+    const fitted = fittedWith(formValues.configurationGroup);
+    const standalone = String(row?.standaloneMode ?? "").trim().toLowerCase() === "yes";
+    return fittedSerialProblem(
+      { ...fitted, videoTelematics: fitted.videoTelematics && !standalone },
+      { streamax: row?.cameraSerial, bluetooth: row?.bluetoothSerial }
+    );
+  };
 
   /** Groups offered in Change mobile device: this site's groups, plus the asset's current one. */
   const changeDeviceGroupOptions = (() => {
@@ -3913,10 +3943,12 @@ export default function Assets() {
       "model",
       "country",
       "configurationGroup",
-      "fleetNumber"
+      "fleetNumber",
+      "cameraSerial",
+      "bluetoothSerial"
     ];
     const sample = [
-      ["Truck 1", "REG-001", "353691840776321", "Main yard", "FMC130", "UG", "Default", "FLEET-001"]
+      ["Truck 1", "REG-001", "353691840776321", "Main yard", "FMC130", "UG", "Default", "FLEET-001", "", ""]
     ];
     downloadCsv("assets-import-template.csv", headers, sample);
   };
@@ -3994,6 +4026,10 @@ export default function Assets() {
 
     let okCount = 0;
     let failCount = 0;
+    const missingSerials: string[] = [];
+    const context = await Promise.all([getConfigurationGroups<any>(), getBindings<any>("devices")])
+      .then(([groups, bindings]) => ({ groups: groups ?? [], bindings: bindings ?? [] }))
+      .catch(() => deviceBindingContext);
     for (const r of mapped) {
       const configurationGroup = get(r, "configurationGroup") || get(r, "configGroup") || get(r, "Configuration group");
       const imei = get(r, "imei") || get(r, "IMEI");
@@ -4001,6 +4037,15 @@ export default function Assets() {
       const registration = get(r, "registration") || get(r, "Registration number") || get(r, "reg");
       const assetDescription = get(r, "assetDescription") || get(r, "Asset description") || registration;
       if (!configurationGroup || (!imei && !cameraSerial)) {
+        failCount += 1;
+        continue;
+      }
+      const bluetoothSerial = get(r, "bluetoothSerial") || get(r, "Bluetooth serial");
+      const serialProblem = imei
+        ? fittedSerialProblem(fittedWith(configurationGroup, context, get(r, "site") || readActiveSiteName()), { streamax: cameraSerial, bluetooth: bluetoothSerial })
+        : null;
+      if (serialProblem) {
+        missingSerials.push(`${registration || imei}: ${serialProblem.error}`);
         failCount += 1;
         continue;
       }
@@ -4035,6 +4080,7 @@ export default function Assets() {
         imsi: get(r, "imsi") || "",
         msisdn: get(r, "msisdn") || "",
         cameraSerial: cameraSerial || "",
+        bluetoothSerial,
         faults: ""
       };
 
@@ -4046,7 +4092,7 @@ export default function Assets() {
       }
     }
 
-    const importMsg = `Import complete: ${okCount} saved, ${failCount} failed.`;
+    const importMsg = `Import complete: ${okCount} saved, ${failCount} failed.${missingSerials.length ? ` ${missingSerials.slice(0, 3).join(" ")}` : ""}`;
     showToast(importMsg, failCount === 0 ? "success" : okCount > 0 ? "info" : "error");
     const apiAssets = await getAssetsFromApi<Asset>();
     if (apiAssets.length) {
@@ -4587,7 +4633,8 @@ export default function Assets() {
     if (dataModalIndex === null) {
       nextRows.unshift({ ...normalizedDraft });
     } else {
-      nextRows[dataModalIndex] = { ...normalizedDraft };
+      // Not every stored value has a field in the popup.
+      nextRows[dataModalIndex] = { ...nextRows[dataModalIndex], ...normalizedDraft };
     }
     switch (dataModalSection) {
       case "Service history":
@@ -4650,6 +4697,8 @@ export default function Assets() {
           fields: ["imei", "cameraSerial"]
         };
       }
+      const serialProblem = missingFittedSerial();
+      if (serialProblem) return { error: serialProblem.error, fields: [serialProblem.field] };
       return { error: "", fields: [] };
     }
     return { error: "", fields: [] };
@@ -4753,6 +4802,15 @@ export default function Assets() {
       return;
     }
     setDeviceIdentityErrors({});
+
+    // Saved from another tab: a fitted device still needs the serial numbers its binding asks for.
+    const serialProblem = imei ? missingFittedSerial() : null;
+    if (serialProblem) {
+      setMissingRequiredFields(new Set([serialProblem.field]));
+      setActiveAddTab("Mobile device settings");
+      showToast(serialProblem.error, "error");
+      return;
+    }
 
     const derivedId =
       String(editingAssetId ?? "").trim() ||
@@ -4872,6 +4930,7 @@ export default function Assets() {
     payload.selectedChannelsCount = payload.cameraChannelsSelected.length;
     payload.channelCount = payload.cameraChannelsSelected.length;
     payload.cameraSerial = String(mobileRow.cameraSerial ?? payload.cameraSerial ?? "").trim();
+    payload.bluetoothSerial = String(mobileRow.bluetoothSerial ?? "").trim();
     payload.cameraStatus = String(mobileRow.cameraStatus ?? "").trim();
     payload.cameraFirmware = String(mobileRow.cameraFirmware ?? "").trim();
 
@@ -4954,6 +5013,8 @@ export default function Assets() {
     } else if (result.body?.traccarError) {
       // Keep Done as the primary success signal; sync detail stays as info toast.
       showToast(`VIVI sync: ${String(result.body.traccarError)}`, "info");
+    } else if (result.body?.videoTelematicsError) {
+      showToast(String(result.body.videoTelematicsError), "error");
     } else if (result.body?.traccarSynced !== true && result.body?.traccarSyncQueued) {
       showToast("Asset saved. VIVI device sync queued.", "info");
     } else if (
@@ -6574,6 +6635,27 @@ export default function Assets() {
                       const hasDevice = Boolean(device || model || identifier.trim());
                       const cameraSerial = standalone ? identifier : String(row.cameraSerial ?? "");
                       const cameraLabel = [row.camera, row.cameraModel].map((value) => String(value ?? "").trim()).filter(Boolean).join(" ");
+                      const fitted = fittedWith(formValues.configurationGroup);
+                      const videoTelematics = fitted.videoTelematics && !standalone;
+                      const streamaxError =
+                        (deviceIdentityErrors.cameraSerial && "This Streamax serial number is already used by another asset.") ||
+                        fittedSerialProblem({ videoTelematics, bluetooth: false }, { streamax: cameraSerial, bluetooth: "" })?.error;
+                      const bluetoothError = fittedSerialProblem(
+                        { videoTelematics: false, bluetooth: fitted.bluetooth },
+                        { streamax: "", bluetooth: row.bluetoothSerial }
+                      )?.error;
+                      const setSerial = (field: "cameraSerial" | "bluetoothSerial", value: string) => {
+                        setMobileDeviceRows((current) => [{ ...(current[0] ?? createEmptyMobileDeviceRow()), [field]: value }, ...current.slice(1)]);
+                        setDeviceIdentityErrors({});
+                        setMissingRequiredFields((current) => {
+                          if (!current.has(field)) return current;
+                          const next = new Set(current);
+                          next.delete(field);
+                          return next;
+                        });
+                        setMobileConfigCompiled(false);
+                        markTabDirty("Mobile device settings");
+                      };
                       const hasCameraDevice = Boolean(cameraLabel || String(row.cameraSerial ?? "").trim());
                       return (
                         <div className="assets-mobile-device">
@@ -6691,13 +6773,60 @@ export default function Assets() {
                             </div>
                           </section>
 
+                          {fitted.bluetooth ? (
+                            <section className="assets-mobile-card" aria-labelledby="assets-mobile-bluetooth-title">
+                              <h3 id="assets-mobile-bluetooth-title" className="assets-mobile-card__title">Bluetooth device</h3>
+                              <p className="assets-mobile-card__hint">Details of the Bluetooth sensor installed in the asset</p>
+                              <div className="assets-mobile-card__grid">
+                                <label className="assets-mobile-field">
+                                  <span>
+                                    Bluetooth device serial number <em aria-hidden="true">*</em>
+                                  </span>
+                                  <input
+                                    type="text"
+                                    value={String(row.bluetoothSerial ?? "")}
+                                    aria-required="true"
+                                    aria-invalid={Boolean(bluetoothError)}
+                                    className={bluetoothError ? "is-invalid" : undefined}
+                                    onChange={(event) => setSerial("bluetoothSerial", event.target.value.trim())}
+                                  />
+                                  {bluetoothError ? <small className="assets-mobile-field__error">{bluetoothError}</small> : null}
+                                </label>
+                              </div>
+                            </section>
+                          ) : null}
+
+                          {videoTelematics ? (
+                            <section className="assets-mobile-card" aria-labelledby="assets-mobile-video-title">
+                              <h3 id="assets-mobile-video-title" className="assets-mobile-card__title">Video Telematics</h3>
+                              <p className="assets-mobile-card__hint">
+                                Details of the Streamax camera installed in the asset
+                              </p>
+                              <div className="assets-mobile-card__grid">
+                                <label className="assets-mobile-field">
+                                  <span>
+                                    Streamax serial number <em aria-hidden="true">*</em>
+                                  </span>
+                                  <input
+                                    type="text"
+                                    value={cameraSerial}
+                                    minLength={10}
+                                    placeholder="At least 10 digits"
+                                    aria-required="true"
+                                    aria-invalid={Boolean(streamaxError)}
+                                    className={streamaxError ? "is-invalid" : undefined}
+                                    onChange={(event) => setSerial("cameraSerial", event.target.value.trim())}
+                                  />
+                                  {streamaxError ? <small className="assets-mobile-field__error">{streamaxError}</small> : null}
+                                </label>
+                              </div>
+                            </section>
+                          ) : (
                           <section className="assets-mobile-card" aria-labelledby="assets-mobile-camera-title">
                             <h3 id="assets-mobile-camera-title" className="assets-mobile-card__title">Camera details</h3>
-                            <p className="assets-mobile-card__hint">
-                              {standalone
-                                ? "Standalone camera: its serial number is the unique identifier above."
-                                : "A camera fitted alongside the mobile device, if any."}
-                            </p>
+                            {standalone ? (
+                              <p className="assets-mobile-card__hint">Standalone camera: its serial number is the unique identifier above.</p>
+                            ) : null}
                             <div className="assets-mobile-card__grid">
                               <label className="assets-mobile-field">
                                 <span>Camera</span>
@@ -6719,6 +6848,7 @@ export default function Assets() {
                               </div>
                             )}
                           </section>
+                          )}
 
                           {changeDeviceDraft ? (
                             <div

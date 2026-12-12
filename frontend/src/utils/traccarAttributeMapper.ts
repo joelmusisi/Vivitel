@@ -1,3 +1,4 @@
+import { bluetoothInputJexl } from "../data/bluetoothSensors";
 import {
   inferDefaultConditionsForDescription,
   isFuelInTankDescription,
@@ -778,7 +779,7 @@ export function buildFuelLevelJexlExpression(
   if (!inputField) return "null";
 
   const teltonikaIo = teltonikaAnalogMillivoltsJexl(inputField);
-  const voltageExpr = teltonikaIo || mapInputVoltageFieldToJexl(inputField, catalog);
+  const voltageExpr = teltonikaIo || bluetoothInputJexl(inputField) || mapInputVoltageFieldToJexl(inputField, catalog);
   if (!voltageExpr) return "null";
 
   const io = teltonikaIo || voltageExpr;

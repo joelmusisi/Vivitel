@@ -30,7 +30,11 @@ export type Clip = {
   /** Time of the event, or the start of the recording. */
   atMs: number;
   updatedMs: number;
-  origin: "event" | "camera" | "rule" | "request";
+  /** "tracker": a notification of the tracker in the same vehicle. */
+  origin: "event" | "camera" | "rule" | "request" | "tracker";
+  /** Where the vehicle was, and who drove, when the tracker raised it. */
+  location?: string;
+  driver?: string;
   /** Notifications it belongs to; the first one is shown. */
   names: string[];
   kind: "video" | "image";
@@ -443,7 +447,7 @@ export function chooseRecordings(list: Recording[], clip: Pick<Clip, "channel" |
   const covering = list.filter((row) => (!row.channel || row.channel === clip.channel) && row.startMs < clip.toMs! && row.endMs > clip.fromMs!);
   const stream = (row: Recording) => Number(pick(row.item, "stream_type", "streamType")) || 0;
   // The camera sends the whole file around the wanted seconds: over 100 MB in full quality. Only a person's request is worth that.
-  const wanted = clip.smallFile || clip.origin === "event" ? 2 : 1;
+  const wanted = clip.smallFile || clip.origin === "event" || clip.origin === "tracker" ? 2 : 1;
   const inQuality = covering.filter((row) => stream(row) === wanted);
   const chosen = inQuality.length ? inQuality : covering;
   return chosen
@@ -631,7 +635,7 @@ async function playClip(
   const stored = await work.save(clip, movieResponse(result.parts)).catch((error) => String((error as Error)?.message ?? error));
   if (typeof stored === "string") return again(stored);
   console.log(`Camera video saved: ${clip.id} (device ${clip.platformDeviceId}, ${Math.round(result.seconds)} s, ${stored.size} bytes, ${result.sound ? "with" : "no"} sound)`);
-  return { ...clip, ...stored, sound: result.sound, filmedFromMs: Math.round(first.startMs + result.from * 1000), filmedSeconds: result.seconds, kind: "video", status: "saved", atMs: clip.origin === "event" ? clip.atMs : start };
+  return { ...clip, ...stored, sound: result.sound, filmedFromMs: Math.round(first.startMs + result.from * 1000), filmedSeconds: result.seconds, kind: "video", status: "saved", atMs: clip.origin === "request" ? start : clip.atMs };
 }
 
 const RETRY_CODES = new Set(["timeout_upload", "timeout_waiting", "send_failed", "broken", "quota", "upload_failed"]);
@@ -744,18 +748,18 @@ export async function workOnClips(work: ClipWork, store: ClipStore, budget = { a
     budget.asks -= 1;
     // Clips queued before the length was fixed at a few seconds still carry their old, longer window.
     const views = work.views?.get(clip.platformDeviceId);
-    if (clip.origin !== "event" && views?.channels.length && !views.channels.includes(clip.channel ?? 1)) {
+    if (clip.origin === "request" && views?.channels.length && !views.channels.includes(clip.channel ?? 1)) {
       await put(failed(clip, "This vehicle has no such camera view."));
       return;
     }
     const channel = channelOfView(clip.channel ?? 1, views);
-    const view = clip.origin === "event" ? viewOfNames(clip.names) : null;
+    const view = clip.origin === "event" ? viewOfNames(clip.names) : clip.origin === "tracker" ? viewOfChannel(clip.channel ?? 1) : null;
     if (view && viewOfChannel(channel, views) !== view) {
       // A road camera cannot show what the driver did, nor the other way round.
       await store.put(clip.status === "ready" ? { ...clip, view: viewOfChannel(channel, views), failures: PLAY_FAILURES } : failed(clip, "This vehicle has no such camera view."));
       return;
     }
-    const wanted = clip.origin === "event" ? { ...clip, channel, ...(view ? { view } : {}), fromMs: clip.atMs - EVENT_VIDEO_SECONDS * 1000, toMs: clip.atMs + EVENT_VIDEO_SECONDS * 1000 } : clip;
+    const wanted = clip.origin !== "request" ? { ...clip, channel, ...(view ? { view } : {}), fromMs: clip.atMs - EVENT_VIDEO_SECONDS * 1000, toMs: clip.atMs + EVENT_VIDEO_SECONDS * 1000 } : clip;
     await attempt(async () => {
       const asked = { ...wanted, ...(clip.status === "requested" ? { status: "waiting" as const } : {}) };
       const answers = await askCamera({
@@ -825,7 +829,7 @@ export function requestedClips(input: {
   toMs: number;
   smallFile?: boolean;
   group: string;
-  origin: "request" | "rule";
+  origin: "request" | "rule" | "tracker";
   names: string[];
   requestedBy?: string;
   now?: number;

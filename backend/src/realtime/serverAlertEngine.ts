@@ -17,6 +17,7 @@ import { resolveUserAlertDeliveryFromParameters } from "../shared/notificationAl
 import { bindingHasExplicitRecipients, readSiteNotificationLibraryRaw, type UserAlertDispatchEnv } from "../shared/userAlertDispatch";
 import { createVpsKvNamespace, routeOperationalD1ToVps } from "../shared/vpsWorkerStorage";
 import { tenantSeparatedKvKey } from "../shared/tenantAccess";
+import { pairedCamera, recordsVideo } from "../shared/trackerax/pairedCamera";
 import {
   allowedDeviceActions,
   createTraccarSender,
@@ -33,7 +34,8 @@ const CACHE_TTL_MS = 3 * 60_000;
 type AssetRef = { tenantId: string; site: string; label: string; asset: Record<string, unknown> };
 /** Episode state plus which buzzer / relay actions already ran, and which are held on. */
 type EngineEpisode = RuleEpisodeState & { actionsDone?: DeviceActionKind[]; continuousOn?: DeviceActionKind[] };
-type SiteRules = { rows: ServerLibraryRow[]; catalog: ParameterCatalogRow[] };
+/** `filmOnly`: rules that only record video, so they concern only vehicles with a camera beside the tracker. */
+type SiteRules = { rows: ServerLibraryRow[]; filmOnly: Set<ServerLibraryRow>; catalog: ParameterCatalogRow[] };
 type Cached<T> = { at: number; value: Promise<T> };
 
 const regionForTenant = (tenantId: string): RegionId => {
@@ -59,11 +61,7 @@ export type PositionSource = {
   owns: (asset: Record<string, unknown>, device: { uniqueId?: string }) => boolean;
   /** Rules the other platform already watches: one source per alert, so nobody is told twice. */
   skips: (tenantId: string, asset: Record<string, unknown>, description: string) => boolean;
-  /** Called when a rule with "Record video" on fires. */
-  recordVideo?: (tenantId: string, asset: Record<string, unknown>, row: ServerLibraryRow, atMs: number) => Promise<void>;
 };
-
-const recordsVideo = (row: ServerLibraryRow) => Boolean((row as { notificationVideo?: { enabled?: boolean } }).notificationVideo?.enabled);
 
 /** VPS-backed key holding rule episode state between cron runs (not Cloudflare KV). */
 const EPISODES_KEY = "vivi:server-alert-episodes";
@@ -111,6 +109,11 @@ export class ServerAlertEngine {
       if (now - Number(state.lastFixMs ?? 0) < EPISODE_MAX_AGE_MS) out[episodeKey] = state;
     }
     return out;
+  }
+
+  /** Only a tracker's rules fetch video: a camera that tracks by itself films what it notices itself. */
+  private films() {
+    return !this.source && Boolean(this.env.recordAlertVideo);
   }
 
   private scopedEnv(tenantId: string): UserAlertDispatchEnv {
@@ -173,6 +176,7 @@ export class ServerAlertEngine {
         );
         const catalog = parseJson<{ items?: ParameterCatalogRow[] }>(catalogRaw)?.items ?? [];
         const onSite = bindings.filter((binding) => siteScopesMatch(String(binding?.site ?? ""), site));
+        const filmOnly = new Set<ServerLibraryRow>();
         const rows = library.filter((row) => {
           if (!isServerEvaluatedLibraryRow(row)) return false;
           const description = String(row.description ?? "");
@@ -183,12 +187,13 @@ export class ServerAlertEngine {
           const acts =
             libraryRowDeviceActions(row as any).length > 0
             && onSite.some((binding) => bindingCoversSiteEvent(binding, description, site));
-          const films = Boolean(this.source?.recordVideo) && recordsVideo(row) && onSite.some((binding) => bindingCoversSiteEvent(binding, description, site));
+          const films = this.films() && recordsVideo(row) && onSite.some((binding) => bindingCoversSiteEvent(binding, description, site));
+          if (films && !sends && !acts) filmOnly.add(row);
           return sends || acts || films;
         });
-        return { rows, catalog };
+        return { rows, filmOnly, catalog };
       })
-      .catch(() => ({ rows: [], catalog: [] }));
+      .catch(() => ({ rows: [], filmOnly: new Set<ServerLibraryRow>(), catalog: [] }));
     this.siteRules.set(cacheKey, { at: Date.now(), value });
     return value;
   }
@@ -198,7 +203,8 @@ export class ServerAlertEngine {
     const imei = String(device?.uniqueId ?? "").replace(/\D+/g, "");
     if (!imei) return false;
     for (const ref of this.owners(await this.loadAssets(), imei, device)) {
-      if ((await this.loadSiteRules(ref.tenantId, ref.site)).rows.length) return true;
+      const { rows, filmOnly } = await this.loadSiteRules(ref.tenantId, ref.site);
+      if (rows.length > filmOnly.size || (filmOnly.size && pairedCamera(ref.asset))) return true;
     }
     return false;
   }
@@ -213,9 +219,10 @@ export class ServerAlertEngine {
 
     const refs = this.owners(await this.loadAssets(), imei, device);
     for (const ref of refs) {
-      const { rows, catalog } = await this.loadSiteRules(ref.tenantId, ref.site);
+      const { rows, filmOnly, catalog } = await this.loadSiteRules(ref.tenantId, ref.site);
       for (const row of rows) {
         const description = String(row.description ?? "").trim();
+        if (filmOnly.has(row) && !pairedCamera(ref.asset)) continue;
         if (this.source?.skips(ref.tenantId, ref.asset, description)) continue;
         const episodeKey = `${deviceId}|${ref.tenantId}|${description.toLowerCase()}`;
         const matched = evaluateLibraryRow(row, position, catalog);
@@ -233,8 +240,10 @@ export class ServerAlertEngine {
         if (!this.source) await this.runDeviceActions(ref, row, deviceId, matched, fixMs, next);
         this.episodes.set(episodeKey, next);
         if (!step.fire) continue;
-        if (this.source?.recordVideo && recordsVideo(row)) {
-          await this.source.recordVideo(ref.tenantId, ref.asset, row, fixMs).catch((error) => console.warn("Alert video failed:", { description, error }));
+        if (this.films() && recordsVideo(row) && pairedCamera(ref.asset)) {
+          await this.env
+            .recordAlertVideo!({ tenantId: ref.tenantId, asset: ref.asset, name: description, row, atMs: fixMs, position })
+            .catch((error) => console.warn("Alert video failed:", { description, error }));
         }
         if (!resolveUserAlertDeliveryFromParameters((row.parameters ?? null) as Record<string, unknown> | null)) continue;
         fired += 1;

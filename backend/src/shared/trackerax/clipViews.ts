@@ -22,8 +22,8 @@ export function viewOfChannel(channel: number, views?: CameraViews): ClipView {
   return channel === 2 || channel === 3 ? "cabin" : "road";
 }
 
-/** Videos Vivi goes and gets: what the camera noticed by itself, and what a person asked for. */
-export const isWantedClip = (clip: Pick<Clip, "origin" | "names">) => clip.origin === "request" || (clip.origin === "event" && viewOfNames(clip.names) !== null);
+/** Videos Vivi goes and gets: what the camera or the tracker beside it noticed, and what a person asked for. */
+export const isWantedClip = (clip: Pick<Clip, "origin" | "names">) => clip.origin === "request" || clip.origin === "tracker" || (clip.origin === "event" && viewOfNames(clip.names) !== null);
 
 /** Files Vivi copies: those, and files the camera sent around one of its events. The rest stays where it is. */
 export const isKeptClip = (clip: Pick<Clip, "origin" | "names" | "kind" | "channel">, photoNames: string[]) => {
@@ -56,14 +56,15 @@ export function deviceVideoOnly(specs: StreamaxAlertSpec[], channelCount: unknow
 export const startsAtEvent = (fileMs: number, eventMs: number) => fileMs >= eventMs - 30_000 && fileMs <= eventMs + 5_000;
 
 /**
- * The clips people see: events the camera itself raised, each from the camera that looks at it, and requested videos.
+ * The clips people see: events the camera itself raised, each from the camera that looks at it, videos of the
+ * notifications of a tracker in the same vehicle, and requested videos.
  * Nothing is deleted: what is left out stays stored. `photoNames` are photos with a name of their own.
  */
 export function galleryClips(clips: Clip[], photoNames: string[] = []): Clip[] {
   const events = new Map<string, Clip[]>();
   for (const clip of clips) if (clip.origin === "event") events.set(clip.platformDeviceId, [...(events.get(clip.platformDeviceId) ?? []), clip]);
   return clips.filter((clip) => {
-    if (clip.origin === "request") return true;
+    if (clip.origin === "request" || clip.origin === "tracker") return true;
     if (clip.origin === "rule") return false;
     if (clip.origin === "camera" && clip.kind === "image" && photoNames.includes(clip.names[0])) return true;
     const wanted = viewOfNames(clip.names);

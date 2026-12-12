@@ -1,4 +1,4 @@
-import { liveChannelFor } from "../utils/streamaxChannel";
+import { hasStreamaxCamera, liveChannelFor } from "../utils/streamaxChannel";
 import { requestAssetVideo } from "../utils/cameraClips";
 import { showToast } from "../utils/toast";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -236,7 +236,7 @@ const extractChannelLabels = (row: Record<string, unknown>) => {
 
 const isCommissionedAsset = (asset: Record<string, unknown>) => {
   // A camera linked to its Streamax device is set up on the platform, with or without a configuration group.
-  if (String(asset.devicePlatform ?? "").trim() === "streamax" && isNonEmptyValue(asset.platformDeviceId)) return true;
+  if (hasStreamaxCamera(asset) && isNonEmptyValue(asset.platformDeviceId || asset.videoDeviceId)) return true;
   const hasConfigGroup = isNonEmptyValue(asset.configGroup ?? asset.configurationGroup);
   return hasConfigGroup && hasAttachedCamera(asset);
 };
@@ -404,7 +404,7 @@ const toStreamAsset = (asset: Record<string, unknown>): StreamAsset | null => {
     liveEnabled: Boolean(asset.aiDevice ?? asset.isAiDevice ?? true),
     source: "asset",
     cameraId: cmsv6Device || String(asset.cameraSerial ?? asset.cameraId ?? asset.devIdno ?? "").trim() || undefined,
-    streamax: asset.devicePlatform === "streamax"
+    streamax: hasStreamaxCamera(asset)
   };
 };
 

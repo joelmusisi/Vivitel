@@ -21,10 +21,8 @@ import {
   getTraccarLive
 } from "../../utils/api";
 import { readFuelInputMillivolts } from "../../utils/traccarFuel";
-import {
-  getTraccarBluetoothDevices,
-  type TraccarBluetoothDeviceOption
-} from "../../utils/traccarBluetoothDevices";
+import { BLUETOOTH_SENSORS, bluetoothInputNames, bluetoothSensorType } from "../../data/bluetoothSensors";
+import { bluetoothLineOf, bluetoothLineProblem } from "../../utils/bluetoothSensorAttribute";
 import { isDatabaseTenant, subscribeScopeChange } from "../../utils/tenantContext";
 import { filterRecordsForActiveSelection } from "../../utils/scopeStorage";
 import {
@@ -163,7 +161,9 @@ type DeviceBindingLine = {
   rpmMin?: string;
   rpmMax?: string;
   rpmScale?: string;
-  /** Selected Traccar Bluetooth peripheral (Devices → BT line). */
+  /** What the Bluetooth sensor measures. Its serial number is entered per asset. */
+  bluetoothSensorType?: string;
+  /** @deprecated Serial numbers are on the asset now; kept for stored bindings. */
   bluetoothTraccarDeviceId?: string;
   bluetoothTraccarDeviceName?: string;
   color?: string;
@@ -180,6 +180,22 @@ const RPM_ANALOG_LINE_ID = "rpm";
 const isFuelAnalogDeviceLine = (lineId: string) => FUEL_ANALOG_LINE_IDS.has(String(lineId ?? "").trim().toLowerCase());
 
 const isRpmAnalogDeviceLine = (lineId: string) => String(lineId ?? "").trim().toLowerCase() === RPM_ANALOG_LINE_ID;
+
+/** Words of the calibration fields: wired senders report millivolts, Bluetooth sensors their own value. */
+const calibrationWords = (line: DeviceBindingLine) => {
+  const type = String(line.id ?? "").toLowerCase() === "bt" ? bluetoothSensorType(line.bluetoothSensorType) : null;
+  const sensor = BLUETOOTH_SENSORS[type ?? "fuel"];
+  return {
+    raw: type ? "sensor value" : "mV",
+    minRaw: type ? "Min sensor value" : "Min mV",
+    maxRaw: type ? "Max sensor value" : "Max mV",
+    rawCell: type ? "Sensor" : "mV",
+    fuel: !type || type === "fuel",
+    signed: type === "temperature",
+    quantity: sensor.quantity,
+    unit: sensor.unit
+  };
+};
 
 const isAnalogSensorConfigLine = (lineId: string) => isFuelAnalogDeviceLine(lineId) || isRpmAnalogDeviceLine(lineId);
 
@@ -199,7 +215,19 @@ const analogSensorClearPatch = (lineId: string): Partial<DeviceBindingLine> => {
   return base;
 };
 
+/** A Streamax camera beside the tracker. The server looks for this id. */
+const VIDEO_LINE_ID = "video";
+
 const isBluetoothDeviceLine = (lineId: string) => String(lineId ?? "").trim().toLowerCase() === "bt";
+
+const BLUETOOTH_CALIBRATION_CLEARED: Partial<DeviceBindingLine> = {
+  parameter: "",
+  analogMvMin: "",
+  analogMvMax: "",
+  tankCapacityMin: "",
+  tankCapacityMax: "",
+  fuelCalibration: []
+};
 
 function anchorBindingToActiveSite<T extends { site?: string }>(row: T): T | null {
   const site = String(row.site ?? readActiveSiteName()).trim();
@@ -583,16 +611,6 @@ const defaultDeviceLines: DeviceBindingLine[] = [
     defaultConnection: "GSM module (Extended Device)"
   },
   {
-    id: "hos",
-    wire: "",
-    line: "HOS",
-    tacho: "",
-    connection: "Not connected",
-    color: "#64748b",
-    connected: false,
-    defaultConnection: "Not connected"
-  },
-  {
     id: "bt",
     wire: "",
     line: "BT",
@@ -603,9 +621,9 @@ const defaultDeviceLines: DeviceBindingLine[] = [
     defaultConnection: "Connected"
   },
   {
-    id: "sp",
+    id: VIDEO_LINE_ID,
     wire: "",
-    line: "SP",
+    line: "Video Telematics",
     tacho: "",
     connection: "Not connected",
     color: "#94a3b8",
@@ -614,9 +632,9 @@ const defaultDeviceLines: DeviceBindingLine[] = [
   }
 ];
 
-const REMOVED_DEVICE_LINE_IDS = new Set(["k", "o1", "o2", "s2"]);
+const REMOVED_DEVICE_LINE_IDS = new Set(["k", "o1", "o2", "s2", "hos", "sp"]);
 
-const MODULE_LINE_ICONS = new Set(["gps", "gsm", "hos", "bt", "sp"]);
+const MODULE_LINE_ICONS = new Set(["gps", "gsm", "bt", VIDEO_LINE_ID]);
 
 function DeviceModuleIcon({ id }: { id: string }) {
   const common = {
@@ -652,16 +670,6 @@ function DeviceModuleIcon({ id }: { id: string }) {
       </svg>
     );
   }
-  if (id === "hos") {
-    return (
-      <svg {...common}>
-        <circle cx="9" cy="8" r="2.6" />
-        <path d="M4.5 19c.4-2.8 2.2-4.2 4.5-4.2s4.1 1.4 4.5 4.2" />
-        <circle cx="17" cy="16" r="3.2" />
-        <path d="M17 14.4V16l1.1.8" />
-      </svg>
-    );
-  }
   if (id === "bt") {
     return (
       <svg {...common}>
@@ -669,12 +677,11 @@ function DeviceModuleIcon({ id }: { id: string }) {
       </svg>
     );
   }
-  if (id === "sp") {
+  if (id === VIDEO_LINE_ID) {
     return (
       <svg {...common}>
-        <rect x="4" y="8" width="9" height="11" rx="1.4" />
-        <path d="M13 12h6" />
-        <path d="M16.5 9.2 19.5 12l-3 2.8" />
+        <rect x="3" y="7" width="12" height="10" rx="2" />
+        <path d="M15 11l6-3v8l-6-3z" />
       </svg>
     );
   }
@@ -682,25 +689,26 @@ function DeviceModuleIcon({ id }: { id: string }) {
 }
 
 function formatFuelCalibrationSummary(line: DeviceBindingLine): string {
-  const points = normalizeFuelCalibration(line.fuelCalibration);
+  const words = calibrationWords(line);
+  const points = normalizeFuelCalibration(line.fuelCalibration, words);
   const minMv = String(line.analogMvMin ?? "").trim();
   const maxMv = String(line.analogMvMax ?? "").trim();
   const minL = String(line.tankCapacityMin ?? "").trim();
   const maxL = String(line.tankCapacityMax ?? "").trim();
   const parts: string[] = [];
-  if (minMv || maxMv) parts.push(`${minMv || "0"}–${maxMv || "?"} mV`);
-  if (minL || maxL) parts.push(`${minL || "0"}–${maxL || "?"} L`);
+  if (minMv || maxMv) parts.push(`${minMv || "0"}–${maxMv || "?"} ${words.raw}`);
+  if (minL || maxL) parts.push(`${minL || "0"}–${maxL || "?"} ${words.unit}`);
   if (points.length >= 2) {
     const first = points[0];
     const last = points[points.length - 1];
-    parts.push(`${points.length} chart points (${first.liters}–${last.liters} L)`);
+    parts.push(`${points.length} chart points (${first.liters}–${last.liters} ${words.unit})`);
   }
   return parts.join(" · ") || "Set sender range and optional chart";
 }
 
 function isFuelCalibrationComplete(line: DeviceBindingLine): boolean {
   const hasRange = Boolean(String(line.analogMvMax ?? "").trim() && String(line.tankCapacityMax ?? "").trim());
-  return hasRange || hasUsableFuelCalibration(line.fuelCalibration);
+  return hasRange || hasUsableFuelCalibration(line.fuelCalibration, calibrationWords(line));
 }
 
 function FuelCalibrationEditor({
@@ -711,16 +719,20 @@ function FuelCalibrationEditor({
   onChange: (next: FuelCalibrationDraftPoint[]) => void;
 }) {
   const draft = draftFuelCalibration(line.fuelCalibration);
-  const readyPoints = normalizeFuelCalibration(draft);
+  const words = calibrationWords(line);
+  const readyPoints = normalizeFuelCalibration(draft, words);
   const width = 220;
   const height = 72;
   const pad = 8;
   const maxMv = Math.max(...readyPoints.map((point) => point.mv), 1);
   const maxL = Math.max(...readyPoints.map((point) => point.liters), 1);
+  // Temperatures may be below zero; everything else is drawn from zero.
+  const minMv = Math.min(...readyPoints.map((point) => point.mv), 0);
+  const minL = Math.min(...readyPoints.map((point) => point.liters), 0);
   const path = readyPoints
     .map((point, index) => {
-      const x = pad + ((point.mv / maxMv) * (width - pad * 2));
-      const y = height - pad - ((point.liters / maxL) * (height - pad * 2));
+      const x = pad + (((point.mv - minMv) / (maxMv - minMv)) * (width - pad * 2));
+      const y = height - pad - (((point.liters - minL) / (maxL - minL)) * (height - pad * 2));
       return `${index === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
     })
     .join(" ");
@@ -729,14 +741,15 @@ function FuelCalibrationEditor({
     <div className="bindings-fuel-calibration">
       <div className="bindings-fuel-calibration-title">Calibration chart</div>
       <p className="bindings-fuel-calibration-help">
-        Optional. Map sender mV to true litres for irregular tanks. Two or more points replace the straight-line
-        formula.
+        {words.fuel
+          ? `Optional. Map the ${words.raw} to true litres for irregular tanks. Two or more points replace the straight-line formula.`
+          : `Optional. Map the sensor value to the measured ${words.quantity.toLowerCase()} (${words.unit}). Two or more points replace the straight-line formula.`}
       </p>
       <div className="bindings-fuel-calibration-rows">
         {draft.map((point, index) => (
           <div key={`cal-${index}`} className="bindings-fuel-calibration-row">
             <label className="bindings-fuel-mv-range-field">
-              <span>mV</span>
+              <span>{words.rawCell}</span>
               <input
                 className="bindings-input"
                 type="text"
@@ -749,7 +762,7 @@ function FuelCalibrationEditor({
               />
             </label>
             <label className="bindings-fuel-mv-range-field">
-              <span>Litres</span>
+              <span>{words.fuel ? "Litres" : `${words.quantity} (${words.unit})`}</span>
               <input
                 className="bindings-input"
                 type="text"
@@ -783,7 +796,12 @@ function FuelCalibrationEditor({
           className="btn ghost"
           onClick={() =>
             onChange(
-              seedFuelCalibrationFromRange({
+              words.signed && line.analogMvMax && line.tankCapacityMax
+                ? [
+                    { mv: line.analogMvMin || "0", liters: line.tankCapacityMin || "0" },
+                    { mv: line.analogMvMax, liters: line.tankCapacityMax }
+                  ]
+                : seedFuelCalibrationFromRange({
                 analogMvMin: line.analogMvMin,
                 analogMvMax: line.analogMvMax,
                 tankCapacityMin: line.tankCapacityMin,
@@ -795,7 +813,7 @@ function FuelCalibrationEditor({
           Fill from min/max
         </button>
       </div>
-      {hasUsableFuelCalibration(readyPoints) ? (
+      {readyPoints.length >= 2 ? (
         <svg className="bindings-fuel-calibration-svg" viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
           <rect x="0" y="0" width={width} height={height} fill="#f8fafc" rx="8" />
           <path d={path} fill="none" stroke="#2563eb" strokeWidth="2" />
@@ -812,6 +830,7 @@ function FuelPreview({ line, site }: { line: DeviceBindingLine; site?: string })
   const [loadingAssets, setLoadingAssets] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; message: string; mv?: number; liters?: number } | null>(null);
+  const words = calibrationWords(line);
   const analogInput = String(line.analogInput ?? line.parameter ?? "").trim();
   const scopeSite = String(site ?? readActiveSiteName() ?? "").trim();
 
@@ -884,8 +903,8 @@ function FuelPreview({ line, site }: { line: DeviceBindingLine; site?: string })
         setResult({ ok: false, message: `${analogInput} is not reporting on this asset. Try another input line.` });
         return;
       }
-      let liters = hasUsableFuelCalibration(line.fuelCalibration)
-        ? interpolateFuelLitersFromCalibration(mv, line.fuelCalibration)
+      let liters = hasUsableFuelCalibration(line.fuelCalibration, words)
+        ? interpolateFuelLitersFromCalibration(mv, line.fuelCalibration, words)
         : undefined;
       if (liters === undefined) {
         const mvMin = Number(line.analogMvMin ?? 0) || 0;
@@ -893,12 +912,14 @@ function FuelPreview({ line, site }: { line: DeviceBindingLine; site?: string })
         const lMin = Number(line.tankCapacityMin ?? 0) || 0;
         const lMax = Number(line.tankCapacityMax);
         if (Number.isFinite(mvMax) && Number.isFinite(lMax) && mvMax > mvMin) {
-          const ratio = Math.min(Math.max((mv - mvMin) / (mvMax - mvMin), 0), 1);
+          const along = (mv - mvMin) / (mvMax - mvMin);
+          // A tank cannot hold more than full; a temperature can leave the calibrated range.
+          const ratio = words.fuel ? Math.min(Math.max(along, 0), 1) : along;
           liters = lMin + ratio * (lMax - lMin);
         }
       }
       if (liters === undefined) {
-        setResult({ ok: false, mv, message: "Add a calibration chart or min/max range to calculate litres." });
+        setResult({ ok: false, mv, message: `Add a calibration chart or min/max range to calculate the ${words.quantity.toLowerCase()}.` });
         return;
       }
       setResult({ ok: true, mv, liters, message: "" });
@@ -911,10 +932,10 @@ function FuelPreview({ line, site }: { line: DeviceBindingLine; site?: string })
 
   return (
     <div className="bindings-fuel-calibration">
-      <div className="bindings-fuel-calibration-title">Preview fuel</div>
+      <div className="bindings-fuel-calibration-title">Preview {words.fuel ? "fuel" : words.quantity.toLowerCase()}</div>
       <p className="bindings-fuel-calibration-help">
-        Pick an asset and preview its current tank level using this input line and calibration. Adjust and preview
-        again until the litres look right, then save.
+        Pick an asset and preview its current {words.fuel ? "tank level" : words.quantity.toLowerCase()} using this input
+        and calibration. Adjust and preview again until it looks right, then save.
       </p>
       <div className="bindings-fuel-calibration-actions">
         <input
@@ -947,9 +968,11 @@ function FuelPreview({ line, site }: { line: DeviceBindingLine; site?: string })
       </div>
       {result ? (
         <div className="bindings-fuel-calibration-help" role="status">
-          {typeof result.mv === "number" ? <div>{analogInput}: {Math.round(result.mv)} mV</div> : null}
+          {typeof result.mv === "number" ? <div>{analogInput}: {words.raw === "mV" ? `${Math.round(result.mv)} mV` : result.mv}</div> : null}
           {result.ok && typeof result.liters === "number" ? (
-            <strong>Fuel in tank: {result.liters.toFixed(1)} L</strong>
+            <strong>
+              {words.fuel ? "Fuel in tank" : words.quantity}: {result.liters.toFixed(1)} {words.unit}
+            </strong>
           ) : (
             <span>{result.message}</span>
           )}
@@ -968,11 +991,13 @@ function FuelAnalogRangeFields({
 }) {
   const isRpm = isRpmAnalogDeviceLine(line.id);
   const complete = !isRpm && isFuelCalibrationComplete(line);
-  const [expanded, setExpanded] = useState(!hasUsableFuelCalibration(line.fuelCalibration));
-  const minRangeLabel = isRpm ? "Min RPM" : "Min capacity (L)";
-  const maxRangeLabel = isRpm ? "Max RPM" : "Max capacity (L)";
-  const minRangePlaceholder = isRpm ? "e.g. 0" : "e.g. 0";
-  const maxRangePlaceholder = isRpm ? "e.g. 6000" : "e.g. 400";
+  const words = calibrationWords(line);
+  const lowest = words.signed ? undefined : 0;
+  const [expanded, setExpanded] = useState(!hasUsableFuelCalibration(line.fuelCalibration, words));
+  const minRangeLabel = isRpm ? "Min RPM" : words.fuel ? "Min capacity (L)" : `Min ${words.quantity.toLowerCase()} (${words.unit})`;
+  const maxRangeLabel = isRpm ? "Max RPM" : words.fuel ? "Max capacity (L)" : `Max ${words.quantity.toLowerCase()} (${words.unit})`;
+  const minRangePlaceholder = "e.g. 0";
+  const maxRangePlaceholder = isRpm ? "e.g. 6000" : words.fuel ? "e.g. 400" : words.signed ? "e.g. 25" : "e.g. 100";
   const minRangeValue = isRpm ? line.rpmMin ?? "" : line.tankCapacityMin ?? "";
   const maxRangeValue = isRpm ? line.rpmMax ?? "" : line.tankCapacityMax ?? "";
 
@@ -995,23 +1020,25 @@ function FuelAnalogRangeFields({
       {isRpm || expanded ? (
         <>
           <label className="bindings-fuel-mv-range-field">
-            <span>Min mV</span>
+            <span>{words.minRaw}</span>
             <input
               className="bindings-input"
               type="number"
-              min={0}
-              placeholder="e.g. 200"
+              min={lowest}
+              step="any"
+              placeholder={words.raw === "mV" ? "e.g. 200" : "e.g. 0"}
               value={line.analogMvMin ?? ""}
               onChange={(event) => onPatch({ analogMvMin: event.target.value })}
             />
           </label>
           <label className="bindings-fuel-mv-range-field">
-            <span>Max mV</span>
+            <span>{words.maxRaw}</span>
             <input
               className="bindings-input"
               type="number"
-              min={0}
-              placeholder="e.g. 28000"
+              min={lowest}
+              step="any"
+              placeholder={words.raw === "mV" ? "e.g. 28000" : words.fuel ? "e.g. 4095" : "e.g. 25"}
               value={line.analogMvMax ?? ""}
               onChange={(event) => onPatch({ analogMvMax: event.target.value })}
             />
@@ -1021,7 +1048,7 @@ function FuelAnalogRangeFields({
             <input
               className="bindings-input"
               type="number"
-              min={0}
+              min={lowest}
               step="any"
               placeholder={minRangePlaceholder}
               value={minRangeValue}
@@ -1035,7 +1062,7 @@ function FuelAnalogRangeFields({
             <input
               className="bindings-input"
               type="number"
-              min={0}
+              min={lowest}
               step="any"
               placeholder={maxRangePlaceholder}
               value={maxRangeValue}
@@ -1156,30 +1183,6 @@ export default function Bindings() {
       window.removeEventListener("vivi:orgchange", onOrgChange);
     };
   }, []);
-
-  const [traccarBluetoothDevices, setTraccarBluetoothDevices] = useState<TraccarBluetoothDeviceOption[]>([]);
-  const [bluetoothDevicesLoading, setBluetoothDevicesLoading] = useState(false);
-
-  const loadTraccarBluetoothDeviceOptions = async () => {
-    if (!isDatabaseTenant(String(getTenantId() ?? "").trim())) return;
-    setBluetoothDevicesLoading(true);
-    try {
-      const list = await getTraccarBluetoothDevices();
-      setTraccarBluetoothDevices(list);
-    } catch {
-      setTraccarBluetoothDevices([]);
-    } finally {
-      setBluetoothDevicesLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    if (activeSection !== "Devices Bindings") return;
-    void loadTraccarBluetoothDeviceOptions();
-    const onOrgChange = () => void loadTraccarBluetoothDeviceOptions();
-    window.addEventListener("vivi:orgchange", onOrgChange);
-    return () => window.removeEventListener("vivi:orgchange", onOrgChange);
-  }, [activeSection]);
 
   useEffect(() => {
     let mounted = true;
@@ -1855,6 +1858,12 @@ export default function Bindings() {
         "Cannot save: Location Monitoring requires a saved Location Binding with at least one location for this site.",
         "error"
       );
+      return;
+    }
+    const bluetoothLine = bluetoothLineOf(draft);
+    const bluetoothProblem = bluetoothLine ? bluetoothLineProblem(bluetoothLine) : "";
+    if (bluetoothProblem) {
+      showToast(bluetoothProblem, "error");
       return;
     }
     const payload = anchorBindingToActiveSite(draft);
@@ -2917,6 +2926,11 @@ export default function Bindings() {
                           </div>
                           {resolveDeviceBindingLines(row.lines).map((line) => {
                             const moduleLine = MODULE_LINE_ICONS.has(String(line.id ?? "").toLowerCase());
+                            const patchLine = (patch: Partial<DeviceBindingLine>) =>
+                              updateDeviceRow(rowIndex, (current) => ({
+                                ...current,
+                                lines: resolveDeviceBindingLines(current.lines).map((item) => (item.id === line.id ? { ...item, ...patch } : item))
+                              }));
                             return (
                             <div key={line.id} className="bindings-device-row">
                               <div
@@ -3001,7 +3015,9 @@ export default function Bindings() {
                                                     ? {
                                                         bluetoothTraccarDeviceId: "",
                                                         bluetoothTraccarDeviceName: "",
-                                                        parameter: ""
+                                                        ...BLUETOOTH_CALIBRATION_CLEARED,
+                                                        bluetoothSensorType: "",
+                                                        analogInput: ""
                                                       }
                                                     : {})
                                                 }
@@ -3017,7 +3033,7 @@ export default function Bindings() {
                                       className={line.connected ? "active" : ""}
                                       onClick={() =>
                                         (() => {
-                                          if (line.id === "f1i3" || line.id === "f2i4" || line.id === "i1" || line.id === "i2") {
+                                          if (line.id === "f1i3" || line.id === "f2i4" || line.id === "i1") {
                                             openFrequencyModal(rowIndex, line.id, line.connection);
                                           }
                                           if (line.id === "speed") {
@@ -3028,9 +3044,6 @@ export default function Bindings() {
                                           }
                                           if (line.id === "gsm") {
                                             openGsmModal(rowIndex, line.id, line.connection);
-                                          }
-                                          if (isBluetoothDeviceLine(line.id) && !traccarBluetoothDevices.length) {
-                                            void loadTraccarBluetoothDeviceOptions();
                                           }
                                           updateDeviceRow(rowIndex, (current) => ({
                                             ...current,
@@ -3107,44 +3120,43 @@ export default function Bindings() {
                                     ) : null}
                                   </>
                                 ) : isBluetoothDeviceLine(line.id) && line.connected ? (
-                                  <select
-                                    className="bindings-input"
-                                    value={line.bluetoothTraccarDeviceId ?? ""}
-                                    onChange={(event) => {
-                                      const deviceId = event.target.value;
-                                      const device = traccarBluetoothDevices.find((item) => item.id === deviceId);
-                                      updateDeviceRow(rowIndex, (current) => ({
-                                        ...current,
-                                        lines: resolveDeviceBindingLines(current.lines).map((item) =>
-                                          item.id === line.id
-                                            ? {
-                                                ...item,
-                                                bluetoothTraccarDeviceId: deviceId,
-                                                bluetoothTraccarDeviceName: device?.name ?? "",
-                                                parameter: device?.uniqueId ?? device?.name ?? "",
-                                                connection: device
-                                                  ? `Bluetooth: ${device.name}`
-                                                  : item.defaultConnection ?? "Connected"
-                                              }
-                                            : item
-                                        )
-                                      }));
-                                    }}
-                                  >
-                                    <option value="">
-                                      {bluetoothDevicesLoading
-                                        ? "Loading Bluetooth devices…"
-                                        : traccarBluetoothDevices.length
-                                          ? "Select Bluetooth device…"
-                                          : "No Bluetooth devices in VIVI"}
-                                    </option>
-                                    {traccarBluetoothDevices.map((device) => (
-                                      <option key={`bt-traccar-${device.id}`} value={device.id}>
-                                        {device.name}
-                                        {device.uniqueId ? ` (${device.uniqueId})` : ""}
-                                      </option>
-                                    ))}
-                                  </select>
+                                  <>
+                                    <select
+                                      className="bindings-input"
+                                      aria-label="Bluetooth sensor type"
+                                      value={line.bluetoothSensorType ?? ""}
+                                      onChange={(event) => {
+                                        const type = bluetoothSensorType(event.target.value);
+                                        const input = type ? bluetoothInputNames(type)[0] : "";
+                                        patchLine({ ...BLUETOOTH_CALIBRATION_CLEARED, bluetoothSensorType: type ?? "", analogInput: input, parameter: input });
+                                      }}
+                                    >
+                                      <option value="">Select sensor…</option>
+                                      {Object.entries(BLUETOOTH_SENSORS).map(([type, sensor]) => (
+                                        <option key={type} value={type}>
+                                          {sensor.label}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    {bluetoothSensorType(line.bluetoothSensorType) ? (
+                                      <>
+                                        <select
+                                          className="bindings-input"
+                                          aria-label="Bluetooth sensor input"
+                                          value={line.analogInput ?? ""}
+                                          onChange={(event) => patchLine({ analogInput: event.target.value, parameter: event.target.value })}
+                                        >
+                                          <option value="">Sensor input…</option>
+                                          {bluetoothInputNames(bluetoothSensorType(line.bluetoothSensorType)!).map((name) => (
+                                            <option key={name} value={name}>
+                                              {name}
+                                            </option>
+                                          ))}
+                                        </select>
+                                        {line.analogInput ? <FuelAnalogRangeFields key={line.bluetoothSensorType} line={line} onPatch={patchLine} /> : null}
+                                      </>
+                                    ) : null}
+                                  </>
                                 ) : (
                                   line.parameter || ""
                                 )}

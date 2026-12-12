@@ -1,4 +1,5 @@
 import { callCmsv6, fetchJson, requestCameraClips } from "./api";
+import { hasStreamaxCamera } from "./streamaxChannel";
 import { isCms808Server } from "./regionServers";
 import { cms808FormatDateTime, cmsv6StandaloneDeviceId, type Cms808EvidenceItem } from "./cms808";
 
@@ -6,7 +7,7 @@ const text = (value: unknown) => String(value ?? "").trim();
 
 type ClipRow = {
   id: string; imei: string; cameraSerial: string; registration: string; description: string; site: string; driver: string;
-  at: string; names: string[]; kind: "video" | "image"; channel: number | null; origin: string; status: "ready" | "pending" | "failed"; error: string; url: string;
+  at: string; names: string[]; kind: "video" | "image"; channel: number | null; origin: string; location?: string; status: "ready" | "pending" | "failed"; error: string; url: string;
 };
 
 /** A saved camera video. `names` are all notifications it belongs to; a requested one belongs to none. */
@@ -36,7 +37,7 @@ export async function loadCameraClips(from: Date, to: Date): Promise<CameraClipI
       site: clip.site,
       driver: clip.driver || "Unknown",
       vehicleLabel: [clip.registration, clip.description].filter(Boolean).join(" - "),
-      location: "",
+      location: clip.location ?? "",
       mediaKind: clip.kind,
       ...(clip.channel ? { channel: clip.channel } : {})
     };
@@ -56,7 +57,7 @@ export async function requestAssetVideo(asset: Record<string, unknown> | null, r
   const length = request.to.getTime() - request.from.getTime();
   if (!(length > 0)) throw new Error("Choose an end time after the start time.");
   if (length > MAX_VIDEO_REQUEST_MS) throw new Error("Choose at most 2 minutes of video.");
-  if (asset.devicePlatform === "streamax") {
+  if (hasStreamaxCamera(asset)) {
     await requestCameraClips({
       assetId: asset.id,
       from: request.from.toISOString(),

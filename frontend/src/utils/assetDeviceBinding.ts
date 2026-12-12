@@ -7,7 +7,7 @@
  */
 
 type GroupLike = { id?: unknown; name?: unknown; site?: unknown; deviceBinding?: unknown };
-type DeviceBindingLike = { id?: unknown; name?: unknown; site?: unknown; deviceType?: unknown };
+type DeviceBindingLike = { id?: unknown; name?: unknown; site?: unknown; deviceType?: unknown; lines?: unknown };
 
 const text = (value: unknown) => String(value ?? "").trim();
 const key = (value: unknown) => text(value).toLowerCase();
@@ -42,10 +42,50 @@ export function deviceTypeForConfigurationGroup(
   groupRef: unknown,
   site = ""
 ): string {
+  return text(bindingForConfigurationGroup(groups, deviceBindings, groupRef, site)?.deviceType);
+}
+
+/** What the binding says is fitted besides the tracker; the asset then needs the serial number of each. */
+export function fittedWithDevice(
+  groups: GroupLike[],
+  deviceBindings: DeviceBindingLike[],
+  groupRef: unknown,
+  site = ""
+): { videoTelematics: boolean; bluetooth: boolean } {
+  const lines = bindingForConfigurationGroup(groups, deviceBindings, groupRef, site)?.lines;
+  const on = (id: string) =>
+    Array.isArray(lines) && lines.some((line) => key((line as { id?: unknown })?.id) === id && (line as { connected?: unknown }).connected === true);
+  return { videoTelematics: on("video"), bluetooth: on("bt") };
+}
+
+export const isStreamaxSerial = (value: unknown) => /^[a-z0-9]{10,}$/i.test(text(value));
+
+/** The first serial number that is missing or wrong on the Mobile device page, with what to say about it. */
+export function fittedSerialProblem(
+  fitted: { videoTelematics: boolean; bluetooth: boolean },
+  serials: { streamax: unknown; bluetooth: unknown }
+): { field: "cameraSerial" | "bluetoothSerial"; error: string } | null {
+  if (fitted.videoTelematics && !isStreamaxSerial(serials.streamax)) {
+    return {
+      field: "cameraSerial",
+      error: text(serials.streamax) ? "The Streamax serial number needs at least 10 digits." : "Video Telematics is on: enter the Streamax serial number."
+    };
+  }
+  if (fitted.bluetooth && !text(serials.bluetooth)) {
+    return { field: "bluetoothSerial", error: "Bluetooth is on: enter the Bluetooth device serial number." };
+  }
+  return null;
+}
+
+function bindingForConfigurationGroup(
+  groups: GroupLike[],
+  deviceBindings: DeviceBindingLike[],
+  groupRef: unknown,
+  site: string
+): DeviceBindingLike | null {
   const group = findConfigurationGroup(groups, groupRef, site);
   const bindingRef = key(group?.deviceBinding);
-  if (!bindingRef) return "";
+  if (!bindingRef) return null;
   const matches = deviceBindings.filter((binding) => matchesRef(binding, bindingRef));
-  const binding = matches.find((row) => sameSite(row.site, site || text(group?.site))) ?? matches[0];
-  return text(binding?.deviceType);
+  return matches.find((row) => sameSite(row.site, site || text(group?.site))) ?? matches[0] ?? null;
 }

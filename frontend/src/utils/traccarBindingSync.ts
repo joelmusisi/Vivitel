@@ -41,6 +41,7 @@ import {
   upsertAssetDetailed
 } from "./api";
 import { formatBindingsHintForSite, resolveBindingByRef, bindingRowMatchesRef, sitesEquivalent } from "./bindingResolve";
+import { staleBluetoothAttributeIds, syncBluetoothSensorAttribute } from "./bluetoothSensorAttribute";
 import { serializeFuelCalibration, peakFuelCalibrationLiters, hasUsableFuelCalibration } from "./fuelCalibration";
 import {
   describeMissingFuelComputePrerequisites,
@@ -163,6 +164,7 @@ export type DeviceBindingRecord = {
     fuelCalibration?: Array<{ mv?: string | number; liters?: string | number }>;
     bluetoothTraccarDeviceId?: string;
     bluetoothTraccarDeviceName?: string;
+    bluetoothSensorType?: string;
     rpmMin?: string;
     rpmMax?: string;
     rpmScale?: string;
@@ -547,7 +549,7 @@ function buildCompileAssetLabel(asset: Record<string, unknown>) {
 async function linkConfigGroupResourcesToDevices(
   groupAssets: any[],
   traccarGroupId: number,
-  resourceIds: { attributeIds: number[]; notificationIds: number[]; fuelAttributeId?: number | null }
+  resourceIds: { attributeIds: number[]; notificationIds: number[]; fuelAttributeId?: number | null; bluetoothAttributeId?: number | null }
 ): Promise<ConfigGroupAssetCompileOutcome[]> {
   const groupId = Math.trunc(Number(traccarGroupId ?? 0));
   const compiledAt = new Date().toISOString();
@@ -682,11 +684,14 @@ async function linkConfigGroupResourcesToDevices(
 
       // One tank-fuel formula per device: unlink stale ones (old trials, other bindings) so they
       // cannot override the binding's calibration. Unlink only — the formula itself is kept.
-      const staleFuelIds = selectStaleFuelAttributeIds(linkedAttributes, resourceIds.fuelAttributeId);
+      const staleFuelIds = [
+        ...selectStaleFuelAttributeIds(linkedAttributes, resourceIds.fuelAttributeId),
+        ...staleBluetoothAttributeIds(linkedAttributes, resourceIds.bluetoothAttributeId)
+      ];
       for (const attributeId of staleFuelIds) {
         const unlink = await deleteTraccarPermission({ deviceId: Math.trunc(deviceId), attributeId });
         if (!unlink.ok && unlink.status !== 404) {
-          linkErrors.push(`Fuel formula ${attributeId}: ${unlink.error || "unable to unlink"}`);
+          linkErrors.push(`Formula ${attributeId}: ${unlink.error || "unable to unlink"}`);
         }
       }
 
@@ -861,7 +866,13 @@ function buildDeviceBindingPayload(binding: DeviceBindingRecord, group: ConfigGr
         const btName = String(line.bluetoothTraccarDeviceName ?? "").trim();
         if (btName) traccarAttributes.viviBluetoothTraccarDeviceName = btName;
       }
-      continue;
+      const sensorType = String(line.bluetoothSensorType ?? "").trim();
+      if (sensorType) {
+        traccarAttributes.viviBluetoothSensorType = sensorType;
+        traccarAttributes.viviBluetoothSensorInput = String(line.analogInput ?? "").trim();
+      }
+      // A fuel sensor is calibrated like a wired one, below.
+      if (sensorType !== "fuel") continue;
     }
     if (String(line.id ?? "").trim().toLowerCase() === "rpm") {
       const analog = String(line.analogInput ?? line.parameter ?? "").trim();
@@ -879,7 +890,7 @@ function buildDeviceBindingPayload(binding: DeviceBindingRecord, group: ConfigGr
       continue;
     }
     const fuelLineId = String(line.id ?? "").trim().toLowerCase();
-    if (fuelLineId === "fuel" || fuelLineId === "f1i3" || fuelLineId === "f2i4") {
+    if (fuelLineId === "fuel" || fuelLineId === "f1i3" || fuelLineId === "f2i4" || fuelLineId === "bt") {
       const analog = String(line.analogInput ?? line.parameter ?? "").trim();
       const maxCapacity = String(line.tankCapacityMax ?? "").trim();
       const mvMin = String(line.analogMvMin ?? "").trim();
@@ -2354,7 +2365,11 @@ async function syncConfigurationGroupTrackingAssets(
 
   // The binding's fuel formula (updated in place, never duplicated) is linked to every device in the group.
   let fuelAttributeId: number | null = null;
+  let bluetoothAttributeId: number | null = null;
   if (deviceBinding) {
+    const sensorSync = await syncBluetoothSensorAttribute(deviceBinding);
+    if (!sensorSync.ok && sensorSync.error) errors.push(`Bluetooth sensor: ${sensorSync.error}`);
+    bluetoothAttributeId = sensorSync.id;
     const fuelSync = await syncFuelCapacityComputedAttributeFromDeviceBinding(deviceBinding);
     if (!fuelSync.ok && fuelSync.error) errors.push(`Fuel formula: ${fuelSync.error}`);
     fuelAttributeId = fuelSync.ok ? fuelSync.id ?? null : null;
@@ -2376,10 +2391,14 @@ async function syncConfigurationGroupTrackingAssets(
   if (fuelAttributeId && !resourceIds.attributeIds.includes(fuelAttributeId)) {
     resourceIds.attributeIds.push(fuelAttributeId);
   }
+  if (bluetoothAttributeId && !resourceIds.attributeIds.includes(bluetoothAttributeId)) {
+    resourceIds.attributeIds.push(bluetoothAttributeId);
+  }
 
   let assetOutcomes = await linkConfigGroupResourcesToDevices(groupAssets, traccarGroupId, {
     ...resourceIds,
-    fuelAttributeId
+    fuelAttributeId,
+    bluetoothAttributeId
   });
   devicesLinked = assetOutcomes.filter((row) => row.accepted).length;
 

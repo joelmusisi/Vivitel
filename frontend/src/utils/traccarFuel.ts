@@ -8,6 +8,7 @@ import {
   type FuelTrendPoint
 } from "./fuelTrendStabilizer";
 import { mapTeltonikaAnalogInputFieldToJexl, TELTONIKA_ADC_VOLTS_TO_MV } from "../data/teltonikaAnalogInputs";
+import { isBluetoothInput, readBluetoothInput } from "../data/bluetoothSensors";
 import { TraccarPositionAttr } from "./traccarPositionKeys";
 import {
   TELTONIKA_AVL_IO,
@@ -131,6 +132,7 @@ const readAnalogMillivolts = (
   attributes: Record<string, unknown>,
   analogInput: string
 ): number | undefined => {
+  if (isBluetoothInput(analogInput)) return readBluetoothInput(attributes, analogInput);
   const ioKey = mapTeltonikaAnalogInputFieldToJexl(analogInput);
   if (!ioKey) return undefined;
   const channel = ioKey.replace(/^io/i, "");

@@ -96,6 +96,18 @@ export type UserAlertDispatchEnv = VpsProxyEnv & {
   AFRICASTALKING_SENDER_ID?: string;
   /** Firebase service-account JSON for VIVI Mobile push (FCM HTTP v1). Push is off when unset. */
   FCM_SERVICE_ACCOUNT_JSON?: string;
+  /** Fetches the video of a tracker's notification from the camera in the same vehicle. */
+  recordAlertVideo?: (alert: AlertVideoRequest) => Promise<void>;
+};
+
+export type AlertVideoRequest = {
+  tenantId: string;
+  asset: Record<string, unknown>;
+  name: string;
+  /** The notification's row in the library, with its "Record video" settings. */
+  row: unknown;
+  atMs: number;
+  position?: { address?: unknown; latitude?: unknown; longitude?: unknown };
 };
 
 type TraccarFetchResult = { ok: boolean; status: number; body: unknown };
@@ -1280,6 +1292,7 @@ export async function processTraccarUserAlertEventIngest(
         type: String(payload.type ?? ""),
         eventTime: String(payload.eventTime ?? ""),
         deviceId,
+        positionId: Number(payload.positionId) || undefined,
         attributes: (payload.attributes && typeof payload.attributes === "object"
           ? payload.attributes
           : {}) as Record<string, unknown>
