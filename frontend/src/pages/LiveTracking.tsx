@@ -1232,6 +1232,9 @@ function TripReplayVehicleMarker({
   );
 }
 
+/** Readings the popup fuel filter looks back over: 6 h gives the Fuel Tacho's 12 h current value. */
+const POPUP_FUEL_WINDOW_MS = 6 * 3_600_000;
+
 const resolveFuelReadingForAsset = (
   asset: { id?: string; imei?: string; fuelReading?: string },
   fuelByImei: Map<string, string>,
@@ -5335,6 +5338,51 @@ export default function LiveTracking() {
     return config;
   };
 
+  /**
+   * The popup's fuel is the filtered level the Fuel Tacho shows as "Current fuel": the analogue
+   * sender swings ±15 L while driving, so one raw reading can sit well off the real level. The
+   * last six hours go through the same filter, refreshed every minute while the popup is open.
+   */
+  const [popupFilteredFuel, setPopupFilteredFuel] = useState<{ assetId: string; liters: number } | null>(null);
+  const popupFuelAsset = useMemo(
+    () => (activeInfoWindow ? assetRows.find((row) => row.id === activeInfoWindow) ?? null : null),
+    // Only the asset's identity matters here; live position updates must not restart the load.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeInfoWindow, assetRows.length]
+  );
+  useEffect(() => {
+    if (!popupFuelAsset || isGpsIotServer()) return;
+    const asset = popupFuelAsset;
+    let cancelled = false;
+    const load = async () => {
+      const deviceId = await resolveTraccarDeviceId(asset).catch(() => null);
+      if (cancelled || !deviceId) return;
+      const toMs = Date.now();
+      // The device binding's calibration chart and the readings load side by side.
+      const [route, fuelConfig] = await Promise.all([
+        getTraccarFuelRoute({
+          deviceId,
+          from: new Date(toMs - POPUP_FUEL_WINDOW_MS).toISOString(),
+          to: new Date(toMs).toISOString()
+        }).catch(() => []),
+        resolveTraccarFuelConfig(asset, deviceId).catch(
+          () => bindingFuelCacheRef.current.byKey.get(bindingFuelKey(asset)) ?? null
+        )
+      ]);
+      if (cancelled || !route.length) return;
+      const model = buildLiveFuelPopupFromRoute(route, fuelConfig);
+      if (!model.line.length || !Number.isFinite(model.currentFuelL)) return;
+      setPopupFilteredFuel({ assetId: asset.id, liters: model.currentFuelL });
+    };
+    void load();
+    const timer = window.setInterval(() => void load(), 60_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [popupFuelAsset]);
+
   const resolveTraccarBaseUrl = async (): Promise<string> => {
     const cached = String(traccarBaseUrlRef.current ?? "").trim();
     if (cached) return cached;
@@ -7287,7 +7335,12 @@ export default function LiveTracking() {
           <div className="easytrack-popup-row">
             <span>Fuel (L)</span>
             <div className="easytrack-popup-fuel">
-              <span>{formatAssetPopupValue(asset.fuelReading, "None")}</span>
+              <span>
+                {formatAssetPopupValue(
+                  popupFilteredFuel?.assetId === asset.id ? formatFuelLiters(popupFilteredFuel.liters) : asset.fuelReading,
+                  "None"
+                )}
+              </span>
               {canUseFuelAnalysis && <button
                 type="button"
                 className="easytrack-popup-link"
