@@ -3,7 +3,6 @@ import { notificationToken, useTrackedNotifications } from "../utils/trackedNoti
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import ClipThumbnail from "../components/ClipThumbnail";
-import StampedVideo from "../components/StampedVideo";
 import ScheduleDateTimePicker from "../components/ScheduleDateTimePicker";
 import VideoGalleryIcon from "../components/VideoGalleryIcon";
 import { getAssetsFromApi, getDriversFromApi, getSiteTimeZoneSettings, resolveTimeZoneForSite, timeZoneShortName, type SiteTimeZoneSettings } from "../utils/api";
@@ -32,7 +31,7 @@ import {
   cmsv6StandaloneDeviceId,
   type Cms808EvidenceItem
 } from "../utils/cms808";
-import { loadCameraClips, type CameraClipItem } from "../utils/cameraClips";
+import { loadCameraClips, sameEvent, type CameraClipItem } from "../utils/cameraClips";
 import { isCms808Server } from "../utils/regionServers";
 import { saveClip } from "../utils/saveClip";
 import "../index.css";
@@ -161,7 +160,8 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
     // A saved clip never borrows a picture from another moment.
     let bestGap = item.id.startsWith("clip:") ? 60_000 : Infinity;
     for (const candidate of rawEvidenceItems) {
-      if (candidate.mediaKind !== "image" || !candidate.url || candidate.deviceId !== item.deviceId) continue;
+      if (candidate.mediaKind !== "image" || !candidate.url || candidate.deviceId !== item.deviceId || !sameEvent(item, candidate)) continue;
+      if (item.channel !== undefined && candidate.channel !== undefined && candidate.channel !== item.channel) continue;
       const gap = Math.abs(candidate.atMs - item.atMs);
       if (gap < bestGap) {
         best = candidate;
@@ -203,7 +203,7 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
   };
   const playerChannels = playerItem
     ? !isCms808Server()
-      ? cms808PlayerClips(playerItem, rawEvidenceItems)
+      ? cms808PlayerClips(playerItem, rawEvidenceItems.filter((clip) => sameEvent(playerItem, clip)))
       : Array.from(
         new Map(
           rawEvidenceItems
@@ -220,11 +220,7 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
         ).values()
       ).sort((left, right) => (channelOf(left) ?? 0) - (channelOf(right) ?? 0) || left.atMs - right.atMs)
     : [];
-  const stampOf = (clip: Cms808EvidenceItem) => {
-    const timeZone = resolveTimeZoneForSite(clip.site, siteTimeZones);
-    return { registration: clip.plate || clip.deviceId, timeZone, zoneName: timeZoneShortName(timeZone, new Date(clip.atMs || Date.now())) };
-  };
-  const downloadClip = (clip: Cms808EvidenceItem, label: string) => saveClip(clip, label, stampOf(clip));
+  const downloadClip = (clip: Cms808EvidenceItem, label: string) => saveClip(clip, label);
   const [showAssetsModal, setShowAssetsModal] = useState(false);
   const [showDriversModal, setShowDriversModal] = useState(false);
   const [showEventsModal, setShowEventsModal] = useState(false);
@@ -886,14 +882,15 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
                 {playerChannels.length ? (
                   playerChannels.map((clip, index) => (
                     <div key={clip.id} style={{ position: "relative", background: "#d9d9d9", borderRadius: 6, overflow: "hidden" }}>
-                      <StampedVideo
-                        videoRef={(node) => {
+                      <video
+                        ref={(node) => {
                           playerVideoRefs.current[clip.id] = node;
                         }}
                         src={clip.url}
-                        {...stampOf(clip)}
                         poster={posterFor(clip)}
                         controls
+                        // The browser's own download saves the file under a meaningless name.
+                        controlsList="nodownload"
                         preload="metadata"
                         playsInline
                         style={{ width: "100%", maxHeight: 420, background: "#000", display: "block" }}

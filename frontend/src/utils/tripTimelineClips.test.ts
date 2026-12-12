@@ -33,9 +33,16 @@ describe("trip timeline clips", () => {
     expect(moments).toHaveLength(3);
     expect(moments[0].clips).toHaveLength(3);
     const panes = momentPanes(moments[0]);
-    expect(panes.map((pane) => clipChannelName(pane.channel, 0))).toEqual(["Road", "In Cab", "Driver"]);
-    expect(panes[2].video ?? panes[2].photo).toBeUndefined();
+    expect(panes.map((pane) => clipChannelName(pane.channel, 0))).toEqual(["Road", "In Cab"]);
     expect(panes[0].video && panes[0].photo).toBeTruthy();
+  });
+
+  it("keeps a driver event apart from a road event of the same second", () => {
+    const moments = groupClipMoments([
+      clip({ atMs: T, channel: 3, names: ["VIVI Phone Distraction"] }),
+      clip({ atMs: T + 1000, channel: 1, names: ["VIVI Lane Departure Warning"] })
+    ]);
+    expect(moments.map((moment) => momentPanes(moment).map((pane) => pane.channel))).toEqual([[3], [1]]);
   });
 
   it("shares one icon between moments that would overlap on the row", () => {

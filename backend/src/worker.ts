@@ -181,11 +181,11 @@ import { commissionStreamaxDevice, findStreamaxDevice, readStreamaxChannels, rel
 import { EVENT_WINDOW_MS, sendStreamaxEventAlerts, type EventCursor, type LinkedTenantAsset } from "./shared/trackerax/eventAlerts";
 import { isStreamaxHistoryId, loadStreamaxEvents, loadStreamaxPositions, readAccountSetup } from "./shared/trackerax/history";
 import { answerStreamaxHistory, answerStreamaxProxy, type StreamaxProxyDeps } from "./shared/trackerax/proxy";
-import { acceptedBeforeRecords, compiledSettingsKey, desiredStreamaxSettings, libraryVideo, NOTHING_COMPILED, readCompiledSettings, readSettingsState, settingsOrder, settingsStateKey, syncStreamaxSettings, viewChannels, type CompiledSettings, type SettingsSource } from "./shared/trackerax/settings";
-import { slug } from "./shared/trackerax/alerts";
+import { acceptedBeforeRecords, compiledSettingsKey, desiredStreamaxSettings, NOTHING_COMPILED, readCompiledSettings, readSettingsState, settingsOrder, settingsStateKey, syncStreamaxSettings, viewChannels, type CompiledSettings, type SettingsSource } from "./shared/trackerax/settings";
+import { deviceVideoOnly, galleryClips } from "./shared/trackerax/clipViews";
 import { TrackeraxError, trackeraxMedia, trackeraxTakePhoto } from "./shared/trackerax/client";
 import { loadCameraViews, loadTrackeraxPositions } from "./shared/trackerax/devices";
-import { clipResponse, clipSpeeds, clipStore, stampWindow, collectCameraFiles, collectEventClips, loadGalleryEventIds, readVideoAccess, MAX_OPEN_REQUESTS, MAX_REQUEST_MS, readClipTicket, requestedClips, signClipTicket, takeTripStartSnaps, workOnClips, type Clip, type ClipWork, type TripState } from "./shared/trackerax/clips";
+import { clipResponse, clipStore, collectCameraFiles, collectEventClips, loadGalleryEventIds, readVideoAccess, MAX_OPEN_REQUESTS, MAX_REQUEST_MS, readClipTicket, requestedClips, signClipTicket, takeTripStartSnaps, TRIP_SNAP_NAME, workOnClips, type Clip, type ClipWork, type TripState } from "./shared/trackerax/clips";
 import { openStreamaxLive, readLiveTicket, relayLiveMedia, signLiveTicket } from "./shared/trackerax/live";
 import { handleTrackeraxRequest } from "./shared/trackerax/handleRequest";
 import { PLATFORM_FIELDS, STREAMAX_PLATFORM, isLinkedToStreamax, streamaxPositionPatch } from "./shared/trackerax/positions";
@@ -3030,7 +3030,8 @@ async function runStreamaxAlerts(env: Env) {
             await tenantEnv.ViviTEL.put(key, JSON.stringify(compiled));
           }
           // Never compiled: whatever an earlier version sent by itself is switched off.
-          if (!(await syncStreamaxSettings(config, deviceId, compiled?.desired ?? NOTHING_COMPILED, settings, false))) continue;
+          const desired = compiled ? { ...compiled.desired, specs: deviceVideoOnly(compiled.desired.specs, asset.channelCount) } : NOTHING_COMPILED;
+          if (!(await syncStreamaxSettings(config, deviceId, desired, settings, false))) continue;
           budget -= 1;
           changed = true;
         } catch (error) {
@@ -3069,24 +3070,7 @@ async function runStreamaxAlerts(env: Env) {
           owners
             .get(String(asset.platformDeviceId).trim())
             ?.settings.devices[String(asset.platformDeviceId).trim()]?.specs.some((spec) => spec.names.some((name) => sameText(name, description)))
-        ),
-      // The platform knows nothing of Vivi's own rules, so Vivi fetches their video from the camera's card.
-      recordVideo: async (tenantId, asset, row, atMs) => {
-        const video = libraryVideo(row, asset.channelCount);
-        if (!video) return;
-        const clips = requestedClips({
-          tenantId,
-          asset,
-          channels: video.channels.length ? video.channels : [1],
-          fromMs: atMs - video.before * 1000,
-          toMs: atMs + video.after * 1000,
-          group: `${asset.platformDeviceId}:${slug(row.description)}:${atMs}`,
-          origin: "rule",
-          names: [String(row.description ?? "").trim()]
-        });
-        const store = clipStore(envForStorageTenant(env, tenantId).VIVI_D1, tenantId);
-        for (const clip of clips) await store.put({ ...clip, atMs });
-      }
+        )
     },
     [...owners.entries()].map(([deviceId, owner]) => ({
       uniqueId: String(owner.asset.imei).trim(),
@@ -3296,7 +3280,7 @@ async function handleCameraClips(request: Request, env: Env, url: URL): Promise<
     const byId = new Map(assets.map((asset) => [String(asset.id ?? "").trim(), asset]));
     const key = await getSessionHmacKey(env);
     const expiresAt = Date.now() + CLIP_TICKET_MS;
-    const clips = (await store.between(fromMs, toMs, 2000)).filter((clip) => {
+    const clips = galleryClips(await store.between(fromMs, toMs, 5000), [TRIP_SNAP_NAME]).filter((clip) => {
       if (!byId.has(clip.assetId) || clip.status === "duplicate") return false;
       // Waiting and failed ones are shown to whoever asked for a video; a missing clip of an event is only noise.
       return clip.origin === "request" || ["ready", "saved"].includes(clip.status);
@@ -3371,12 +3355,6 @@ async function playCameraClip(request: Request, env: Env, url: URL, token: strin
   const tenantEnv = envForStorageTenant(env, ticket.tenantId);
   const clip = await clipStore(tenantEnv.VIVI_D1, ticket.tenantId).get(ticket.clipId);
   if (!clip) return notFound();
-  if (url.searchParams.get("stamp")) {
-    const config = readTrackeraxConfig(env);
-    const { fromMs, toMs } = stampWindow(clip);
-    const points = config ? await loadStreamaxPositions(config, clip.platformDeviceId, fromMs - 60_000, toMs + 60_000).catch(() => []) : [];
-    return json({ fromMs, speeds: clipSpeeds(points, fromMs, toMs) });
-  }
   const range = request.headers.get("range");
   const name = url.searchParams.get("download") ? `video-${new Date(clip.atMs).toISOString().slice(0, 19)}.${clip.kind === "image" ? "jpg" : "mp4"}` : "";
   if (clip.storageKey) {

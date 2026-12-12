@@ -5,7 +5,6 @@ const toast = vi.hoisted(() => vi.fn());
 vi.mock("./toast", () => ({ showToast: toast }));
 
 const clip = { url: "https://example.test/clip.mp4", plate: "UA 814EC", deviceId: "7", atMs: 1797093004000, mediaKind: "video" as const };
-const stamp = { registration: "UA 814EC", timeZone: "Africa/Kampala", zoneName: "EAT" };
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -23,7 +22,7 @@ describe("saving a camera clip", () => {
     vi.stubGlobal("document", { createElement });
     for (const answer of [new Response(null, { status: 502 }), new Response("<html>", { headers: { "content-type": "text/html" } })]) {
       vi.stubGlobal("fetch", vi.fn(async () => answer));
-      expect(await saveClip(clip, "Road Cam", stamp)).toBe(false);
+      expect(await saveClip(clip, "Road Cam")).toBe(false);
     }
     expect(createElement).not.toHaveBeenCalled();
     expect(toast).toHaveBeenCalledTimes(2);
@@ -35,7 +34,7 @@ describe("saving a camera clip", () => {
     vi.stubGlobal("window", { setTimeout: vi.fn() });
     const fetched = vi.fn(async () => new Response("data", { headers: { "content-type": "video/mp4" } }));
     vi.stubGlobal("fetch", fetched);
-    expect(await saveClip(clip, "Road Cam", stamp)).toBe(true);
+    expect(await saveClip(clip, "Road Cam")).toBe(true);
     expect(fetched).toHaveBeenCalledWith(clip.url);
     expect(link.download).toBe("UA814EC-RoadCam-1797093004000.mp4");
     expect(link.click).toHaveBeenCalledOnce();

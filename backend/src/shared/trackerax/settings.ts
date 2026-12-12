@@ -5,6 +5,7 @@ import { isServerEvaluatedLibraryRow, type ServerLibraryRow } from "../serverAle
 import { libraryNotificationIsAvailable, selectionIncludesAsset } from "../siteNotificationScope";
 import { applyStreamaxAlerts, CAMERA_EVENT_VIDEO, CAMERA_EVENTS, mergeAlertSpecs, slug, streamaxAlertFor, streamaxSchedule, type StreamaxAlertSpec, type StreamaxVideo } from "./alerts";
 import type { TrackeraxCallOptions } from "./client";
+import { deviceVideoOnly } from "./clipViews";
 import { ensureStreamaxGeofences, type Area, type KnownAreas } from "./geofences";
 import type { TrackeraxConfig } from "./secrets";
 
@@ -186,7 +187,7 @@ export function desiredStreamaxSettings(asset: Row, source: SettingsSource): Des
     // Vivi checks every other rule with conditions itself, on the positions it reads.
     else if (!row || !isServerEvaluatedLibraryRow(row)) notApplied.push(name);
   }
-  return { specs: mergeAlertSpecs(specs), areas: [...areas.values()], notApplied: [...new Set(notApplied)] };
+  return { specs: deviceVideoOnly(mergeAlertSpecs(specs), asset.channelCount), areas: [...areas.values()], notApplied: [...new Set(notApplied)] };
 }
 
 /**

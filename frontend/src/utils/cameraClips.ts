@@ -12,6 +12,10 @@ type ClipRow = {
 /** A saved camera video. `names` are all notifications it belongs to; a requested one belongs to none. */
 export type CameraClipItem = Cms808EvidenceItem & { names?: string[]; requested?: boolean; failed?: boolean };
 
+/** Whether two saved clips are of the same notification: a driver event never borrows the road video of another one. */
+export const sameEvent = (one: CameraClipItem, other: CameraClipItem) =>
+  !one.names || !other.names || one.names.some((name) => other.names!.includes(name));
+
 /** Videos and photos of Streamax cameras that Vivi saved, and the requests still on their way. */
 export async function loadCameraClips(from: Date, to: Date): Promise<CameraClipItem[]> {
   const result = await fetchJson<{ clips?: ClipRow[] }>(`/api/camera-clips?${new URLSearchParams({ from: from.toISOString(), to: to.toISOString() })}`);

@@ -1,8 +1,9 @@
 import { CAMERA_EVENTS, EVENT_VIDEO_SECONDS, specsForEvent, type StreamaxAlertSpec } from "./alerts";
 import { trackeraxDevice, TrackeraxError, trackeraxGet, trackeraxMedia, trackeraxMediaPath, trackeraxPost, type TrackeraxCallOptions } from "./client";
+import { cameraEventView, isKeptClip, isWantedClip, startsAtEvent, viewOfChannel, viewOfNames, type ClipView } from "./clipViews";
 import { channelOfView, type CameraViews } from "./devices";
 import type { LinkedTenantAsset } from "./eventAlerts";
-import { fromAccountTime, readAccountSetup, toAccountTime, type AccountSetup, type StreamaxEvent, type StreamaxRoutePoint } from "./history";
+import { fromAccountTime, readAccountSetup, toAccountTime, type AccountSetup, type StreamaxEvent } from "./history";
 import { movieResponse, recordPlayback, type PlaybackOptions } from "./playback";
 import type { TrackeraxConfig } from "./secrets";
 
@@ -34,6 +35,8 @@ export type Clip = {
   names: string[];
   kind: "video" | "image";
   channel?: number;
+  /** What the filming camera looks at, where the vehicle's own wiring is known. */
+  view?: ClipView;
   /** Where the file is on the platform. */
   path?: string;
   /** Part of the recording to fetch. */
@@ -244,8 +247,13 @@ export async function collectEventClips(
         kind: isPhoto(event) ? "image" : "video"
       };
       const video = (specsForEvent(specs, event)[0] ?? specs.find((spec) => spec.type === event.alertType || spec.type === event.type))?.video;
-      const channel = video?.channel || (/^(dms_|sos)/.test(event.type) || /^(dms_|sos)/.test(event.alertType) ? driverChannel(asset) : 1);
-      if (event.hasClip) {
+      // Ignition, speed and zones are worked out by a server: only what the camera itself noticed has a video here.
+      const view = cameraEventView(event.type) ?? cameraEventView(event.alertType);
+      if (!view) continue;
+      // The platform was once told which camera to send. Footage of the wrong side is left there, and the right one fetched.
+      const sentRight = isPhoto(event) || video?.channel === undefined || (video.channel > 0 && viewOfChannel(video.channel) === view);
+      const channel = sentRight && video?.channel ? video.channel : view === "cabin" ? driverChannel(asset) : 1;
+      if (event.hasClip && sentRight) {
         const unfinished = current && (["waiting", "requested"].includes(current.status) || (current.status === "failed" && !current.path) || (current.status === "ready" && !current.channel && !isPhoto(event)));
         if (current && !unfinished) continue;
         await store.put({ ...base, ...(isPhoto(event) ? {} : { channel }), path: `/events/${event.id}/attachment` });
@@ -382,10 +390,13 @@ export async function collectCameraFiles(
         const twins = near.filter((clip) =>
           !isTripSnapMarker(clip) && clip.origin !== "camera" && clip.kind === file.kind && (!channel || !clip.channel || clip.channel === channel)
           && file.atMs >= (clip.fromMs ?? clip.atMs) - 2 * MINUTE && file.atMs <= (clip.toMs ?? clip.atMs) + 2 * MINUTE);
+        const own = twins.find((clip) => startsAtEvent(file.atMs, clip.atMs));
         // Until the event has its own video, this file is the only one there is to see.
         const same = twins.some((clip) => ["ready", "saved"].includes(clip.status));
-        const names = twins.length ? twins[0].names : [tripSnap ? TRIP_SNAP_NAME : file.kind === "image" ? "Camera photo" : "Camera recording"];
+        const names = own ? own.names : [tripSnap ? TRIP_SNAP_NAME : file.kind === "image" ? "Camera photo" : "Camera recording"];
         const status = same ? "duplicate" : "ready";
+        // Not of an event the camera raised, or of the other side: Vivi neither lists nor copies it.
+        if (!same && !isKeptClip({ origin: "camera", names, kind: file.kind, channel }, [TRIP_SNAP_NAME])) continue;
         if (known && (known.storageKey || (known.atMs === file.atMs && known.status === status && known.names[0] === names[0]))) continue;
         await store.put({
           id,
@@ -686,7 +697,7 @@ export async function workOnClips(work: ClipWork, store: ClipStore, budget = { a
   const ended: Clip[] = [];
   const due = (clip: Clip) => (clip.nextTryMs ?? 0) <= now;
   const all = await store.pending();
-  const open = all.filter((clip) => due(clip) && work.owns(clip));
+  const open = all.filter((clip) => due(clip) && work.owns(clip) && isWantedClip(clip));
   const put = async (clip: Clip) => {
     await store.put(clip);
     if (clip.origin === "request" && !clip.told && ["ready", "saved", "failed"].includes(clip.status)) ended.push(clip);
@@ -702,6 +713,9 @@ export async function workOnClips(work: ClipWork, store: ClipStore, budget = { a
 
   for (const clip of all) if (!work.owns(clip)) await put(failed(clip, "This camera is no longer linked to the asset."));
 
+  // Queued before only the camera's own events were filmed: it must not send these over the vehicle's SIM any more.
+  for (const clip of all) if (work.owns(clip) && !isWantedClip(clip)) await put(failed(clip, "Only videos the camera triggers itself are fetched."));
+
   const sending = new Map<string, Clip[]>();
   // With playback the originals are taken from the camera; files it still uploads appear on their own.
   for (const clip of work.playback ? [] : open) if (clip.status === "requested") sending.set(clip.platformDeviceId, [...(sending.get(clip.platformDeviceId) ?? []), clip]);
@@ -711,7 +725,7 @@ export async function workOnClips(work: ClipWork, store: ClipStore, budget = { a
 
   // One question at a time per camera: it keeps only its last answer. What a person asked for goes first.
   const improvable = (clip: Clip) => Boolean(work.playback) && isCompressed(clip, now);
-  const better = work.playback ? (await store.ready()).filter((clip) => improvable(clip) && due(clip) && work.owns(clip)) : [];
+  const better = work.playback ? (await store.ready()).filter((clip) => improvable(clip) && due(clip) && work.owns(clip) && isWantedClip(clip)) : [];
   const toAsk = (clip: Clip) => clip.status === "waiting" || (Boolean(work.playback) && clip.status === "requested");
   const waiting = (work.mayDownload === false ? [] : [...open.filter(toAsk), ...better]).sort((a, b) => Number(b.origin === "request") - Number(a.origin === "request") || b.atMs - a.atMs);
   const began = Date.now();
@@ -734,7 +748,14 @@ export async function workOnClips(work: ClipWork, store: ClipStore, budget = { a
       await put(failed(clip, "This vehicle has no such camera view."));
       return;
     }
-    const wanted = clip.origin === "event" ? { ...clip, channel: channelOfView(clip.channel ?? 1, views), fromMs: clip.atMs - EVENT_VIDEO_SECONDS * 1000, toMs: clip.atMs + EVENT_VIDEO_SECONDS * 1000 } : clip;
+    const channel = channelOfView(clip.channel ?? 1, views);
+    const view = clip.origin === "event" ? viewOfNames(clip.names) : null;
+    if (view && viewOfChannel(channel, views) !== view) {
+      // A road camera cannot show what the driver did, nor the other way round.
+      await store.put(clip.status === "ready" ? { ...clip, view: viewOfChannel(channel, views), failures: PLAY_FAILURES } : failed(clip, "This vehicle has no such camera view."));
+      return;
+    }
+    const wanted = clip.origin === "event" ? { ...clip, channel, ...(view ? { view } : {}), fromMs: clip.atMs - EVENT_VIDEO_SECONDS * 1000, toMs: clip.atMs + EVENT_VIDEO_SECONDS * 1000 } : clip;
     await attempt(async () => {
       const asked = { ...wanted, ...(clip.status === "requested" ? { status: "waiting" as const } : {}) };
       const answers = await askCamera({
@@ -775,7 +796,10 @@ export async function workOnClips(work: ClipWork, store: ClipStore, budget = { a
 
   const { save } = work;
   if (!save) return ended;
-  for (const clip of (await store.ready()).filter((row) => row.path && due(row) && !improvable(row))) {
+  const ready = await store.ready();
+  // Listed before only the camera's own events were kept: they would fill the list and hold up the others.
+  for (const clip of ready) if (!isKeptClip(clip, [TRIP_SNAP_NAME])) await store.put(failed(clip, "Only videos the camera triggers itself are kept."));
+  for (const clip of ready.filter((row) => isKeptClip(row, [TRIP_SNAP_NAME]) && row.path && due(row) && !improvable(row))) {
     if (budget.saves <= 0) break;
     budget.saves -= 1;
     await attempt(async () => {
@@ -850,25 +874,6 @@ export async function readClipTicket(key: CryptoKey, token: string, now = Date.n
   } catch {
     return null;
   }
-}
-
-/** The time a clip covers, for the stamp on the picture. */
-export function stampWindow(clip: Clip): { fromMs: number; toMs: number } {
-  if (clip.filmedFromMs) return { fromMs: clip.filmedFromMs, toMs: clip.filmedFromMs + (clip.filmedSeconds ?? 6) * 1000 };
-  const around = EVENT_VIDEO_SECONDS * 1000;
-  if (clip.origin === "event") return { fromMs: clip.atMs - around, toMs: clip.atMs + around };
-  const length = clip.toMs && clip.fromMs ? clip.toMs - clip.fromMs : MAX_REQUEST_MS;
-  return { fromMs: clip.atMs, toMs: clip.atMs + Math.min(length, 10 * MINUTE) };
-}
-
-const KPH_PER_KNOT = 1.852;
-
-/** Speeds of the vehicle during a clip, each with the second of the video from which it counts. */
-export function clipSpeeds(points: Array<Pick<StreamaxRoutePoint, "fixTime" | "speed">>, fromMs: number, toMs: number): Array<{ at: number; kph: number }> {
-  return points
-    .map((point) => ({ at: Math.round((Date.parse(point.fixTime) - fromMs) / 100) / 10, kph: Math.round(point.speed * KPH_PER_KNOT) }))
-    .filter((point) => Number.isFinite(point.at) && Number.isFinite(point.kph) && point.at >= -60 && point.at <= (toMs - fromMs) / 1000 + 60)
-    .sort((a, b) => a.at - b.at);
 }
 
 /** A file for the player, with seeking and without any header or address of where it came from. */

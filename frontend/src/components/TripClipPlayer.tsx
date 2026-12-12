@@ -4,7 +4,6 @@ import { notificationDisplayName } from "../utils/notificationDisplayName";
 import { clipChannelName, momentPanes, type ClipMoment } from "../utils/tripTimelineClips";
 import { timeZoneShortName } from "../utils/api";
 import { saveClip } from "../utils/saveClip";
-import StampedVideo from "./StampedVideo";
 import VideoGalleryIcon from "./VideoGalleryIcon";
 
 /**
@@ -38,19 +37,14 @@ export default function TripClipPlayer(props: {
   const videos = () => Object.values(videoRefs.current).filter((video): video is HTMLVideoElement => Boolean(video));
 
   type Clip = NonNullable<(typeof panes)[number]["video"]>;
-  const stampOf = (clip: Clip) => ({
-    registration: clip.plate || clip.deviceId,
-    timeZone,
-    zoneName: timeZoneShortName(timeZone, new Date(clip.atMs || moment.atMs))
-  });
   const readyVideos = panes.flatMap((pane, index) =>
     pane.video && !pane.video.failed && pane.video.url ? [{ clip: pane.video, label: clipChannelName(pane.channel, index) }] : []
   );
   const [saving, setSaving] = useState(false);
-  /** One after the other: writing the stamp takes the whole processor. */
+  /** One after the other: a browser blocks several downloads at once. */
   const save = async (wanted: Array<{ clip: Clip; label: string }>) => {
     setSaving(true);
-    for (const { clip, label } of wanted) await saveClip(clip, label, stampOf(clip));
+    for (const { clip, label } of wanted) await saveClip(clip, label);
     setSaving(false);
   };
   const downloadButton = (clip: Clip, label: string) => (
@@ -87,14 +81,15 @@ export default function TripClipPlayer(props: {
                 <div className="tt-clip-pane" key={key}>
                   <span className="tt-clip-label">{label}</span>
                   {downloadButton(video, label)}
-                  <StampedVideo
-                    {...stampOf(video)}
-                    videoRef={(node) => {
+                  <video
+                    ref={(node) => {
                       videoRefs.current[key] = node;
                     }}
                     src={video.url}
                     poster={pane.photo?.url}
                     controls
+                    // The browser's own download saves the file under a meaningless name.
+                    controlsList="nodownload"
                     preload="metadata"
                     playsInline
                   />

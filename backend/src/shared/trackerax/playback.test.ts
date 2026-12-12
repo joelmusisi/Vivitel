@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import Database from "better-sqlite3";
 import { beforeEach, describe, expect, it } from "vitest";
-import { clipSpeeds, clipStore, filmedAt, stampWindow, requestedClips, workOnClips, type ClipWork } from "./clips";
+import { clipStore, filmedAt, requestedClips, workOnClips, type ClipWork } from "./clips";
 import { channelOfView } from "./devices";
 import { resetStreamaxHistoryCaches } from "./history";
-import { movieBuilder, movieResponse, pieceTimes, readPlaylist, recordPlayback } from "./playback";
+import { movieBuilder, movieResponse, pieceTimes, readPlaylist, recordPlayback, soundTypes } from "./playback";
 
 const config = { baseUrl: "https://platform.test/api", apiHash: "secret-account-key" };
 const NOW = Date.parse("2026-12-09T12:00:00Z");
@@ -66,6 +66,19 @@ describe("one movie from the pieces of a stream", () => {
     const movie = movieBuilder();
     movie.add(segment("test-no-audio-segment"));
     expect(movie.parts().length).toBeGreaterThan(1);
+  });
+
+  it("keeps the sound when it starts after the first piece", () => {
+    const movie = movieBuilder();
+    movie.add(segment("test-no-audio-segment"));
+    movie.add(segment("test-segment"));
+    expect(movie.parts().length).toBeGreaterThan(1);
+    expect(movie.sound()).toBe(true);
+  });
+
+  it("knows which sound a piece announces", () => {
+    expect(soundTypes(segment("test-segment"))).toEqual([15]);
+    expect(soundTypes(new Uint8Array(1880))).toEqual([]);
   });
 
   it("is empty without a picture", () => {
@@ -213,8 +226,8 @@ describe("a clip in the gallery", () => {
   });
 
   it("goes on with the next moment when the camera has no recording of one", async () => {
-    await store().put({ ...clip, id: "event:20", origin: "event", atMs: NOW - 60_000 });
-    await store().put({ ...clip, id: "event:21", origin: "event", atMs: clip.fromMs! + 3_000 });
+    await store().put({ ...clip, id: "event:20", origin: "event", names: ["VIVI Impact"], atMs: NOW - 60_000 });
+    await store().put({ ...clip, id: "event:21", origin: "event", names: ["VIVI Impact"], atMs: clip.fromMs! + 3_000 });
     await store().put({ ...clip, status: "failed" });
     await run(camera());
     expect((await store().get("event:20"))!).toMatchObject({ status: "waiting", emptyAnswers: 1 });
@@ -229,7 +242,7 @@ describe("a clip in the gallery", () => {
   });
 
   it("replaces the platform's compressed copy of an event, which stays visible until then", async () => {
-    const event = { ...clip, id: "event:9", origin: "event" as const, status: "ready" as const, atMs: NOW - 2 * 3_600_000 + 3_000, path: "/events/9/attachment", fromMs: undefined, toMs: undefined };
+    const event = { ...clip, id: "event:9", origin: "event" as const, names: ["VIVI Impact"], status: "ready" as const, atMs: NOW - 2 * 3_600_000 + 3_000, path: "/events/9/attachment", fromMs: undefined, toMs: undefined };
     await store().put({ ...clip, status: "failed" });
     await store().put(event);
     await run(camera({ refuse: true }));
@@ -241,14 +254,6 @@ describe("a clip in the gallery", () => {
     // The sample video starts at 1.5 seconds on its own clock.
     expect(saved.filmedFromMs! - Date.parse("2026-12-09T10:00:00Z")).toBeGreaterThan(0);
     expect(saved.filmedFromMs! - Date.parse("2026-12-09T10:00:00Z")).toBeLessThan(2_000);
-    expect(stampWindow(saved).fromMs).toBe(saved.filmedFromMs);
-  });
-
-  it("knows the time and speed to stamp on the picture", () => {
-    expect(stampWindow({ ...clip, origin: "event", atMs: NOW })).toEqual({ fromMs: NOW - 3_000, toMs: NOW + 3_000 });
-    expect(stampWindow(clip)).toEqual({ fromMs: clip.atMs, toMs: clip.atMs + 6_000 });
-    const point = (seconds: number, kph: number) => ({ fixTime: new Date(NOW + seconds * 1000).toISOString(), speed: kph / 1.852 });
-    expect(clipSpeeds([point(4, 60), point(-10, 52), point(500, 10)], NOW, NOW + 6_000)).toEqual([{ at: -10, kph: 52 }, { at: 4, kph: 60 }]);
   });
 
   it("is not stored when it is the video of another event", async () => {

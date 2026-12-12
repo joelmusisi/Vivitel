@@ -84,6 +84,7 @@ export async function recordPlayback(config: TrackeraxConfig, input: PlaybackInp
   }
 
   const movie = movieBuilder();
+  const announced = new Set<number>();
   const taken = new Set<string>();
   const skip = input.skipSeconds ?? 0;
   const firstMs = options.firstMs ?? 25_000;
@@ -144,6 +145,7 @@ export async function recordPlayback(config: TrackeraxConfig, input: PlaybackInp
           const wanted = times ? times.to - origin! > skip && times.from - origin! < skip + input.seconds : played > skip;
           if (wanted && bytes) {
             movie.add(bytes);
+            for (const type of soundTypes(bytes)) announced.add(type);
             kept ??= times ? times.from - origin! : null;
           }
           else if (wanted) missed += piece.seconds;
@@ -162,6 +164,8 @@ export async function recordPlayback(config: TrackeraxConfig, input: PlaybackInp
   const parts = movie.parts();
   if (missed) console.warn(`Camera playback of ${deviceId}: ${missed.toFixed(1)} s of video were missed`);
   if (!parts.length) return { refused: taken.size ? "the recording has no H.264 picture at this time" : "no video arrived from the camera" };
+  // Tells a camera that records no sound from one whose sound is in a form browsers cannot play.
+  if (!movie.sound()) console.warn(`Camera playback of ${deviceId}, channel ${channel}: no sound; ${announced.size ? `announced as type ${[...announced].join(", ")}` : "the camera sent none"}`);
   return { parts, seconds, sound: movie.sound(), from: kept ?? skip };
 }
 
@@ -179,6 +183,28 @@ function eachBox(bytes: Uint8Array, from: number, to: number, found: (type: stri
     if (["moov", "trak", "mdia", "moof", "traf"].includes(type)) eachBox(bytes, offset + 8, offset + size, found);
     offset += size;
   }
+}
+
+const WAIT_FOR_SOUND_PIECES = 4;
+
+/** The kinds of sound a piece announces, by their number in the stream. 15 is AAC, the only one browsers play from it. */
+export function soundTypes(bytes: Uint8Array): number[] {
+  const tables = new Set<number>();
+  const types = new Set<number>();
+  for (let at = 0; at + 188 <= bytes.length; at += 188) {
+    if (bytes[at] !== 0x47 || !(bytes[at + 1] & 0x40)) continue;
+    const pid = ((bytes[at + 1] & 0x1f) << 8) | bytes[at + 2];
+    if (pid !== 0 && !tables.has(pid)) continue;
+    let table = at + 4 + (bytes[at + 3] & 0x20 ? bytes[at + 4] + 1 : 0);
+    table += bytes[table] + 1;
+    const end = Math.min(at + 188, table + 3 + (((bytes[table + 1] & 0x0f) << 8) | bytes[table + 2]) - 4);
+    if (pid === 0) for (let row = table + 8; row + 4 <= end; row += 4) tables.add(((bytes[row + 2] & 0x1f) << 8) | bytes[row + 3]);
+    else for (let row = table + 12 + (((bytes[table + 10] & 0x0f) << 8) | bytes[table + 11]); row + 5 <= end; row += 5 + (((bytes[row + 3] & 0x0f) << 8) | bytes[row + 4])) {
+      // Pictures: MPEG, H.264, H.265.
+      if (![1, 2, 0x10, 0x1b, 0x24].includes(bytes[row])) types.add(bytes[row]);
+    }
+  }
+  return [...types];
 }
 
 /**
@@ -216,22 +242,34 @@ export function movieBuilder() {
     });
   };
   let muxer = converter(true);
-  const convert = (piece: Uint8Array) => {
-    muxer.push(piece);
+  const convert = (...pieces: Uint8Array[]) => {
+    for (const piece of pieces) muxer.push(piece);
     muxer.flush();
   };
   let sound = false;
+  /** Pieces of the start that had a picture but no sound yet. */
+  let early: Uint8Array[] = [];
+  /** A camera can announce sound and send none; the converter then waits for it forever. The picture alone will do. */
+  const withoutSound = () => {
+    if (init || !early.length) return;
+    muxer = converter(false);
+    for (const piece of early) convert(piece);
+    early = [];
+  };
   return {
     /** Known after `parts`. */
     sound: () => sound,
     add(piece: Uint8Array) {
-      convert(piece);
-      if (init) return;
-      // A camera can announce sound and send none; the converter then waits for it forever. The picture alone will do.
-      muxer = converter(false);
-      convert(piece);
+      if (init) return convert(piece);
+      // Sound often starts a moment after the picture: giving up on it at the first piece made the whole video silent.
+      early.push(piece);
+      muxer = converter(true);
+      convert(...early);
+      if (init) early = [];
+      else if (early.length >= WAIT_FOR_SOUND_PIECES) withoutSound();
     },
     parts(): Uint8Array[] {
+      withoutSound();
       if (!init || !body.length) return [];
       const header: Uint8Array = init;
       // The length goes into the header: without it a player shows the video as live.

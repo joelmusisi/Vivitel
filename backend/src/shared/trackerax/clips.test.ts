@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import worker from "../../worker";
 import { CAMERA_EVENTS } from "./alerts";
 import { clipStore, collectCameraFiles, collectEventClips, loadGalleryEventIds, readClipTicket, readVideoAccess, requestedClips, signClipTicket, takeTripStartSnaps, TRIP_SNAP_NAME, workOnClips, type Clip, type ClipWork, type TripState } from "./clips";
+import { deviceVideoOnly, galleryClips } from "./clipViews";
 import { trackeraxMediaPath } from "./client";
 import type { LinkedTenantAsset } from "./eventAlerts";
 import { resetStreamaxHistoryCaches, type StreamaxEvent } from "./history";
@@ -85,9 +86,11 @@ describe("which events are filmed", () => {
     expect(specs([row(true)]).has("dms_smoking")).toBe(false);
     expect(specs([row(true)], ["VIVI Smoking"]).get("dms_smoking")!.video).toEqual({ before: 3, after: 3 });
     expect(specs([row(true, { views: ["Driver"] })], ["VIVI Smoking"]).get("dms_smoking")!).toMatchObject({ video: { before: 3, after: 3, channel: 3 } });
-    expect(specs([row(true, { views: ["Driver", "Road"] })], ["VIVI Smoking"]).get("dms_smoking")!.video!.channel).toBe(0);
+    expect(specs([row(true, { views: ["Driver", "Road"] })], ["VIVI Smoking"]).get("dms_smoking")!.video!.channel).toBe(3);
+    expect(specs([row(true, { views: ["Road"] })], ["VIVI Smoking"]).get("dms_smoking")!.video!.channel).toBe(3);
     const ignition = { description: "Ignition On", availability: "Available", notificationVideo: { enabled: true, beforeSeconds: 3, afterSeconds: 3, views: ["Road"] } };
-    expect(specs([ignition], ["Ignition On"]).get("ignition")!.video).toEqual({ before: 3, after: 3, channel: 1 });
+    // Worked out by a server: the camera uploads nothing for it.
+    expect(specs([ignition], ["Ignition On"]).get("ignition")!.video).toBeUndefined();
     expect(specs([{ ...ignition, notificationVideo: { enabled: false } }], ["Ignition On"]).get("ignition")!.video).toBeUndefined();
   });
 
@@ -141,12 +144,55 @@ describe("many events in a day", () => {
 describe("files the camera uploaded by itself", () => {
   const file = (name: string, created_at: string, extra = {}) => ({ name, file: `X1/${name}`, type: "video", playable: true, created_at, url: `/api/devices/42/media/file/${name.replace(/\W/g, "")}`, ...extra });
 
-  it("lists them, but not the file of an event a second time", async () => {
+  it("lists only those of an event the camera raised, and not a second time", async () => {
     await collect([event(1, "adas_ldw", 5, true)]);
     const answers: Answers = { "/devices/42/media": () => ({ data: [file("ch1_a.mp4", "2026-12-09 14:54:50"), file("ch2_b.mp4", "2026-12-09 10:00:00"), file("x.pdf", "2026-12-09 10:00:00", { type: "document" })], pagination: { last_page: 1 } }) };
-    expect(await collectCameraFiles(config, owner(), store(), NOW, work(answers).options)).toBe(1);
+    expect(await collectCameraFiles(config, owner(), store(), NOW, work(answers).options)).toBe(0);
     const own = (await everything()).filter((clip) => clip.origin === "camera");
-    expect(own.map((clip) => [clip.status, clip.channel, new Date(clip.atMs).toISOString()])).toEqual([["duplicate", 1, "2026-12-09T11:54:50.000Z"], ["ready", 2, "2026-12-09T07:00:00.000Z"]]);
+    expect(own.map((clip) => [clip.status, clip.channel, new Date(clip.atMs).toISOString()])).toEqual([["duplicate", 1, "2026-12-09T11:54:50.000Z"]]);
+  });
+});
+
+describe("only videos the camera triggers itself", () => {
+  const base = { tenantId: "a:b:c", assetId: "truck-1", platformDeviceId: "42", status: "saved", updatedMs: NOW, createdMs: NOW, kind: "video" } as const;
+  const clip = (id: string, origin: Clip["origin"], name: string, channel: number | undefined, seconds = 0): Clip => ({ ...base, id, origin, names: [name], channel, atMs: NOW + seconds * 1000 });
+
+  it("shows driver events from the cabin, road events from the road, and nothing a server made", () => {
+    const shown = galleryClips([
+      clip("phone-dms", "event", "VIVI Phone Distraction", 3), clip("phone-cabin", "event", "VIVI Phone Distraction", 2), clip("phone-road", "event", "VIVI Phone Distraction", 1),
+      clip("lane-road", "event", "VIVI Lane Departure Warning", 1), clip("lane-dms", "event", "VIVI Lane Departure Warning", 3),
+      clip("ignition", "event", "Ignition On", 1), clip("rule", "rule", "VIVI Phone Distraction", 3), clip("asked", "request", "Requested video", 1),
+      clip("file-at-event", "camera", "VIVI Phone Distraction", 3, -3), clip("file-minutes-before", "camera", "VIVI Phone Distraction", 3, -90),
+      clip("file-unknown-view", "camera", "VIVI Phone Distraction", undefined), clip("recording", "camera", "Camera recording", 3)
+    ]);
+    expect(shown.map((row) => row.id)).toEqual(["phone-dms", "phone-cabin", "lane-road", "asked", "file-at-event"]);
+  });
+
+  it("goes by the wiring of the vehicle where it is known", () => {
+    expect(galleryClips([{ ...clip("a", "event", "VIVI Smoking", 1), view: "cabin" }, { ...clip("b", "event", "VIVI Smoking", 2), view: "road" }]).map((row) => row.id)).toEqual(["a"]);
+  });
+
+  it("takes video off alerts compiled before, and turns the camera to the right side", () => {
+    const spec = (type: string, channel?: number) => ({ key: type, type, fields: {}, names: [type], video: { before: 3, after: 3, ...(channel === undefined ? {} : { channel }) } });
+    const [ignition, phone, all, cabin, lane] = deviceVideoOnly([spec("ignition", 1), spec("dms_phone", 1), spec("dms_smoking", 0), spec("dms_seatbelt", 2), spec("adas_ldw", 3)], 3);
+    expect(ignition).toEqual({ key: "ignition", type: "ignition", fields: {}, names: ["ignition"] });
+    expect([phone, all, cabin, lane].map((row) => row.video!.channel)).toEqual([3, 3, 2, 1]);
+    expect(deviceVideoOnly([spec("dms_phone")], 3)[0].video!.channel).toBeUndefined();
+  });
+
+  it("asks no camera for a video a rule queued before", async () => {
+    await store().put({ ...clip("rule:x:1", "rule", "Speeding", 1), status: "waiting", fromMs: NOW - 3000, toMs: NOW + 3000 });
+    const asked: Array<[string, any]> = [];
+    await workOnClips(work({}, asked), store());
+    expect(asked).toEqual([]);
+    expect((await everything())[0].status).toBe("failed");
+  });
+
+  it("fetches the driver camera when the platform was sent the road for a driver event", async () => {
+    const who = owner();
+    who.settings.devices["42"].specs = who.settings.devices["42"].specs.map((spec) => (spec.type === "dms_phone" ? { ...spec, video: { before: 3, after: 3, channel: 1 } } : spec));
+    await collect([event(1, "dms_phone", 600, true)], who);
+    expect((await everything())[0]).toMatchObject({ status: "waiting", channel: 3 });
   });
 });
 
@@ -210,9 +256,9 @@ describe("trip start driver snap", () => {
 
     const photo = (name: string, created_at: string) => ({ name, file: `X1/${name}`, type: "image", created_at, url: `/api/devices/42/media/file/${name.replace(/\W/g, "")}` });
     const answers: Answers = { "/devices/42/media": () => ({ data: [photo("ch3_a.jpg", "2026-12-09 15:09:00"), photo("ch3_b.jpg", "2026-12-09 16:00:00")], pagination: { last_page: 1 } }) };
-    expect(await collectCameraFiles(config, owner(), store(), NOW + minutes(70), work(answers).options)).toBe(2);
+    expect(await collectCameraFiles(config, owner(), store(), NOW + minutes(70), work(answers).options)).toBe(1);
     const shown = (await everything()).filter((clip) => clip.origin === "camera").sort((a, b) => a.atMs - b.atMs);
-    expect(shown.map((clip) => [clip.status, clip.names[0]])).toEqual([["ready", TRIP_SNAP_NAME], ["ready", "Camera photo"]]);
+    expect(shown.map((clip) => [clip.status, clip.names[0]])).toEqual([["ready", TRIP_SNAP_NAME]]);
   });
 
   it("asks nothing of a camera that refuses, and says why", async () => {
