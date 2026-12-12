@@ -1,0 +1,23 @@
+import { describe, expect, it } from "vitest";
+import { ribbonPathForPage } from "./ribbonPath";
+
+const path = "AFRICA / EAST AFRICA / TRANSFLEET SERVICES / MMULU COMPANY / SCANIA T472 DSX - T472 DSX";
+const asset = "SCANIA T472 DSX - T472 DSX";
+
+describe("ribbonPathForPage", () => {
+  it("stops at the site on Config Admin pages", () => {
+    expect(ribbonPathForPage(path, asset, "/Control/config/configuration-groups")).toBe(
+      "AFRICA / EAST AFRICA / TRANSFLEET SERVICES / MMULU COMPANY"
+    );
+    expect(ribbonPathForPage(path, asset, "/Control/config/libraries")).toBe(
+      "AFRICA / EAST AFRICA / TRANSFLEET SERVICES / MMULU COMPANY"
+    );
+  });
+
+  it("keeps the asset on asset pages and when no asset is selected", () => {
+    expect(ribbonPathForPage(path, asset, "/Track/activity/trip-timeline")).toBe(path);
+    expect(ribbonPathForPage("AFRICA / MMULU COMPANY", "", "/Control/config/configuration-groups")).toBe(
+      "AFRICA / MMULU COMPANY"
+    );
+  });
+});

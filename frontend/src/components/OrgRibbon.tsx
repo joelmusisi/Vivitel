@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { ribbonPathForPage } from "../utils/ribbonPath";
 import { ribbonPageLabel } from "../utils/ribbonPageLabel";
 import {
   getApiKey,
@@ -1480,7 +1481,11 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
     }
     return parts.filter(Boolean).join(" / ");
   }, [activeDealer, activeOrg, activeDb, activeSite, activeAsset, activeScope, hierarchyVisibility.showDealer, hierarchyVisibility.showOrganisation, hierarchyVisibility.showDatabase]);
-  const ribbonPath = (orgModalOpen ? draftPath || selectedPath : selectedPath || draftPath) || "Select organisation";
+  const ribbonPath = (
+    orgModalOpen
+      ? draftPath || selectedPath
+      : ribbonPathForPage(selectedPath || draftPath, activeAsset, location.pathname)
+  ) || "Select organisation";
 
   useEffect(() => {
     if (hierarchyVisibility.showOrganisation) return;
