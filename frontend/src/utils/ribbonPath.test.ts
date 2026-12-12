@@ -14,8 +14,15 @@ describe("ribbonPathForPage", () => {
     );
   });
 
+  it("stops at the site on every page that covers all vehicles of the site", () => {
+    for (const page of ["/", "/Track/videos/video-gallery", "/Track/tracking/live", "/Track/fleet/assets", "/Analyze/insights/reports", "/Track/fleet/drivers"]) {
+      expect(ribbonPathForPage(path, asset, page)).toBe("AFRICA / EAST AFRICA / TRANSFLEET SERVICES / MMULU COMPANY");
+    }
+  });
+
   it("keeps the asset on asset pages and when no asset is selected", () => {
     expect(ribbonPathForPage(path, asset, "/Track/activity/trip-timeline")).toBe(path);
+    expect(ribbonPathForPage(path, asset, "/Track/tracking/historical")).toBe(path);
     expect(ribbonPathForPage("AFRICA / MMULU COMPANY", "", "/Control/config/configuration-groups")).toBe(
       "AFRICA / MMULU COMPANY"
     );

@@ -1484,7 +1484,8 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
   const ribbonPath = (
     orgModalOpen
       ? draftPath || selectedPath
-      : ribbonPathForPage(selectedPath || draftPath, activeAsset, location.pathname, readActiveRegionServer()?.id ?? "")
+      : // The saved name covers the time before the hierarchy has loaded.
+        ribbonPathForPage(selectedPath || draftPath, activeAsset || readUserPref(USER_PREF_KEYS.activeAsset), location.pathname, readActiveRegionServer()?.id ?? "")
   ) || "Select organisation";
 
   useEffect(() => {

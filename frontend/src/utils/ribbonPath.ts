@@ -1,9 +1,9 @@
 /**
- * Config Admin pages (libraries, bindings, configuration groups, device health) work per site,
- * so the ribbon path stops at the site there even when an asset is selected for other pages.
+ * The only pages that show the one vehicle picked in the path. Every other page (Live Tracking,
+ * Assets, Reports, Video Gallery, Config Admin ...) covers the whole site.
  */
-export function ribbonPageIsSiteLevel(pathname: string): boolean {
-  return /^\/Control\/config(\/|$)/i.test(String(pathname ?? ""));
+export function ribbonPageIsForOneAsset(pathname: string): boolean {
+  return /^\/Track\/(activity\/trip-timeline|tracking\/historical)(\/|$)/i.test(String(pathname ?? ""));
 }
 
 /**
@@ -15,8 +15,8 @@ export function ribbonPageIsServerWide(pathname: string): boolean {
 }
 
 /**
- * The ribbon path shown on this page: server-wide pages name the server, site-level pages leave
- * the selected asset off, every other page shows the selection as it is.
+ * The ribbon path shown on this page: server-wide pages name the server, pages for one
+ * vehicle show the selection as it is, and on all others the path stops at the site.
  */
 export function ribbonPathForPage(path: string, asset: string, pathname: string, serverId = ""): string {
   if (ribbonPageIsServerWide(pathname)) {
@@ -24,7 +24,7 @@ export function ribbonPathForPage(path: string, asset: string, pathname: string,
     return server ? `ALL ORGANISATIONS · ${server} SERVER` : "ALL ORGANISATIONS";
   }
   const assetName = String(asset ?? "").trim();
-  if (!assetName || !ribbonPageIsSiteLevel(pathname)) return path;
+  if (!assetName || ribbonPageIsForOneAsset(pathname)) return path;
   const suffix = ` / ${assetName}`;
   return path.endsWith(suffix) ? path.slice(0, -suffix.length) : path;
 }
