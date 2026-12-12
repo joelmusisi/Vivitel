@@ -183,8 +183,9 @@ import { isStreamaxHistoryId, loadStreamaxEvents, loadStreamaxPositions, readAcc
 import { answerStreamaxHistory, answerStreamaxProxy, type StreamaxProxyDeps } from "./shared/trackerax/proxy";
 import { acceptedBeforeRecords, compiledSettingsKey, desiredStreamaxSettings, NOTHING_COMPILED, readCompiledSettings, readSettingsState, settingsOrder, settingsStateKey, syncStreamaxSettings, viewChannels, type CompiledSettings, type SettingsSource } from "./shared/trackerax/settings";
 import { deviceVideoOnly, galleryClips } from "./shared/trackerax/clipViews";
-import { TrackeraxError, trackeraxMedia, trackeraxTakePhoto } from "./shared/trackerax/client";
-import { loadCameraViews, loadTrackeraxPositions } from "./shared/trackerax/devices";
+import { TrackeraxError, trackeraxDestroyDevice, trackeraxMedia, trackeraxTakePhoto } from "./shared/trackerax/client";
+import { confirmedRemovals, planStreamaxCleanup, type StreamaxCleanupTenant } from "./shared/trackerax/cleanup";
+import { listTrackeraxDevices, loadCameraViews, loadTrackeraxPositions, type TrackeraxDevice } from "./shared/trackerax/devices";
 import { clipResponse, clipStore, collectCameraFiles, collectEventClips, loadGalleryEventIds, readVideoAccess, MAX_OPEN_REQUESTS, MAX_REQUEST_MS, readClipTicket, requestedClips, signClipTicket, takeTripStartSnaps, TRIP_SNAP_NAME, workOnClips, type Clip, type ClipWork, type TripState } from "./shared/trackerax/clips";
 import { openStreamaxLive, readLiveTicket, relayLiveMedia, signLiveTicket } from "./shared/trackerax/live";
 import { handleTrackeraxRequest } from "./shared/trackerax/handleRequest";
@@ -2703,6 +2704,35 @@ async function releaseStreamaxLink(env: Env, asset: Record<string, unknown>) {
 }
 
 const PENDING = "pending";
+
+/**
+ * Every device on the Streamax platform against every tenant's assets. Null when any tenant or page
+ * could not be read: a partial picture would list devices of the unread tenant for removal.
+ */
+async function buildStreamaxCleanupPlan(env: Env) {
+  const config = readTrackeraxConfig(env);
+  if (!config) return null;
+  const devices: TrackeraxDevice[] = [];
+  for (let page = 1; page <= 40; page += 1) {
+    const listed = await listTrackeraxDevices(config, { page, limit: 500 });
+    devices.push(...listed.devices);
+    if (!listed.hasMore) break;
+    if (page === 40) return null;
+  }
+  const listed = await env.VIVI_D1.prepare("SELECT DISTINCT tenant_id AS tenantId FROM assets").all<{ tenantId?: string }>();
+  const tenantIds = (listed.results ?? []).map((row) => String(row?.tenantId ?? "").trim()).filter(Boolean);
+  const tenants: StreamaxCleanupTenant[] = [];
+  for (const tenantId of tenantIds) {
+    const tenantEnv = envForStorageTenant(env, tenantId);
+    const [assets, groups] = await Promise.all([
+      listEntitiesFromVps(tenantEnv, "assets", tenantId),
+      listEntitiesFromVps(tenantEnv, "configuration_groups", tenantId)
+    ]);
+    if (!assets || !groups) return null;
+    tenants.push({ tenantId, assets, groups });
+  }
+  return { config, plan: planStreamaxCleanup({ devices, tenants }) };
+}
 
 /** Streamax device = this asset. A failure is kept on the asset, and the scheduled job repeats it until it works. */
 async function syncStreamaxAsset(env: Env, region: RegionId, tenantId: string, asset: Record<string, unknown>, deviceType: string) {
@@ -10297,6 +10327,44 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
       }
 
       // Show-only: where each asset's device binding says it belongs, next to where it is today.
+      // Streamax devices not commissioned from Vivi, or whose asset has no configuration group.
+      // GET lists them; POST { confirm: true, deviceIds } deletes those listed ids and nothing else.
+      if (url.pathname === "/api/device-platforms/streamax-cleanup") {
+        const auth = await requireApiKey(request, env);
+        if (auth) return auth;
+        if ((await getPrincipal(request, env)).kind !== "admin") return forbidden();
+        const method = request.method.toUpperCase();
+        if (method !== "GET" && method !== "POST") return badRequest("Use GET to list or POST to delete.", 405);
+        let built: Awaited<ReturnType<typeof buildStreamaxCleanupPlan>>;
+        try {
+          built = await buildStreamaxCleanupPlan(env);
+        } catch (error) {
+          return json({ error: errorText(error, "The Streamax devices could not be read. Try again.") }, { status: 502 });
+        }
+        if (!built) return json({ error: "The Streamax devices or Vivi assets could not all be read. Nothing was changed." }, { status: 502 });
+        if (method === "GET") return json({ ok: true, ...built.plan });
+        const body = (await request.json().catch(() => null)) as { confirm?: unknown; deviceIds?: unknown } | null;
+        if (body?.confirm !== true) return badRequest("Send confirm: true with the device ids to delete.");
+        const removals = confirmedRemovals(built.plan, body.deviceIds);
+        const deleted: string[] = [];
+        const failed: Array<{ platformDeviceId: string; error: string }> = [];
+        for (const row of removals) {
+          try {
+            await trackeraxDestroyDevice(built.config, row.platformDeviceId);
+            deleted.push(row.platformDeviceId);
+            // An asset that linked to it (no configuration group) loses the link, so it is not shown as on Streamax.
+            if (row.tenantId && row.assetId) {
+              const tenantEnv = envForStorageTenant(env, row.tenantId);
+              await upsertAssetMerged(tenantEnv, row.tenantId, { id: row.assetId, ...Object.fromEntries(PLATFORM_FIELDS.map((field) => [field, ""])) });
+              await invalidateAssetsListCache(tenantEnv, row.tenantId);
+            }
+          } catch (error) {
+            failed.push({ platformDeviceId: row.platformDeviceId, error: errorText(error, "Not deleted.") });
+          }
+        }
+        return json({ ok: failed.length === 0, deleted, failed, kept: built.plan.keep.length });
+      }
+
       if (url.pathname === "/api/device-platforms") {
         const auth = await requireApiKey(request, env);
         if (auth) return auth;

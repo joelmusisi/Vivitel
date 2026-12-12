@@ -28,7 +28,7 @@ const text = (value: unknown) => String(value ?? "").trim();
 const same = (left: unknown, right: unknown) => text(left).toLowerCase() === text(right).toLowerCase();
 
 /** By id first. Two sites may use one group name, so a name only counts on the asset's own site. */
-function groupForAsset(groups: Row[], asset: Row): Row | null {
+export function groupForAsset(groups: Row[], asset: Row): Row | null {
   for (const ref of [text(asset.configGroup), text(asset.configurationGroup)].filter(Boolean)) {
     const byId = groups.find((group) => same(group.id, ref));
     if (byId) return byId;
