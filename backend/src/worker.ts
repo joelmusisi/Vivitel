@@ -14152,7 +14152,8 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             params.delete("viviThin");
             upstreamPath = `${pathOnly}?${params.toString()}`;
             // A group report is narrowed per caller, so it is never shared between them.
-            routeCacheKey = `${upstreamPath}|${routeThinMax}${held && params.has("groupId") ? `|${[...held].sort((a, b) => a - b).join(",")}` : ""}`;
+            const vehicles = held && params.has("groupId") ? Array.from(held as Set<number>).sort((a, b) => a - b).join(",") : "";
+            routeCacheKey = `${upstreamPath}|${routeThinMax}|${vehicles}`;
             const hit = traccarRouteCache.get(routeCacheKey);
             if (hit && Date.now() - hit.at < 60_000) return json(hit.body, { status: 200 });
           }
