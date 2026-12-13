@@ -279,6 +279,11 @@ describe("walls between customers", { timeout: 120_000 }, () => {
     expect((await traccar("ada", "/devices")).body.map((d: any) => d.id)).toEqual([1]);
     expect((await traccar("ada", "/positions")).body.map((p: any) => p.deviceId)).toEqual([1]);
     expect((await traccar("ada", "/reports/summary?groupId=1")).body.map((r: any) => r.deviceId)).toEqual([1]);
+    // The short cache for thinned routes must not hand one customer's group report to the next.
+    for (const [who, id] of [["ada", 1], ["bob", 2], ["ada", 1]] as const) {
+      const route = await traccar(who, "/reports/route?groupId=1&viviThin=100");
+      expect(route.body.map((r: any) => r.deviceId), who).toEqual([id]);
+    }
     expect((await traccar("ada", "/devices", { tenant: people.bob.tenant })).body).toEqual([]);
     expect((await traccar("ada", "/devices", { tenant: "" })).body.map((d: any) => d.id)).toEqual([1]);
     const admin = await call("/api/traccar/live", { key: API_KEY });

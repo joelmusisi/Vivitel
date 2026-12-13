@@ -14151,7 +14151,8 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             routeThinMax = Math.max(0, Math.min(10_000, Math.floor(Number(params.get("viviThin")) || 0)));
             params.delete("viviThin");
             upstreamPath = `${pathOnly}?${params.toString()}`;
-            routeCacheKey = `${upstreamPath}|${routeThinMax}`;
+            // A group report is narrowed per caller, so it is never shared between them.
+            routeCacheKey = `${upstreamPath}|${routeThinMax}${held && params.has("groupId") ? `|${[...held].sort((a, b) => a - b).join(",")}` : ""}`;
             const hit = traccarRouteCache.get(routeCacheKey);
             if (hit && Date.now() - hit.at < 60_000) return json(hit.body, { status: 200 });
           }
