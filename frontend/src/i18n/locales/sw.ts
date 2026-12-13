@@ -149,7 +149,7 @@ const sw: Messages = {
   // Navigation
   "FLEET OVERVIEW": "MUHTASARI WA MAGARI",
   "SUPPORT CENTRE": "KITUO CHA USAIDIZI",
-  "Command Center": "Kituo cha amri",
+  "Central Support": "Usaidizi Mkuu",
   "ACTIVITY TIMELINE": "RATIBA YA SHUGHULI",
   "Trip Timeline": "Ratiba ya safari",
   "DRIVER COACHING": "MAFUNZO YA MADEREVA",

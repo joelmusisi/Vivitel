@@ -149,7 +149,7 @@ const es: Messages = {
   // Navigation
   "FLEET OVERVIEW": "RESUMEN DE LA FLOTA",
   "SUPPORT CENTRE": "CENTRO DE SOPORTE",
-  "Command Center": "Centro de mando",
+  "Central Support": "Soporte central",
   "ACTIVITY TIMELINE": "CRONOLOGÍA DE ACTIVIDAD",
   "Trip Timeline": "Cronología de viajes",
   "DRIVER COACHING": "FORMACIÓN DE CONDUCTORES",

@@ -149,7 +149,7 @@ const nl: Messages = {
   // Navigation
   "FLEET OVERVIEW": "VLOOTOVERZICHT",
   "SUPPORT CENTRE": "SUPPORTCENTRUM",
-  "Command Center": "Commandocentrum",
+  "Central Support": "Centrale support",
   "ACTIVITY TIMELINE": "ACTIVITEITENTIJDLIJN",
   "Trip Timeline": "Ritten-tijdlijn",
   "DRIVER COACHING": "CHAUFFEURSCOACHING",
