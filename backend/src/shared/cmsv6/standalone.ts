@@ -18,6 +18,15 @@ export function isCmsv6StandaloneAssetRecord(asset: unknown): boolean {
   return mode === "yes" || mode === "true" || mode === "1" || text(row.id).toLowerCase().startsWith("cms808:");
 }
 
+export const PAIRED_808 = "808";
+
+/** The 808 camera beside a tracker (Video Telematics), or "". The asset itself stays on its tracker platform. */
+export function paired808DeviceId(asset: unknown): string {
+  const row = (asset ?? {}) as Record<string, unknown>;
+  const serial = text(row.cameraSerial);
+  return row.videoPlatform === PAIRED_808 && serial && serial === text(row.videoDeviceSerial) ? serial : "";
+}
+
 /**
  * Comparison key for a CMSV6 / JT808 device ID. CMSV6 shows MR700 IDs as 12 digits
  * (e.g. 020262202629) while the JT808 header BCD decoder drops leading zeros, and
@@ -130,12 +139,12 @@ export function cmsv6StoredConfigEnabled(raw: string | null | undefined): boolea
 
 /**
  * An asset saved as a Standalone camera is what puts its site on CMSV6, with no separate
- * switch to find. Only standalone assets count: a site of trackers stays out of CMSV6.
+ * switch to find, and so does an 808 camera beside a tracker. A site of trackers stays out of CMSV6.
  */
 export function cmsv6SiteHasStandaloneCamera(assets: unknown, site: string): boolean {
   if (!site || !Array.isArray(assets)) return false;
   return assets.some(
-    (asset) => isCmsv6StandaloneAssetRecord(asset) && sitesMatch((asset as Record<string, unknown>).site, site)
+    (asset) => (isCmsv6StandaloneAssetRecord(asset) || Boolean(paired808DeviceId(asset))) && sitesMatch((asset as Record<string, unknown>).site, site)
   );
 }
 

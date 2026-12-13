@@ -40,6 +40,7 @@ import {
 import { alertSelectionAllows, bindingCoversSiteEvent, libraryNotificationIsAvailable } from "./siteNotificationScope";
 import { resolveUserAlertDeliveryFromParameters } from "./notificationAlertDelivery";
 import { locationRulesForEvent } from "./locationAlertRules";
+import { pairedCamera, recordsVideo } from "./trackerax/pairedCamera";
 import {
   alertDedupeKey,
   appendInAppAlert,
@@ -101,7 +102,14 @@ function readBindingEmailRecipients(binding: DeviceAlertBinding): AlertRecipient
     .filter((row) => String(row.email ?? "").includes("@"));
 }
 
-async function loadDeviceAlertBindings(env: UserAlertDispatchEnv, tenantId: string): Promise<DeviceAlertBinding[]> {
+/** Whether any vehicle of the customer has a camera beside its tracker. */
+async function hasPairedCameras(env: UserAlertDispatchEnv, tenantId: string): Promise<boolean> {
+  const found = await env.VIVI_D1.prepare(`SELECT id FROM assets WHERE tenant_id = ?1 AND data LIKE '%"videoDeviceId":"%' LIMIT 1`).bind(tenantId).all();
+  return Boolean(found.results?.length);
+}
+
+/** Every notification binding of the customer. */
+async function loadNotificationBindings(env: UserAlertDispatchEnv, tenantId: string): Promise<DeviceAlertBinding[]> {
   const result = await env.VIVI_D1.prepare(
     "SELECT data FROM bindings WHERE tenant_id = ?1 AND type = ?2 ORDER BY updated_at DESC"
   )
@@ -111,8 +119,7 @@ async function loadDeviceAlertBindings(env: UserAlertDispatchEnv, tenantId: stri
   const bindings: DeviceAlertBinding[] = [];
   for (const row of result.results ?? []) {
     try {
-      const parsed = JSON.parse(String(row.data ?? "{}")) as DeviceAlertBinding;
-      if (isDeviceAlertBinding(parsed)) bindings.push(parsed);
+      bindings.push(JSON.parse(String(row.data ?? "{}")) as DeviceAlertBinding);
     } catch {
       // ignore malformed rows
     }
@@ -283,7 +290,7 @@ export async function dispatchDeviceAlertEmailsForTraccarEvent(
   env: UserAlertDispatchEnv,
   input: {
     tenantId: string;
-    traccarEvent: { id?: number; type?: string; eventTime?: string; deviceId?: number; attributes?: Record<string, unknown> };
+    traccarEvent: { id?: number; type?: string; eventTime?: string; deviceId?: number; positionId?: number; attributes?: Record<string, unknown> };
     notificationName?: string;
     rules?: ViviNotificationRule[];
     /** Fired by Vivitel's own rule evaluation (ServerAlertEngine) or the Streamax platform, not by a Traccar event. */
@@ -306,8 +313,11 @@ export async function dispatchDeviceAlertEmailsForTraccarEvent(
     if (alreadySent) return { dispatched: false, emailed: 0, reason: "already sent to the people added on this alert" };
   }
 
-  const bindings = await loadDeviceAlertBindings(env, tenantId);
-  if (!bindings.length) return { dispatched: false, emailed: 0, reason: "no device alerts" };
+  const allBindings = await loadNotificationBindings(env, tenantId);
+  const bindings = allBindings.filter(isDeviceAlertBinding);
+  // A video is recorded for a notification even when nobody is told about it.
+  const films = input.serverRule !== true && Boolean(env.recordAlertVideo) && allBindings.length > 0 && (await hasPairedCameras(env, tenantId).catch(() => false));
+  if (!bindings.length && !films) return { dispatched: false, emailed: 0, reason: "no device alerts" };
 
   const deviceResp = input.device ? null : await traccarFetch(env, `/api/devices?id=${encodeURIComponent(String(deviceId))}`);
   const device: Record<string, unknown> | null =
@@ -367,6 +377,31 @@ export async function dispatchDeviceAlertEmailsForTraccarEvent(
     );
   };
 
+  const eventNamesItself = Boolean(String(attrs.alarm ?? attrs.description ?? "").trim());
+  const isGeofence = eventType === "geofenceEnter" || eventType === "geofenceExit";
+
+  // Vivi's own rules ask for their video themselves.
+  for (const asset of films ? assets.filter((row) => pairedCamera(row)) : []) {
+    const assetSite = String(asset.site ?? "").trim();
+    const library = libraryBySite.get(assetSite) ?? [];
+    const recorded = namesForSite(assetSite).flatMap((name) => {
+      const row = library.find((item) => String(item.description ?? "").trim().toLowerCase() === name.toLowerCase());
+      const wanted = row && recordsVideo(row) && libraryNotificationIsAvailable(library, name) && allBindings.some((binding) => bindingCoversSiteEvent(binding, name, assetSite));
+      return wanted ? [{ name, row }] : [];
+    });
+    // The same rule as for emails: an event that fits several notifications is not given one of their names.
+    if (!recorded.length || (recorded.length > 1 && !eventNamesItself && !isGeofence)) continue;
+    // Where the vehicle was at the event; its latest position may already be somewhere else.
+    const positionId = Number(input.traccarEvent.positionId);
+    const found = positionId > 0 ? await traccarFetch(env, `/api/positions?id=${positionId}`).catch(() => null) : null;
+    const position = Array.isArray(found?.body) ? (found!.body[0] as Record<string, unknown> | undefined) : undefined;
+    for (const { name, row } of recorded) {
+      await env
+        .recordAlertVideo!({ tenantId, asset, name, row, atMs: Date.parse(eventTime), position })
+        .catch((error) => console.warn("Alert video failed:", name, error));
+    }
+  }
+
   const matches = (assets.length ? assets : []).flatMap((asset) => {
     const assetSite = String(asset.site ?? "").trim();
     const assetLabel = String(
@@ -385,8 +420,6 @@ export async function dispatchDeviceAlertEmailsForTraccarEvent(
   // Several thresholds of one type (e.g. two speed alerts) cannot be told apart from an
   // unnamed event; do not email under the wrong alert's name.
   const matchedNames = new Set(matches.map((match) => match.notificationName.toLowerCase()));
-  const eventNamesItself = Boolean(String(attrs.alarm ?? attrs.description ?? "").trim());
-  const isGeofence = eventType === "geofenceEnter" || eventType === "geofenceExit";
   const allLocationAlerts = [...matchedNames].every((name) => locationAlertByName.has(name));
   if (matchedNames.size > 1 && !eventNamesItself && !isGeofence && !allLocationAlerts) {
     console.warn("Device alert skipped: event matches several alerts", { tenantId, eventType, names: [...matchedNames] });

@@ -26,6 +26,7 @@ const DEVICE_TRACE_FIELDS = [
   "cameraPositioningProtocol",
   "cameraVideoProtocol",
   "cameraSerial",
+  "bluetoothSerial",
   "cameraStatus",
   "cameraFirmware",
   "cameraChannelsSelected",

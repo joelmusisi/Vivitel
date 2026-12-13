@@ -1,4 +1,4 @@
-import { liveChannelFor } from "../utils/streamaxChannel";
+import { hasStreamaxCamera, liveChannelFor, paired808Camera } from "../utils/streamaxChannel";
 import { requestAssetVideo } from "../utils/cameraClips";
 import { showToast } from "../utils/toast";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -236,7 +236,8 @@ const extractChannelLabels = (row: Record<string, unknown>) => {
 
 const isCommissionedAsset = (asset: Record<string, unknown>) => {
   // A camera linked to its Streamax device is set up on the platform, with or without a configuration group.
-  if (String(asset.devicePlatform ?? "").trim() === "streamax" && isNonEmptyValue(asset.platformDeviceId)) return true;
+  if (paired808Camera(asset)) return true;
+  if (hasStreamaxCamera(asset) && isNonEmptyValue(asset.platformDeviceId || asset.videoDeviceId)) return true;
   const hasConfigGroup = isNonEmptyValue(asset.configGroup ?? asset.configurationGroup);
   return hasConfigGroup && hasAttachedCamera(asset);
 };
@@ -383,14 +384,14 @@ const toStreamAsset = (asset: Record<string, unknown>): StreamAsset | null => {
       ).filter(Boolean)
     : [];
   const channelCount = Math.max(
-    isStandaloneAsset(asset) ? (isCms808Server() ? 1 : STANDALONE_CAMERA_COLUMNS) : 0,
+    isStandaloneAsset(asset) || paired808Camera(asset) ? (isCms808Server() ? 1 : STANDALONE_CAMERA_COLUMNS) : 0,
     resolveChannelCount(asset),
     derivedLabels.length
   );
   if (channelCount < 1) return null;
 
   // Off ZA, standalone cameras on a CMSV6 site stream from the CMSV6 player by device ID.
-  const cmsv6Device = cms808HierarchyActive() ? standaloneCameraId(asset) : "";
+  const cmsv6Device = paired808Camera(asset) || (cms808HierarchyActive() ? standaloneCameraId(asset) : "");
   return {
     id: String(asset.id ?? asset.assetId ?? asset.registration ?? asset.assetDescription ?? Math.random()),
     streamId: cmsv6Device
@@ -404,7 +405,7 @@ const toStreamAsset = (asset: Record<string, unknown>): StreamAsset | null => {
     liveEnabled: Boolean(asset.aiDevice ?? asset.isAiDevice ?? true),
     source: "asset",
     cameraId: cmsv6Device || String(asset.cameraSerial ?? asset.cameraId ?? asset.devIdno ?? "").trim() || undefined,
-    streamax: asset.devicePlatform === "streamax"
+    streamax: hasStreamaxCamera(asset)
   };
 };
 

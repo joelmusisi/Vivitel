@@ -80,6 +80,12 @@ describe("CMSV6 site isolation", () => {
     expect(scope.deviceIds.has("53020000769")).toBe(false);
   });
 
+  it("adds the 808 camera beside a tracker by its serial number, not the tracker's IMEI", () => {
+    const truck = { id: "t", standaloneMode: "no", imei: "356307042441013", site: "Riham Demo", cameraSerial: "0530200011", videoPlatform: "808", videoDeviceSerial: "0530200011" };
+    expect([...buildCmsv6DeviceScope([truck], "Riham Demo").deviceIds]).toEqual(["530200011"]);
+    expect(buildCmsv6DeviceScope([{ ...truck, videoPlatform: "streamax" }], "Riham Demo").deviceIds.size).toBe(0);
+  });
+
   it("gives two sites on one CMSV6 account only their own vehicles", async () => {
     installPlatform();
     const riham = await request("Riham Demo", "/cmsv6/vehicles");

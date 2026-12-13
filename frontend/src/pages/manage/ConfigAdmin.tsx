@@ -53,7 +53,7 @@ import {
   loadScopedFromApi
 } from "../../utils/scopeStorage";
 import { loadSharedAdminRows, saveSharedAdminRows } from "../../utils/sharedRecords";
-import { readStoredSelectionScope } from "../../utils/selectionScope";
+import { HIERARCHY_CHANGED_EVENT, readStoredSelectionScope } from "../../utils/selectionScope";
 import {
   filterOutMockConfigurationGroups,
   isMockConfigurationGroup,
@@ -1058,7 +1058,11 @@ export default function ConfigAdmin() {
       void loadSiteOptions();
     };
     window.addEventListener("vivi:orgchange", handleOrgChange);
-    return () => window.removeEventListener("vivi:orgchange", handleOrgChange);
+    window.addEventListener(HIERARCHY_CHANGED_EVENT, handleOrgChange);
+    return () => {
+      window.removeEventListener("vivi:orgchange", handleOrgChange);
+      window.removeEventListener(HIERARCHY_CHANGED_EVENT, handleOrgChange);
+    };
   }, [location.pathname]);
 
   useEffect(() => {

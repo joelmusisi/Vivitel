@@ -99,6 +99,27 @@ export const readStoredSelectionScope = (): StoredSelectionScope => {
   };
 };
 
+/** Sent when the loaded dealer / organisation / database / site tree changed, for example after a site was added. */
+export const HIERARCHY_CHANGED_EVENT = "vivi:hierarchychange";
+
+type SiteTree = Array<{ organisations?: Array<{ databases?: Array<{ id?: unknown; name?: unknown; sites?: Array<{ name?: unknown }> }> }> }>;
+
+/** Every site of one database, for dropdowns that choose a site. Goes by name only while the database id is unknown. */
+export function databaseSiteNames(tree: unknown, database: { id?: unknown; name?: unknown }): string[] {
+  const key = (value: unknown) => String(value ?? "").trim().toLowerCase();
+  const field = key(database.id) ? "id" : "name";
+  const wanted = key(database[field]);
+  if (!wanted || !Array.isArray(tree)) return [];
+  const names = (tree as SiteTree)
+    .flatMap((dealer) => dealer?.organisations ?? [])
+    .flatMap((org) => org?.databases ?? [])
+    .filter((db) => key(db?.[field]) === wanted)
+    .flatMap((db) => db?.sites ?? [])
+    .map((site) => String(site?.name ?? "").trim())
+    .filter(Boolean);
+  return Array.from(new Set(names));
+}
+
 export type ScopeNaming = {
   scope: string;
   dealer: string;

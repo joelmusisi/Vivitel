@@ -1,3 +1,4 @@
+import { paired808Camera } from "./streamaxChannel";
 import {
   callCmsv6,
   connectCmsv6Sso,
@@ -2276,7 +2277,8 @@ export function planCmsv6Import(vehicles: Cmsv6PlatformVehicle[], siteAssets: Re
       [row.cameraSerial, row.imei, row.devIdno, row.registration].some((value) => deviceKey(value) === key)
     );
     if (asset) {
-      if (isCmsv6StandaloneAsset(asset) && deviceKey(asset.cameraSerial) === key) {
+      // A camera beside a tracker (Video Telematics) is linked too: "standalone" would take the tracker off Traccar.
+      if ((isCmsv6StandaloneAsset(asset) || paired808Camera(asset)) && deviceKey(asset.cameraSerial) === key) {
         plan.skipped.push({ vehicle, reason: "already-linked" });
         continue;
       }

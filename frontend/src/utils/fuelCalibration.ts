@@ -18,7 +18,10 @@ const parseFinite = (value: unknown): number | undefined => {
   return Number.isFinite(parsed) ? parsed : undefined;
 };
 
-export const normalizeFuelCalibration = (value: unknown): FuelCalibrationPoint[] => {
+/** `signed`: charts of temperatures, which may be below zero. */
+export type CalibrationOptions = { signed?: boolean };
+
+export const normalizeFuelCalibration = (value: unknown, options: CalibrationOptions = {}): FuelCalibrationPoint[] => {
   let rows: unknown[] = [];
   if (typeof value === "string") {
     const trimmed = value.trim();
@@ -40,7 +43,7 @@ export const normalizeFuelCalibration = (value: unknown): FuelCalibrationPoint[]
     const record = row as Record<string, unknown>;
     const mv = parseFinite(record.mv ?? record.voltage ?? record.millivolts);
     const liters = parseFinite(record.liters ?? record.litres ?? record.l);
-    if (typeof mv !== "number" || typeof liters !== "number" || mv < 0 || liters < 0) continue;
+    if (typeof mv !== "number" || typeof liters !== "number" || (!options.signed && (mv < 0 || liters < 0))) continue;
     const key = `${mv}:${liters}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -49,8 +52,8 @@ export const normalizeFuelCalibration = (value: unknown): FuelCalibrationPoint[]
   return points.sort((a, b) => a.mv - b.mv || a.liters - b.liters);
 };
 
-export const hasUsableFuelCalibration = (value: unknown): boolean =>
-  normalizeFuelCalibration(value).length >= 2;
+export const hasUsableFuelCalibration = (value: unknown, options?: CalibrationOptions): boolean =>
+  normalizeFuelCalibration(value, options).length >= 2;
 
 const draftPointFromRecord = (row: Record<string, unknown>): FuelCalibrationDraftPoint => {
   const mvRaw = row.mv ?? row.voltage ?? row.millivolts;
@@ -101,10 +104,11 @@ export const serializeFuelCalibration = (value: unknown): string => {
 
 export const interpolateFuelLitersFromCalibration = (
   millivolts: number,
-  value: unknown
+  value: unknown,
+  options?: CalibrationOptions
 ): number | undefined => {
   if (!Number.isFinite(millivolts)) return undefined;
-  const points = normalizeFuelCalibration(value);
+  const points = normalizeFuelCalibration(value, options);
   if (points.length < 2) return undefined;
   if (millivolts <= points[0].mv) return points[0].liters;
   const last = points[points.length - 1];
@@ -135,9 +139,9 @@ export const peakFuelCalibrationMv = (value: unknown): number | undefined => {
 };
 
 /** Piecewise-linear Traccar JEXL from calibration points. */
-export const buildFuelCalibrationJexlExpression = (voltageExpr: string, value: unknown): string => {
+export const buildFuelCalibrationJexlExpression = (voltageExpr: string, value: unknown, options?: CalibrationOptions): string => {
   const io = String(voltageExpr ?? "").trim();
-  const points = normalizeFuelCalibration(value);
+  const points = normalizeFuelCalibration(value, options);
   if (!io || points.length < 2) return "null";
 
   const last = points[points.length - 1];
@@ -149,7 +153,7 @@ export const buildFuelCalibrationJexlExpression = (voltageExpr: string, value: u
     const segment =
       span <= 0
         ? String(from.liters)
-        : `(${from.liters} + ((${io} - ${from.mv}) * ${to.liters - from.liters}) / ${span})`;
+        : `(${from.liters} + ((${io} - ${from.mv < 0 ? `(${from.mv})` : from.mv}) * ${to.liters - from.liters}) / ${span})`;
     if (index === 0) {
       body = `(${io} <= ${from.mv} ? ${from.liters} : (${io} < ${to.mv} ? ${segment} : ${body}))`;
     } else {

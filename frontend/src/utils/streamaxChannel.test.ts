@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { liveChannelFor } from "./streamaxChannel";
+import { hasStreamaxCamera, liveChannelFor, paired808Camera } from "./streamaxChannel";
+
+describe("camera beside a tracker", () => {
+  it("is read from the platform of its model, while the serial number is the linked one", () => {
+    const truck = { cameraSerial: "1234567890", videoDeviceSerial: "1234567890", videoPlatform: "808", videoDeviceId: "" };
+    expect([paired808Camera(truck), hasStreamaxCamera(truck)]).toEqual(["1234567890", false]);
+    expect(paired808Camera({ ...truck, cameraSerial: "1234567891" })).toBe("");
+    expect(paired808Camera({ ...truck, videoPlatform: "streamax", videoDeviceId: "42" })).toBe("");
+  });
+});
 
 describe("live video channel", () => {
   it("opens the view a Streamax button is named after", () => {

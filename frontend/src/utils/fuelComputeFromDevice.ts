@@ -8,6 +8,7 @@ import {
   type ParameterCatalogRow
 } from "./traccarAttributeMapper";
 import { mapTeltonikaAnalogInputFieldToJexl } from "../data/teltonikaAnalogInputs";
+import { isBluetoothInput } from "../data/bluetoothSensors";
 import {
   hasUsableFuelCalibration,
   normalizeFuelCalibration,
@@ -21,6 +22,8 @@ export type DeviceBindingLineLike = {
   connection?: string;
   parameter?: string;
   connected?: boolean;
+  /** What the sensor on the Bluetooth line measures. */
+  bluetoothSensorType?: string;
   /** Teltonika analogue input (IO1–IO15) used as voltage source for fuel formula. */
   analogInput?: string;
   analogMvMin?: string;
@@ -68,7 +71,7 @@ export function readFuelComputeSettingsFromNotification(
 
 export function resolveAnalogInputFromDeviceLine(line: DeviceBindingLineLike): string {
   const analog = String(line.analogInput ?? "").trim();
-  if (analog && mapTeltonikaAnalogInputFieldToJexl(analog)) return analog;
+  if (analog && (mapTeltonikaAnalogInputFieldToJexl(analog) || isBluetoothInput(analog))) return analog;
 
   const parameter = String(line.parameter ?? "").trim();
   if (parameter && mapTeltonikaAnalogInputFieldToJexl(parameter)) return parameter;
@@ -84,7 +87,10 @@ export function resolveAnalogInputFromDeviceLine(line: DeviceBindingLineLike): s
 export function resolveFuelAnalogLineFromDeviceBinding(
   binding?: DeviceBindingLike | null
 ): DeviceBindingLineLike | null {
-  const lines = Array.isArray(binding?.lines) ? binding!.lines! : [];
+  // A Bluetooth temperature or humidity sensor has a calibration too, but not of a tank.
+  const lines = (Array.isArray(binding?.lines) ? binding!.lines! : []).filter(
+    (line) => String(line.id ?? "").trim().toLowerCase() !== "bt" || line.bluetoothSensorType === "fuel"
+  );
   const usable = (line: DeviceBindingLineLike | undefined | null) =>
     Boolean(line && isLineConnected(line) && resolveAnalogInputFromDeviceLine(line));
 

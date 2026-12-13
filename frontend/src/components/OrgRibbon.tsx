@@ -15,6 +15,7 @@ import {
   addHierarchyOrganisation,
   addHierarchyDatabase,
   addHierarchySite,
+  refreshAuthMe,
   syncHierarchyTree,
   renameHierarchyItem,
   deleteHierarchyItem,
@@ -40,7 +41,7 @@ import {
 } from "../utils/hierarchyDisplay";
 import { filterDealerRowsForActiveRegion, isDemoHierarchyName, isLegacyFlatTenantId, isZaHierarchySiteName } from "../utils/regionHierarchy";
 import { readActiveRegion, readActiveRegionServer } from "../utils/regionServers";
-import { assetLabelsForHierarchySite, assetSiteMatchesHierarchySite, resolveAssetSiteName } from "../utils/selectionScope";
+import { assetLabelsForHierarchySite, assetSiteMatchesHierarchySite, HIERARCHY_CHANGED_EVENT, resolveAssetSiteName } from "../utils/selectionScope";
 import { groupSitesByFamily, parseViviSiteLabel } from "../utils/viviCategories";
 import {
   clearActiveAssetPrefs,
@@ -1676,6 +1677,8 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
     } catch {
       // ignore storage failures
     }
+    // Open pages list the sites of this tree in their dropdowns. They do not reload their data for it.
+    window.dispatchEvent(new Event(HIERARCHY_CHANGED_EVENT));
     if (!dealerRowsCommittedRef.current) {
       dealerRowsCommittedRef.current = true;
       return;
@@ -2241,6 +2244,9 @@ export function OrgRibbon({ hideRibbon = false }: { hideRibbon?: boolean }) {
     // Hierarchy mutations are server-authoritative only. Never invent local-only nodes.
     const hier = (apiResult as any)?.hierarchy;
     if (hier && Array.isArray(hier.dealers) && hier.dealers.length > 0) {
+      // An account limited to some sites gets its access to a new one on the server: without the new rights the
+      // filter below would hide it until the next sign-in.
+      if (!canHealSharedHierarchyTree()) await refreshAuthMe().catch(() => undefined);
       const groupErr = String((apiResult as any)?.traccarGroupError ?? "").trim();
       const gpsErr = String((apiResult as any)?.gpsIotError ?? "").trim();
       const warning = [groupErr ? `VIVI warning: ${groupErr}` : "", gpsErr ? `GPS IoT warning: ${gpsErr}` : ""].filter(Boolean).join("; ");
