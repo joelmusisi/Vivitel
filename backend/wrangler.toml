@@ -134,6 +134,11 @@ routes = [
 ]
 
 [vars]
+# Ada lives in Files. Secret: npx wrangler secret put ADA_APP_KEY
+ADA_CORE_URL = "https://app.filesusa.com"
+# Central Support: who may answer in the other apps from here (comma separated).
+# Secret, the same on all three apps: npx wrangler secret put CENTRAL_SUPPORT_SECRET
+CENTRAL_SUPPORT_AGENTS = "kizzajamesmusis@gmail.com"
 APP_NAME = "Vivi telematics API"
 MAIL_FROM = "no-reply@vivitelematics.ca"
 MAIL_FROM_NAME = "Vivi Telematics"

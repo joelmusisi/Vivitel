@@ -225,7 +225,7 @@ export default function FleetOverview() {
   ) : null;
   const desk = useSupportDesk(isSupportAgent);
   const deskPicker = desk.apps.length > 1 ? (
-    <select aria-label="Support page" value={desk.app} onChange={(event) => desk.choose(event.target.value)}>
+    <select className="support-desk-picker" aria-label="Support page" value={desk.app} onChange={(event) => desk.choose(event.target.value)}>
       {desk.apps.map((entry) => (
         <option key={entry.id} value={entry.id}>{entry.label}</option>
       ))}
