@@ -21,6 +21,7 @@ import {
   getTraccarLive
 } from "../../utils/api";
 import { readFuelInputMillivolts } from "../../utils/traccarFuel";
+import { cameraPlatformOf } from "../../utils/assetDeviceBinding";
 import { BLUETOOTH_SENSORS, bluetoothInputNames, bluetoothSensorType } from "../../data/bluetoothSensors";
 import { bluetoothLineOf, bluetoothLineProblem } from "../../utils/bluetoothSensorAttribute";
 import { isDatabaseTenant, subscribeScopeChange } from "../../utils/tenantContext";
@@ -163,6 +164,8 @@ type DeviceBindingLine = {
   rpmScale?: string;
   /** What the Bluetooth sensor measures. Its serial number is entered per asset. */
   bluetoothSensorType?: string;
+  /** Camera of the Video Telematics line. The server chooses its platform by this model. */
+  cameraModel?: string;
   /** @deprecated Serial numbers are on the asset now; kept for stored bindings. */
   bluetoothTraccarDeviceId?: string;
   bluetoothTraccarDeviceName?: string;
@@ -1866,6 +1869,11 @@ export default function Bindings() {
       showToast(bluetoothProblem, "error");
       return;
     }
+    const videoLine = resolveDeviceBindingLines(draft.lines).find((line) => line.id === VIDEO_LINE_ID);
+    if (videoLine?.connected && !cameraPlatformOf(videoLine.cameraModel)) {
+      showToast("Video Telematics is on: choose the camera model.", "error");
+      return;
+    }
     const payload = anchorBindingToActiveSite(draft);
     if (!payload) {
       showToast("Select a site in the organisation ribbon before saving a device binding.", "error");
@@ -3011,6 +3019,7 @@ export default function Bindings() {
                                                   connection: "Not connected",
                                                   parameter: "",
                                                   ...(isAnalogSensorConfigLine(item.id) ? analogSensorClearPatch(item.id) : {}),
+                                                  ...(item.id === VIDEO_LINE_ID ? { cameraModel: "" } : {}),
                                                   ...(isBluetoothDeviceLine(item.id)
                                                     ? {
                                                         bluetoothTraccarDeviceId: "",
@@ -3119,6 +3128,22 @@ export default function Bindings() {
                                       />
                                     ) : null}
                                   </>
+                                ) : line.id === VIDEO_LINE_ID && line.connected ? (
+                                  <select
+                                    className="bindings-input"
+                                    aria-label="Camera model"
+                                    value={line.cameraModel ?? ""}
+                                    onChange={(event) => patchLine({ cameraModel: event.target.value })}
+                                  >
+                                    <option value="">Select camera model…</option>
+                                    {Array.from(new Set([...mobileDeviceTypeOptions, line.cameraModel ?? ""]))
+                                      .filter((name) => cameraPlatformOf(name))
+                                      .map((name) => (
+                                        <option key={name} value={name}>
+                                          {name}
+                                        </option>
+                                      ))}
+                                  </select>
                                 ) : isBluetoothDeviceLine(line.id) && line.connected ? (
                                   <>
                                     <select

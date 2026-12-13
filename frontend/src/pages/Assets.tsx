@@ -92,7 +92,7 @@ import {
   mergeCatalogOption
 } from "../utils/libraryCatalog";
 import { showToast } from "../utils/toast";
-import { deviceTypeForConfigurationGroup, fittedSerialProblem, fittedWithDevice, isStandaloneCameraDeviceType } from "../utils/assetDeviceBinding";
+import { cameraPlatformOf, deviceTypeForConfigurationGroup, fittedSerialProblem, fittedWithDevice, isStandaloneCameraDeviceType } from "../utils/assetDeviceBinding";
 import {
   beginSaving,
   endSavingDone,
@@ -105,7 +105,7 @@ import { AssetStatusDot } from "../components/AssetStatusDot";
 import { applyTraccarLiveSnapshotsToAssets, parseTimestampMs } from "../utils/traccarLive";
 import { overlayLivePositions, rememberLivePositions } from "../utils/assetLiveCache";
 import { extractAssetMovement, extractAssetSpeedKph, movementFromSpeedKph } from "../utils/assetTelemetryFields";
-import { imeisForSiteGroup, matchesStoredSiteSelection, missingDevicesForSite, normalizeSelectionText, readStoredSelectionScope, resolveAssetSiteName, type StoredSelectionScope } from "../utils/selectionScope";
+import { databaseSiteNames, HIERARCHY_CHANGED_EVENT, imeisForSiteGroup, matchesStoredSiteSelection, missingDevicesForSite, normalizeSelectionText, readStoredSelectionScope, resolveAssetSiteName, type StoredSelectionScope } from "../utils/selectionScope";
 import { hierarchyLabelsFromSelectedPath } from "../utils/traccarViviNaming";
 import { isSharedDemoDatabaseTenant } from "../utils/regionHierarchy";
 import { formatAssetDescription } from "../utils/hierarchyDisplay";
@@ -2014,44 +2014,12 @@ export default function Assets() {
     const sites = new Set<string>();
     const selection = readStoredSelectionScope();
 
-    // Only sites that belong to the active database.
-    for (const raw of selection.activeDbSites) {
-      const name = String(raw ?? "").trim();
-      if (name) sites.add(name);
-    }
-
-    if (sites.size === 0) {
-      const activeDbId = String(selection.activeDbId ?? "").trim().toLowerCase();
-      const activeDbName = String(activeDatabaseLabel ?? "").trim().toLowerCase();
-      const dealersRaw = window.localStorage.getItem("vivi.org.dealers");
-      if (dealersRaw) {
-        try {
-          const dealers = JSON.parse(dealersRaw);
-          if (Array.isArray(dealers)) {
-            for (const dealer of dealers) {
-              const orgs = Array.isArray(dealer?.organisations) ? dealer.organisations : [];
-              for (const org of orgs) {
-                const dbs = Array.isArray(org?.databases) ? org.databases : [];
-                for (const db of dbs) {
-                  const dbId = String(db?.id ?? "").trim().toLowerCase();
-                  const dbName = String(db?.name ?? "").trim().toLowerCase();
-                  const matchesDb =
-                    (activeDbId && dbId === activeDbId) ||
-                    (activeDbName && dbName === activeDbName);
-                  if (!matchesDb) continue;
-                  const s = Array.isArray(db?.sites) ? db.sites : [];
-                  for (const site of s) {
-                    const name = String(site?.name ?? "").trim();
-                    if (name) sites.add(name);
-                  }
-                }
-              }
-            }
-          }
-        } catch {
-          // ignore
-        }
-      }
+    // Every site of the active database. The selected site alone would hide the others, and every new one.
+    try {
+      const tree = JSON.parse(window.localStorage.getItem("vivi.org.dealers") ?? "[]");
+      for (const name of databaseSiteNames(tree, { id: selection.activeDbId, name: activeDatabaseLabel })) sites.add(name);
+    } catch {
+      // ignore
     }
 
     // Include sites already used by assets that belong to this database only.
@@ -2070,7 +2038,7 @@ export default function Assets() {
       }
     });
 
-    const activeSite = String(selection.activeSite ?? "").trim();
+    const activeSite = readActiveSiteName();
     if (activeSite && (sites.size === 0 || sites.has(activeSite))) sites.add(activeSite);
 
     return Array.from(sites).sort((a, b) => a.localeCompare(b));
@@ -2451,7 +2419,8 @@ export default function Assets() {
         setFormValues((current) => {
           if (current.site) return current;
           if (!sites.length) return current;
-          return { ...current, site: sites[0] };
+          const activeSite = readActiveSiteName();
+          return { ...current, site: sites.includes(activeSite) ? activeSite : sites[0] };
         });
       }
     };
@@ -2460,8 +2429,10 @@ export default function Assets() {
       refresh();
     };
     window.addEventListener("vivi:orgchange", onOrgChange);
+    window.addEventListener(HIERARCHY_CHANGED_EVENT, onOrgChange);
     return () => {
       window.removeEventListener("vivi:orgchange", onOrgChange);
+      window.removeEventListener(HIERARCHY_CHANGED_EVENT, onOrgChange);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showAddModal]);
@@ -3604,7 +3575,7 @@ export default function Assets() {
     const deviceType = deviceTypeForConfigurationGroup(context.groups, context.bindings, groupRef, site);
     const fitted = fittedWithDevice(context.groups, context.bindings, groupRef, site);
     const cameraItself = /streamax/i.test(deviceType) || isStandaloneCameraDeviceType(deviceType);
-    return { videoTelematics: fitted.videoTelematics && !cameraItself, bluetooth: fitted.bluetooth };
+    return { ...fitted, videoTelematics: fitted.videoTelematics && !cameraItself };
   };
 
   /** The serial number the binding asks for and this asset does not have yet. */
@@ -3614,7 +3585,7 @@ export default function Assets() {
     const standalone = String(row?.standaloneMode ?? "").trim().toLowerCase() === "yes";
     return fittedSerialProblem(
       { ...fitted, videoTelematics: fitted.videoTelematics && !standalone },
-      { streamax: row?.cameraSerial, bluetooth: row?.bluetoothSerial }
+      { camera: row?.cameraSerial, bluetooth: row?.bluetoothSerial }
     );
   };
 
@@ -4042,7 +4013,7 @@ export default function Assets() {
       }
       const bluetoothSerial = get(r, "bluetoothSerial") || get(r, "Bluetooth serial");
       const serialProblem = imei
-        ? fittedSerialProblem(fittedWith(configurationGroup, context, get(r, "site") || readActiveSiteName()), { streamax: cameraSerial, bluetooth: bluetoothSerial })
+        ? fittedSerialProblem(fittedWith(configurationGroup, context, get(r, "site") || readActiveSiteName()), { camera: cameraSerial, bluetooth: bluetoothSerial })
         : null;
       if (serialProblem) {
         missingSerials.push(`${registration || imei}: ${serialProblem.error}`);
@@ -6637,12 +6608,12 @@ export default function Assets() {
                       const cameraLabel = [row.camera, row.cameraModel].map((value) => String(value ?? "").trim()).filter(Boolean).join(" ");
                       const fitted = fittedWith(formValues.configurationGroup);
                       const videoTelematics = fitted.videoTelematics && !standalone;
-                      const streamaxError =
-                        (deviceIdentityErrors.cameraSerial && "This Streamax serial number is already used by another asset.") ||
-                        fittedSerialProblem({ videoTelematics, bluetooth: false }, { streamax: cameraSerial, bluetooth: "" })?.error;
+                      const cameraSerialError =
+                        (deviceIdentityErrors.cameraSerial && "This camera serial number is already used by another asset.") ||
+                        fittedSerialProblem({ ...fitted, videoTelematics, bluetooth: false }, { camera: cameraSerial, bluetooth: "" })?.error;
                       const bluetoothError = fittedSerialProblem(
-                        { videoTelematics: false, bluetooth: fitted.bluetooth },
-                        { streamax: "", bluetooth: row.bluetoothSerial }
+                        { ...fitted, videoTelematics: false },
+                        { camera: "", bluetooth: row.bluetoothSerial }
                       )?.error;
                       const setSerial = (field: "cameraSerial" | "bluetoothSerial", value: string) => {
                         setMobileDeviceRows((current) => [{ ...(current[0] ?? createEmptyMobileDeviceRow()), [field]: value }, ...current.slice(1)]);
@@ -6800,12 +6771,16 @@ export default function Assets() {
                             <section className="assets-mobile-card" aria-labelledby="assets-mobile-video-title">
                               <h3 id="assets-mobile-video-title" className="assets-mobile-card__title">Video Telematics</h3>
                               <p className="assets-mobile-card__hint">
-                                Details of the Streamax camera installed in the asset
+                                Details of the camera installed in the asset
                               </p>
                               <div className="assets-mobile-card__grid">
                                 <label className="assets-mobile-field">
+                                  <span>Camera model</span>
+                                  <input type="text" value={fitted.cameraModel} placeholder="Not chosen in the device binding" readOnly disabled />
+                                </label>
+                                <label className="assets-mobile-field">
                                   <span>
-                                    Streamax serial number <em aria-hidden="true">*</em>
+                                    {cameraPlatformOf(fitted.cameraModel) === "808" ? "Camera" : "Streamax"} serial number <em aria-hidden="true">*</em>
                                   </span>
                                   <input
                                     type="text"
@@ -6813,11 +6788,11 @@ export default function Assets() {
                                     minLength={10}
                                     placeholder="At least 10 digits"
                                     aria-required="true"
-                                    aria-invalid={Boolean(streamaxError)}
-                                    className={streamaxError ? "is-invalid" : undefined}
+                                    aria-invalid={Boolean(cameraSerialError)}
+                                    className={cameraSerialError ? "is-invalid" : undefined}
                                     onChange={(event) => setSerial("cameraSerial", event.target.value.trim())}
                                   />
-                                  {streamaxError ? <small className="assets-mobile-field__error">{streamaxError}</small> : null}
+                                  {cameraSerialError ? <small className="assets-mobile-field__error">{cameraSerialError}</small> : null}
                                 </label>
                               </div>
                             </section>

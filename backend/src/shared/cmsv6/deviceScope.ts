@@ -1,11 +1,11 @@
 import { siteScopesMatch } from "../scopeIsolation";
-import { isCmsv6StandaloneAssetRecord, normalizeCmsv6DeviceId } from "./standalone";
+import { isCmsv6StandaloneAssetRecord, normalizeCmsv6DeviceId, paired808DeviceId } from "./standalone";
 
 /**
  * Site isolation for CMSV6 (off the ZA server).
  *
  * One CMSV6 login can see every company and device under it, so a site's own scope is
- * the standalone assets of that tenant + site. Every list is filtered to it and every
+ * the standalone assets of that tenant + site, and the 808 cameras beside its trackers. Every list is filtered to it and every
  * request that names a device or plate outside it is refused with 403.
  */
 
@@ -22,9 +22,12 @@ export function buildCmsv6DeviceScope(assets: Array<Record<string, unknown>>, si
   const scope: Cmsv6DeviceScope = { deviceIds: new Set(), plates: new Set() };
   if (!text(site)) return scope;
   for (const asset of Array.isArray(assets) ? assets : []) {
-    if (!asset || !isCmsv6StandaloneAssetRecord(asset)) continue;
+    const standalone = Boolean(asset) && isCmsv6StandaloneAssetRecord(asset);
+    const beside = standalone ? "" : paired808DeviceId(asset);
+    if (!standalone && !beside) continue;
     if (!siteScopesMatch(text(asset.site), site)) continue;
-    for (const raw of [asset.cameraSerial, asset.devIdno, asset.imei]) {
+    // A tracker's own IMEI is not an 808 device.
+    for (const raw of standalone ? [asset.cameraSerial, asset.devIdno, asset.imei] : [beside]) {
       const id = normalizeCmsv6DeviceId(raw);
       if (id) scope.deviceIds.add(id);
     }

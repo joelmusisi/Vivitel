@@ -51,25 +51,37 @@ export function fittedWithDevice(
   deviceBindings: DeviceBindingLike[],
   groupRef: unknown,
   site = ""
-): { videoTelematics: boolean; bluetooth: boolean } {
+): Fitted {
   const lines = bindingForConfigurationGroup(groups, deviceBindings, groupRef, site)?.lines;
   const on = (id: string) =>
-    Array.isArray(lines) && lines.some((line) => key((line as { id?: unknown })?.id) === id && (line as { connected?: unknown }).connected === true);
-  return { videoTelematics: on("video"), bluetooth: on("bt") };
+    (Array.isArray(lines) ? (lines as Array<{ id?: unknown; connected?: unknown; cameraModel?: unknown }>) : []).find(
+      (line) => key(line?.id) === id && line.connected === true
+    );
+  return { videoTelematics: Boolean(on("video")), cameraModel: text(on("video")?.cameraModel), bluetooth: Boolean(on("bt")) };
 }
 
-export const isStreamaxSerial = (value: unknown) => /^[a-z0-9]{10,}$/i.test(text(value));
+export type Fitted = { videoTelematics: boolean; cameraModel: string; bluetooth: boolean };
+
+/** Which side a camera model is commissioned on (the server decides by the same names), or null when it is no such camera. */
+export function cameraPlatformOf(model: unknown): "streamax" | "808" | null {
+  const name = text(model);
+  if (/\bstreamax\b|^ad[\s-]?plus\b/i.test(name)) return "streamax";
+  return /\bvivi\s?vision\b/i.test(name) ? "808" : null;
+}
 
 /** The first serial number that is missing or wrong on the Mobile device page, with what to say about it. */
 export function fittedSerialProblem(
-  fitted: { videoTelematics: boolean; bluetooth: boolean },
-  serials: { streamax: unknown; bluetooth: unknown }
+  fitted: Fitted,
+  serials: { camera: unknown; bluetooth: unknown }
 ): { field: "cameraSerial" | "bluetoothSerial"; error: string } | null {
-  if (fitted.videoTelematics && !isStreamaxSerial(serials.streamax)) {
-    return {
-      field: "cameraSerial",
-      error: text(serials.streamax) ? "The Streamax serial number needs at least 10 digits." : "Video Telematics is on: enter the Streamax serial number."
-    };
+  if (fitted.videoTelematics) {
+    const platform = cameraPlatformOf(fitted.cameraModel);
+    const serial = text(serials.camera);
+    if (!platform) return { field: "cameraSerial", error: "Choose the camera model on the Video Telematics line of the device binding first." };
+    if (!serial) return { field: "cameraSerial", error: "Video Telematics is on: enter the camera serial number." };
+    // 808 cameras are known by a number only; a Streamax serial number may have letters.
+    if (platform === "808" && /\D/.test(serial)) return { field: "cameraSerial", error: "The serial number of this camera has digits only." };
+    if (!/^[a-z0-9]{10,}$/i.test(serial)) return { field: "cameraSerial", error: "The camera serial number needs at least 10 digits." };
   }
   if (fitted.bluetooth && !text(serials.bluetooth)) {
     return { field: "bluetoothSerial", error: "Bluetooth is on: enter the Bluetooth device serial number." };

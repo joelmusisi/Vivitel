@@ -8,7 +8,7 @@ import type { AlertVideoRequest } from "../userAlertDispatch";
 import { planStreamaxCleanup } from "./cleanup";
 import { clipStore, type Clip } from "./clips";
 import { galleryClips, isKeptClip, isWantedClip } from "./clipViews";
-import { isStreamaxSerial, pairedCamera, trackerClips, videoTelematicsOn } from "./pairedCamera";
+import { isCameraSerial, pairedCamera, trackerClips, videoCameraOf, videoTelematicsOn } from "./pairedCamera";
 import { API_KEY, TRACCAR_ORIGIN, runWorker, type OutgoingCall, type WorkerRunOptions } from "./workerTestSupport";
 
 /** A tracker on Traccar with a Streamax camera beside it. */
@@ -21,12 +21,19 @@ const truck = (extra = {}) => ({ id: "truck-1", registration: "ABC 123", imei: I
 const harsh = { description: "Harsh braking", availability: "Available", notificationVideo: { enabled: true, views: ["Road", "In Cab"] } };
 /** Raised by Traccar itself; harsh braking is a rule of Vivi. */
 const ignition = { ...harsh, description: "Ignition On" };
-const binding = (on: boolean) => ({ id: "b", name: "b", site: "Depot", deviceType: "FMB130", lines: [{ id: "video", connected: on }] });
+const binding = (on: boolean, cameraModel = "Streamax AD Plus") => ({ id: "b", name: "b", site: "Depot", deviceType: "FMB130", lines: [{ id: "video", connected: on, cameraModel }] });
 
 describe("the Video Telematics switch and serial number", () => {
   it("reads the switch, not the old SP line, and wants at least 10 digits", () => {
     expect([videoTelematicsOn(binding(true)), videoTelematicsOn(binding(false)), videoTelematicsOn({ lines: [{ id: "sp", connected: true }] }), videoTelematicsOn(null)]).toEqual([true, false, false, false]);
-    expect(["123456789", "1234567890", "00F10118FE", "12345 67890", ""].map(isStreamaxSerial)).toEqual([false, true, true, false, false]);
+    expect(["123456789", "1234567890", "00F10118FE", "12345 67890", ""].map((serial) => isCameraSerial(serial, "streamax"))).toEqual([false, true, true, false, false]);
+    expect(["1234567890", "00F10118FE"].map((serial) => isCameraSerial(serial, "808"))).toEqual([true, false]);
+  });
+
+  it("finds the platform by the camera model of the switched-on line", () => {
+    expect(videoCameraOf(binding(true))?.platform).toBe("streamax");
+    expect(videoCameraOf(binding(true, "VIVI Vision A1+"))).toEqual({ model: "VIVI Vision A1+", platform: "808" });
+    expect([videoCameraOf(binding(true, "")), videoCameraOf(binding(true, "FMB130")), videoCameraOf(binding(false))]).toEqual([null, null, null]);
   });
 
   it("ends the link when the serial number changed or the asset became a Streamax device", () => {
@@ -128,13 +135,13 @@ describe("through the Worker", () => {
     if (path === "/edit_device") return json({ status: 1 });
     return call.method === "POST" ? json({ status: 1 }) : undefined;
   };
-  const run = (options: Partial<WorkerRunOptions> & { path: string }, on = true) =>
+  const run = (options: Partial<WorkerRunOptions> & { path: string }, on = true, model?: string) =>
     runWorker(worker, {
       host: "us.vivitelematics.ca", headers: { "x-api-key": API_KEY, "x-tenant-id": "a:b:c" }, env, upstream: upstream(),
-      groups: [{ id: "g", name: "g", site: "Depot", deviceBinding: "b", notificationBinding: "n" }], bindings: [binding(on)], ...options
+      groups: [{ id: "g", name: "g", site: "Depot", deviceBinding: "b", notificationBinding: "n" }], bindings: [binding(on, model)], ...options
     });
   const platformWrites = (calls: OutgoingCall[]) => calls.filter((call) => call.url.startsWith(PLATFORM) && call.method !== "GET").map((call) => [new URL(call.url).pathname.replace("/api/", ""), JSON.parse(call.body)]);
-  const save = (stored: object[], body: object, on = true, extra = {}) => run({ path: "/d1/assets?deviceSync=1", assets: stored as any, body, ...extra }, on);
+  const save = (stored: object[], body: object, on = true, extra = {}, model?: string) => run({ path: "/d1/assets?deviceSync=1", assets: stored as any, body, ...extra }, on, model);
 
   it("links the camera by its serial number and leaves the tracker on Traccar", async () => {
     const stored = [truck()];
@@ -146,6 +153,32 @@ describe("through the Worker", () => {
     const toStorage = result.calls.find((call) => call.method === "POST" && call.url.includes("/d1/assets"))!;
     expect(toStorage.url).toContain("deviceSync=1");
     expect(toStorage.body).not.toContain("666");
+  });
+
+  it("puts an 808 camera model on 808, never on TrackeraX, and leaves the tracker on Traccar", async () => {
+    const CMS = "https://cms.example.com";
+    const withCms = {
+      env: { ...env, CMSV6_ACCOUNT: "account", CMSV6_PASSWORD: "test", CMSV6_BASE_URL: CMS },
+      upstream: (url: URL, call: OutgoingCall) =>
+        url.origin !== CMS ? upstream(true)(url, call)
+          : json(/queryUserVehicle/.test(url.pathname) ? { result: 0, vehicles: [], companys: [{ id: 1, nm: "Vivi", pId: 0 }] } : { result: 0, jsession: "s", JSESSIONID: "s" })
+    };
+    const stored = [truck(linked)];
+    const result = await save(stored, truck(), true, withCms, "VIVI Vision A1");
+    expect(result.body.videoTelematicsError).toBeUndefined();
+    expect(stored[0]).toMatchObject({ imei: IMEI, videoPlatform: "808", videoDeviceId: "", videoDeviceSerial: SERIAL, cameraModel: "VIVI Vision A1" });
+    expect((stored[0] as any).standaloneMode).not.toBe("yes");
+    const added = result.calls.filter((call) => /addVehicle/.test(call.url + call.body));
+    expect(added).toHaveLength(1);
+    expect(decodeURIComponent(added[0].url + added[0].body)).toContain(SERIAL);
+    // It left TrackeraX, where it was before the model was changed, and was not added there.
+    expect(platformWrites(result.calls)).toEqual([["edit_device", expect.objectContaining({ group_id: 0 })]]);
+  });
+
+  it("sends the camera nowhere until its model is chosen", async () => {
+    const result = await save([truck()], truck(), true, {}, "");
+    expect(result.body.videoTelematicsError).toMatch(/camera model/);
+    expect(platformWrites(result.calls)).toEqual([]);
   });
 
   it("says what is wrong, and tries again later when the platform is down", async () => {

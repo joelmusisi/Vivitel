@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { assetLabelsForHierarchySite, assetSiteMatchesHierarchySite, missingDevicesForSite, resolveAssetSiteName, matchesStoredSiteSelection, readStoredSelectionScope, recoverActiveSiteName } from "./selectionScope";
+import { assetLabelsForHierarchySite, databaseSiteNames, assetSiteMatchesHierarchySite, missingDevicesForSite, resolveAssetSiteName, matchesStoredSiteSelection, readStoredSelectionScope, recoverActiveSiteName } from "./selectionScope";
 
 const memory = new Map<string, string>();
 
@@ -125,5 +125,18 @@ describe("readStoredSelectionScope", () => {
     expect(matchesStoredSiteSelection("WJL", selection)).toBe(true);
     expect(matchesStoredSiteSelection("Default", selection)).toBe(false);
     expect(matchesStoredSiteSelection("Karongo", selection)).toBe(false);
+  });
+});
+
+describe("sites offered in a dropdown", () => {
+  const tree = [
+    { organisations: [{ databases: [{ id: "d1", name: "Fleet", sites: [{ name: "Old" }, { name: "New" }] }, { id: "d2", name: "Other", sites: [{ name: "Elsewhere" }] }] }] },
+    { organisations: [{ databases: [{ id: "d3", name: "Fleet", sites: [{ name: "Another customer" }] }] }] }
+  ];
+
+  it("lists every site of the active database, new ones included, and none of another", () => {
+    expect(databaseSiteNames(tree, { id: "D1", name: "Fleet" })).toEqual(["Old", "New"]);
+    expect(databaseSiteNames(tree, { id: "", name: "other" })).toEqual(["Elsewhere"]);
+    expect([databaseSiteNames(tree, {}), databaseSiteNames(null, { id: "d1" })]).toEqual([[], []]);
   });
 });

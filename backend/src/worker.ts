@@ -303,7 +303,7 @@ import {
 import { normalizeTraccarForwardPayload } from "./realtime/traccarForward";
 import { runServerAlertRules, runServerAlertRulesForSource } from "./realtime/serverAlertEngine";
 import { reverseGeocodeLabel } from "./shared/deviceAlertEmail";
-import { isStreamaxSerial, NO_VIDEO_LINK, pairedCamera, SERIAL_NEEDED, trackerClips, VIDEO_FIELDS, videoTelematicsOn } from "./shared/trackerax/pairedCamera";
+import { isCameraSerial, linkedOn, MODEL_NEEDED, NO_VIDEO_LINK, pairedCamera, SERIAL_NEEDED, trackerClips, VIDEO_FIELDS, videoCameraOf, videoTelematicsOn } from "./shared/trackerax/pairedCamera";
 import { loadAssetDeviceBinding } from "./shared/alertDeviceActions";
 import { tripRulesFromAdvancedSettings } from "./shared/tripRulesFromBinding";
 import { buildTraccarLivePayload, type TraccarLivePayload } from "./realtime/traccarLivePayload";
@@ -2349,7 +2349,7 @@ async function decommissionDeviceForTenant(
   const onStreamax = asset.devicePlatform === STREAMAX_PLATFORM;
   const routedFields = {
     ...(asset.devicePlatform ? { devicePlatform: "", platformDeviceId: "", platformImei: "", platformSync: "" } : {}),
-    ...(asset.videoDeviceId || asset.videoSync ? NO_VIDEO_LINK : {})
+    ...(asset.videoDeviceSerial || asset.videoSync ? NO_VIDEO_LINK : {})
   };
   try {
     const completed = await completeDeviceDecommission({
@@ -2670,9 +2670,9 @@ async function planAssetChange(request: Request, env: Env, url: URL, region: Reg
   }
   // "Standalone" means an 808 camera: positions and video would be read from the wrong platform.
   if (streamax) body.standaloneMode = "no";
-  // A tracker with a Streamax camera beside it: the camera follows the serial number on the asset.
+  // A tracker with a camera beside it: the camera follows the serial number on the asset.
   const films = !streamax && filmsForTracker(asset, platform, binding, region);
-  const camera = String(stored?.videoDeviceId ?? "").trim() ? stored! : null;
+  const camera = String(stored?.videoDeviceSerial ?? "").trim() ? stored! : null;
   const cameraLeft = Boolean(camera) && (!films || !sameText(camera!.videoDeviceSerial, asset.cameraSerial));
   if (cameraLeft) Object.assign(body, NO_VIDEO_LINK);
   if (!streamax && !linked && (films || cameraLeft)) {
@@ -2683,7 +2683,7 @@ async function planAssetChange(request: Request, env: Env, url: URL, region: Reg
       if (cameraLeft) await releasePairedCamera(env, camera!);
       if (!films) return json(answer, { status: response.status });
       // The vehicle's name or site may have changed as well, so every save brings the camera up to date.
-      const result = await linkPairedCamera(env, region, tenantId, { ...saved, videoSync: PENDING });
+      const result = await linkPairedCamera(env, region, tenantId, { ...saved, videoSync: PENDING }, binding);
       return json(
         { ...answer, asset: { ...saved, ...result.fields }, ...(result.ok ? {} : { videoTelematicsError: `Asset saved. ${result.error}` }) },
         { status: response.status }
@@ -2821,7 +2821,7 @@ async function retryPendingStreamax(env: Env) {
           deviceBindings,
           resolveBinding: (rows, ref, site) => resolveBindingByRef(rows as any, ref, site) as Record<string, unknown> | null
         });
-        if (filmsForTracker(asset, routedPlatformForType(deviceType, region), binding, region)) await linkPairedCamera(tenantEnv, region, tenantId, asset);
+        if (filmsForTracker(asset, routedPlatformForType(deviceType, region), binding, region)) await linkPairedCamera(tenantEnv, region, tenantId, asset, binding);
       }
     } catch {
       // One tenant must not stop the others.
@@ -2862,8 +2862,8 @@ async function serialUsedElsewhere(env: Env, tenantId: string, assetId: string, 
   });
 }
 
-/** Links the Streamax camera beside a tracker by its serial number, and adds it to the platform when it is new there. */
-async function linkPairedCamera(env: Env, region: RegionId, tenantId: string, asset: Record<string, unknown>): Promise<{ ok: boolean; error?: string; fields?: Record<string, unknown> }> {
+/** Links the camera beside a tracker by its serial number, on the platform of its model, and adds it there when it is new. */
+async function linkPairedCamera(env: Env, region: RegionId, tenantId: string, asset: Record<string, unknown>, binding: Record<string, unknown> | null): Promise<{ ok: boolean; error?: string; fields?: Record<string, unknown> }> {
   const serial = String(asset.cameraSerial ?? "").trim();
   const id = normalizeId((asset as any).id);
   const save = async (fields: Record<string, unknown>) => {
@@ -2872,20 +2872,41 @@ async function linkPairedCamera(env: Env, region: RegionId, tenantId: string, as
     await invalidateAssetsListCache(env, tenantId);
     return fields;
   };
-  if (!isStreamaxSerial(serial)) return { ok: false, error: SERIAL_NEEDED };
+  const camera = videoCameraOf(binding);
+  if (!camera) return { ok: false, error: MODEL_NEEDED };
+  if (!isCameraSerial(serial, camera.platform)) return { ok: false, error: SERIAL_NEEDED };
   if (!id || !String(asset.site ?? "").trim()) return { ok: false, error: "Save the asset with a site first." };
-  if (pairedCamera(asset) && asset.videoSync !== PENDING) return { ok: true };
+  if (linkedOn(asset, camera.platform) && asset.videoSync !== PENDING) return { ok: true };
   try {
+    if (await serialUsedElsewhere(env, tenantId, id, serial)) return { ok: false, error: "This camera serial number is already used by another asset." };
+    if (camera.platform === "808") {
+      const added = await registerCmsv6StandaloneAsset({
+        kv: {
+          get: (key) => kvGetWithVpsFallback(env, key, tenantId),
+          set: async (key, value) => {
+            await kvPutWithVpsFallback(env, key, value, tenantId);
+          }
+        },
+        tenantId,
+        site: String(asset.site).trim(),
+        serverLogin: cmsv6ServerLogin(env),
+        asset: { ...asset, cameraSerial: serial }
+      });
+      if (!added.ok) throw new Error(added.message);
+      // The model was changed: the camera leaves the other platform.
+      await releasePairedCamera(env, asset);
+      const fields = await save({ ...NO_VIDEO_LINK, videoPlatform: "808", videoDeviceSerial: serial, hasCamera: "yes", cameraModel: camera.model });
+      return { ok: true, fields };
+    }
     const config = readTrackeraxConfig(env);
     if (!config) return { ok: false, error: "The Streamax server is not set up." };
-    if (await serialUsedElsewhere(env, tenantId, id, serial)) return { ok: false, error: "This Streamax serial number is already used by another asset." };
     const link = await commissionStreamaxDevice(config, {
       asset: { ...asset, imei: serial, channelCount: Number(asset.channelCount) || 3 },
-      deviceType: String(asset.cameraModel ?? "").trim() || "Streamax",
+      deviceType: camera.model,
       ...streamaxSiteGroup(env, region, tenantId, asset)
     });
     const channelCount = Math.max(await readStreamaxChannels(config, link.platformDeviceId), Number(asset.channelCount) || 1);
-    const fields = await save({ videoDeviceId: link.platformDeviceId, videoDeviceSerial: serial, videoSync: "", hasCamera: "yes", channelCount });
+    const fields = await save({ videoPlatform: "streamax", videoDeviceId: link.platformDeviceId, videoDeviceSerial: serial, videoSync: "", hasCamera: "yes", cameraModel: camera.model, channelCount });
     return { ok: true, fields };
   } catch (error) {
     // The scheduled job tries again.
@@ -2913,7 +2934,7 @@ async function recordTrackerVideo(env: Env, alert: AlertVideoRequest) {
   // Older than this the job no longer asks the camera.
   if (!camera || !readTrackeraxConfig(env) || !Number.isFinite(alert.atMs) || Date.now() - alert.atMs > RECOVERY_MS) return;
   const tenantEnv = envForStorageTenant(env, alert.tenantId);
-  if (!videoTelematicsOn(await loadAssetDeviceBinding(tenantEnv, alert.tenantId, alert.asset))) return;
+  if (videoCameraOf(await loadAssetDeviceBinding(tenantEnv, alert.tenantId, alert.asset))?.platform !== "streamax") return;
   const store = clipStore(tenantEnv.VIVI_D1, alert.tenantId);
   const clips = trackerClips({
     tenantId: alert.tenantId,
@@ -3045,8 +3066,8 @@ async function routeCommissionRequest(
   if (routing && !immobilizer && !payload.intercom && filmsForTracker(asset, platform, binding, region)) {
     const access = await requireRbacPermission(request, env, tenantId, "/Track/fleet/assets", "edit");
     if (access) return access;
-    const camera = await linkPairedCamera(env, region, tenantId, asset);
-    if (!camera.ok) return badRequest(camera.error ?? "The camera could not be linked.", isStreamaxSerial(asset.cameraSerial) ? 502 : 400);
+    const camera = await linkPairedCamera(env, region, tenantId, asset, binding);
+    if (!camera.ok) return badRequest(camera.error ?? "The camera could not be linked.", [MODEL_NEEDED, SERIAL_NEEDED].includes(camera.error ?? "") ? 400 : 502);
   }
   // Queued settings never reach a Streamax unit: do not report an immobilizer action as sent.
   const onStreamax = asset.devicePlatform === STREAMAX_PLATFORM || (platform === "trackerax" && registration !== null);

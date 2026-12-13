@@ -1,31 +1,49 @@
+import { placeDevice } from "../devicePlatform";
+import { paired808DeviceId, PAIRED_808 } from "../cmsv6/standalone";
 import { requestedClips, type Clip } from "./clips";
 import { STREAMAX_PLATFORM } from "./positions";
 import { libraryVideo } from "./settings";
 
 /**
- * A vehicle with a tracker and a Streamax camera. The tracker raises the notifications; Vivi then fetches the video of
- * that moment from the camera. "Video Telematics" in the mobile device binding switches this on, and the asset's
- * camera serial number says which camera it is.
+ * A vehicle with a tracker and a camera. "Video Telematics" in the mobile device binding switches this on, the camera
+ * model chosen there says which platform the camera belongs on, and the asset's camera serial number which camera it is.
+ * With a Streamax camera, the tracker raises the notifications and Vivi fetches the video of that moment.
  */
 type Row = Record<string, unknown>;
 
 const text = (value: unknown) => String(value ?? "").trim();
 
 /** Set by the server only: all customers share one platform account, so a browser may never choose the device. */
-export const VIDEO_FIELDS = ["videoDeviceId", "videoDeviceSerial", "videoSync"] as const;
-export const NO_VIDEO_LINK = { videoDeviceId: "", videoDeviceSerial: "", videoSync: "" };
+export const VIDEO_FIELDS = ["videoPlatform", "videoDeviceId", "videoDeviceSerial", "videoSync"] as const;
+export const NO_VIDEO_LINK = { videoPlatform: "", videoDeviceId: "", videoDeviceSerial: "", videoSync: "" };
 
 /** Not the old "sp" line: bindings where that one happened to be on must not start asking for a camera. */
 export const VIDEO_LINE_ID = "video";
 
+const videoLine = (binding: Row | null | undefined): Row | undefined =>
+  (Array.isArray(binding?.lines) ? (binding!.lines as Row[]) : []).find((line) => text(line?.id).toLowerCase() === VIDEO_LINE_ID && line.connected === true);
+
 /** "Video Telematics" of a mobile device binding. */
-export function videoTelematicsOn(binding: Row | null | undefined): boolean {
-  const lines = Array.isArray(binding?.lines) ? (binding!.lines as Row[]) : [];
-  return lines.some((line) => text(line?.id).toLowerCase() === VIDEO_LINE_ID && line.connected === true);
+export const videoTelematicsOn = (binding: Row | null | undefined): boolean => Boolean(videoLine(binding));
+
+export type PairedPlatform = "streamax" | typeof PAIRED_808;
+
+/** The camera model chosen on the Video Telematics line and the platform it belongs on, or null while none is chosen. */
+export function videoCameraOf(binding: Row | null | undefined): { model: string; platform: PairedPlatform } | null {
+  const model = text(videoLine(binding)?.cameraModel);
+  const platform = placeDevice(model, "")?.platform;
+  return platform === "trackerax" ? { model, platform: "streamax" } : platform === "cms808" ? { model, platform: PAIRED_808 } : null;
 }
 
-export const isStreamaxSerial = (value: unknown) => /^[a-z0-9]{10,}$/i.test(text(value));
-export const SERIAL_NEEDED = "Video Telematics is on for this vehicle: enter the Streamax serial number (at least 10 digits).";
+export const MODEL_NEEDED = "Choose the camera model on the Video Telematics line of the device binding first.";
+
+/** 808 cameras are known by a number only; a Streamax serial number may have letters. */
+export const isCameraSerial = (value: unknown, platform: PairedPlatform) => (platform === PAIRED_808 ? /^\d{10,}$/ : /^[a-z0-9]{10,}$/i).test(text(value));
+export const SERIAL_NEEDED = "Video Telematics is on for this vehicle: enter the camera serial number (at least 10 digits).";
+
+/** The camera is already linked on this platform, under the serial number the asset has now. */
+export const linkedOn = (asset: Row, platform: PairedPlatform) =>
+  platform === PAIRED_808 ? Boolean(paired808DeviceId(asset)) : text(asset.videoPlatform) !== PAIRED_808 && Boolean(pairedCamera(asset));
 
 /** The asset as its camera sees it, or null while no camera is linked. A changed serial number ends the link. */
 export function pairedCamera(asset: Row): (Row & { platformDeviceId: string }) | null {
