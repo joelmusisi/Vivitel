@@ -20,7 +20,7 @@ type FleetFilterBarProps = {
 };
 
 /**
- * Compact Mix-style fleet filter strip for Track / Analyze pages.
+ * Compact Vivi fleet filter strip for Track / Analyze pages.
  * Control settings pages should keep strict single-site OrgRibbon isolation.
  */
 export function FleetFilterBar({

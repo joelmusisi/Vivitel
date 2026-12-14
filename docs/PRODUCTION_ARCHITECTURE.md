@@ -206,7 +206,7 @@ The stack above closes each gap **without** violating the storage policy (creden
 
 ## Related docs
 
-- `MIX_PATTERNS.md` — Mix-style hierarchy, fleet filters, and live-row mapping (no MiX cloud API)  
+- `VIVI_PATTERNS.md` — Vivi hierarchy, fleet filters, and live-row mapping (no third-party fleet cloud API)  
 - `STORAGE_AND_OBSERVABILITY.md` — tier map and env reference  
 - `DEPLOYMENT.md` — deploy procedures  
 - `.cursor/rules/data-storage-policy.mdc` — mandatory storage rules  

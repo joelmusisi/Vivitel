@@ -25,7 +25,7 @@ describe("placeDevice", () => {
   });
 
   it("sends other trackers to GPS IoT on UK and ZA, and to Traccar elsewhere", () => {
-    const names = ["Teltonika", "FMB130", "MiX4000", "JT700", "GT06", "Road Plus", "VIVI V410"];
+    const names = ["Teltonika", "FMB130", "Vivi4000", "JT700", "GT06", "Road Plus", "VIVI V410"];
     for (const region of ["uk", "za"]) expectAll(names, region, "GPS IoT Devices", "gpsiot");
     for (const region of ["us", "ent", "ae"]) expectAll(names, region, "Tracking Devices", "traccar");
   });

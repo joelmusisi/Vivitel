@@ -10,7 +10,7 @@ export const REPORT_FONT_SIZE = 9;
 export const REPORT_HEADER_FILL = "FFD8ECE2";
 export const REPORT_SECTION_FILL = "FFE6F2EB";
 export const REPORT_SUBSECTION_FILL = "FFEEF7F1";
-/** Every other data row, as in the MiX sample. */
+/** Every other data row, as in the Vivi layout. */
 export const REPORT_BAND_FILL = "FFEDEDED";
 
 const fillRow = (row: ExcelJS.Row, columnCount: number, argb: string) => {

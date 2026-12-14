@@ -849,16 +849,16 @@ import { useNavigate } from "react-router-dom";
                                   status: "Connected",
                                   network: "Communication Module",
                                   protocol: "N9M",
-                                  address: "stm.za.mixtel.com",
-                                  port: "20001"
+                                  address: "—",
+                                  port: "—"
                                 },
                                 {
                                   title: "Central Server 2",
                                   status: "Connected",
                                   network: "Communication Module",
                                   protocol: "N9M",
-                                  address: "stm.za.mixtel.com",
-                                  port: "20001"
+                                  address: "—",
+                                  port: "—"
                                 }
                               ].map((server) => (
                                 <div key={server.title} className="remote-access-basic-info-server">
@@ -2332,14 +2332,14 @@ export default function DeviceRemoteActions() {
       videoProtocol: "N9M",
       tlsEnable: false,
       enableNetwork: "Module1",
-      registerIp: "live2.ent.mixtel.com",
+      registerIp: "",
       registerPortProtocol: "TCP",
-      registerPort: "5556",
-      registerTls: "6556",
-      mediaIp: "live2.ent.mixtel.com",
+      registerPort: "",
+      registerTls: "",
+      mediaIp: "",
       mediaPortProtocol: "TCP",
-      mediaPort: "5556",
-      mediaTls: "6556"
+      mediaPort: "",
+      mediaTls: ""
     }
   });
   const [communicationModuleSettings, setCommunicationModuleSettings] = useState({
@@ -6359,16 +6359,16 @@ export default function DeviceRemoteActions() {
                                       status: "Connected",
                                       network: "Communication Module",
                                       protocol: "N9M",
-                                      address: "stm.za.mixtel.com",
-                                      port: "20001"
+                                      address: "—",
+                                      port: "—"
                                     },
                                     {
                                       title: "Central Server 2",
                                       status: "Connected",
                                       network: "Communication Module",
                                       protocol: "N9M",
-                                      address: "stm.za.mixtel.com",
-                                      port: "20001"
+                                      address: "—",
+                                      port: "—"
                                     }
                                   ].map((server) => (
                                     <div key={server.title} className="remote-access-basic-info-server">

@@ -32496,7 +32496,7 @@ label.vivi-required-missing select,
   font-weight: 700;
 }
 
-/* Mix-style fleet filter strip (Track / Analyze) */
+/* Vivi fleet filter strip (Track / Analyze) */
 .fleet-filter-bar {
   display: flex;
   flex-wrap: wrap;

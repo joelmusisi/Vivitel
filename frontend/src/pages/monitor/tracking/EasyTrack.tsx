@@ -627,7 +627,7 @@ export default function EasyTrack() {
       const onlySite = activeSite || [...dbSites][0] || "";
       if (!onlySite || siteNorm !== onlySite) return false;
 
-      // Prefer shared Mix-style FleetFilter; fall back to local EasyTrack site chips.
+      // Prefer shared Vivi FleetFilter; fall back to local EasyTrack site chips.
       if (fleetFilter && (fleetFilter.selectedSites.length > 0 || fleetFilter.selectedAssets.length > 0)) {
         if (!fleetFilter.matchesSite(siteText)) return false;
         if (!fleetFilter.matchesAsset(a.name, a.id)) return false;

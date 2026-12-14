@@ -236,7 +236,7 @@ const DETAILED_MOVEMENT_TABLE_COLUMNS = [
   "Standing Time at Location (hh:mm:ss)"
 ] as const;
 
-/** Daily Movement CSV export columns (MiX raw layout); the Excel export keeps the sectioned table. */
+/** Daily Movement CSV export columns (Vivi raw layout); the Excel export keeps the sectioned table. */
 const MOVEMENT_CSV_COLUMNS = [
   "AssetExtra",
   "AssetHostID",
@@ -480,7 +480,7 @@ const tripDetailSummaryCells = (label: "Totals" | "Averages", summary: TripDetai
   summary.maxSpeedKph
 ]);
 
-/** Asset block labels shown above each asset's table (matches the MiX-style Daily Movement layout). */
+/** Asset block labels shown above each asset's table (matches the Vivi Daily Movement layout). */
 const assetSectionInfo = (section: {
   assetDescription: string;
   registrationNumber: string;
@@ -2559,7 +2559,7 @@ export default function Reports() {
         lineColor: [229, 231, 235],
         lineWidth: 0.15
       },
-      // Alternating bands, as in the MiX sample.
+      // Alternating bands, as in the Vivi layout.
       alternateRowStyles: { fillColor: [237, 237, 237] },
       tableLineWidth: 0.15,
       tableLineColor: [229, 231, 235],
@@ -4417,7 +4417,7 @@ export default function Reports() {
       }
 
       if (format === "csv" && detailData.kind === "movement" && detailData.layout === "dailyMovement") {
-        // Daily Movement CSV: MiX raw layout, one trip per row, asset details on every row.
+        // Daily Movement CSV: Vivi raw layout, one trip per row, asset details on every row.
         const csvContent = buildCsvContent([
           [...MOVEMENT_CSV_COLUMNS],
           ...detailData.sections.flatMap((section) => section.csvRows ?? [])

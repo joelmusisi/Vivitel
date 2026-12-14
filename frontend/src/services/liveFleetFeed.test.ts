@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { filterLiveFleetRows, toLiveFleetRow } from "../services/liveFleetFeed";
 
 describe("liveFleetFeed", () => {
-  it("normalizes asset payloads into Mix-style rows", () => {
+  it("normalizes asset payloads into Vivi live rows", () => {
     const row = toLiveFleetRow(
       {
         id: "a1",
