@@ -75,6 +75,7 @@ import {
 } from "./shared/traccarComputedAttributeApi";
 import {
   buildTraccarDeviceHierarchyFields,
+  clearMisplacedTraccarModel,
   looksLikeMisplacedDatabaseLabel,
   resolveAssetDatabaseLabel,
   resolveViviFieldsFromTraccarDevice,
@@ -2487,6 +2488,10 @@ async function syncDeviceJobToTraccar(
           uniqueId: imei,
           disabled: Boolean((existing as any).disabled),
           ...traccarHierarchy,
+          ...clearMisplacedTraccarModel(traccarHierarchy, (existing as any).model, [
+            (asset as any).mobileDevice,
+            (asset as any).model
+          ]),
           ...(groupId ? { groupId } : {}),
           attributes:
             (existing as any).attributes && typeof (existing as any).attributes === "object"

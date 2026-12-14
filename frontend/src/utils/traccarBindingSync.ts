@@ -55,6 +55,11 @@ import {
 import { isFuelComputeNotification } from "./traccarAttributeMapper";
 import { loadNotificationLibraryItems, readActiveSiteName } from "./notificationLibraryStore";
 import { bindingMatchesSite } from "./scopeIsolation";
+import {
+  buildTraccarDeviceHierarchyFields,
+  looksLikeTrackerDeviceModel,
+  resolveViviHierarchyFromAsset
+} from "./traccarViviNaming";
 import { saveScopedToApi, loadScopedFromApi } from "./scopeStorage";
 import { isDatabaseTenant, readActiveTenantId } from "./tenantContext";
 import { loadLocationGeofences, saveLocationGeofence } from "./locationGeofences";
@@ -536,6 +541,33 @@ function buildCompileAssetKey(asset: Record<string, unknown>) {
   if (registration) return `reg:${registration}`;
   const assetId = String(asset.assetId ?? asset.id ?? "").trim();
   return assetId ? `id:${assetId}` : "";
+}
+
+/**
+ * Fields a compile writes on the VIVI (Traccar) device. Model, Contact and Phone carry the asset's
+ * Organisation, Dealer and Database (see traccarViviNaming), never the device type. When the asset
+ * has no Organisation, a Model that holds a device type (written by older compiles) is cleared.
+ */
+export function traccarHierarchyFieldsForCompile(
+  asset: Record<string, unknown>,
+  device: { model?: unknown } | null | undefined,
+  deviceType: string
+): { model?: string; contact?: string; phone?: string } {
+  const hierarchy = buildTraccarDeviceHierarchyFields(resolveViviHierarchyFromAsset(asset as any));
+  const fields: { model?: string; contact?: string; phone?: string } = {};
+  if (hierarchy.model) fields.model = hierarchy.model;
+  if (hierarchy.contact) fields.contact = hierarchy.contact;
+  if (hierarchy.phone) fields.phone = hierarchy.phone;
+  if (!fields.model) {
+    const currentModel = String(device?.model ?? "").trim();
+    const assetDevice = [deviceType, asset?.mobileDevice, asset?.model]
+      .map((value) => String(value ?? "").trim().toLowerCase())
+      .filter(Boolean);
+    if (currentModel && (looksLikeTrackerDeviceModel(currentModel) || assetDevice.includes(currentModel.toLowerCase()))) {
+      fields.model = "";
+    }
+  }
+  return fields;
 }
 
 function buildCompileAssetLabel(asset: Record<string, unknown>) {
@@ -1565,7 +1597,7 @@ export async function syncDeviceBindingForConfigGroup(
 
         const update = await updateTraccarDevice(deviceId, {
           ...device,
-          model: String(binding.deviceType ?? device?.model ?? "").trim() || device?.model,
+          ...traccarHierarchyFieldsForCompile(asset ?? {}, device, String(binding.deviceType ?? "")),
           attributes: mergedAttrs
         });
         if (update.ok) {

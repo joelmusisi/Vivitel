@@ -10,6 +10,7 @@ import { isCmsv6StandaloneAssetRecord } from "./cmsv6/standalone";
 import { isRegionId, regionUsesTraccar } from "./regionServers";
 import {
   buildTraccarDeviceHierarchyFields,
+  clearMisplacedTraccarModel,
   looksLikeMisplacedDatabaseLabel,
   resolveViviHierarchyFromAsset
 } from "./traccarViviNaming";
@@ -163,6 +164,7 @@ export async function syncAssetDeviceToTraccar(
           name,
           uniqueId: imei,
           ...hierarchyFields,
+          ...clearMisplacedTraccarModel(hierarchyFields, (current as any).model, [asset.mobileDevice, asset.model]),
           ...(groupId ? { groupId } : {}),
           attributes:
             (current as any).attributes && typeof (current as any).attributes === "object"
