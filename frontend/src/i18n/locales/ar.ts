@@ -200,6 +200,7 @@ const ar: Messages = {
   "Users": "المستخدمون",
   "Roles": "الأدوار",
   "Security Groups": "مجموعات الأمان",
+  "Events & Notifications": "الأحداث والإشعارات",
   "Server Side Events": "أحداث الخادم",
   "Notifications": "الإشعارات",
   "User Settings": "إعدادات المستخدم",

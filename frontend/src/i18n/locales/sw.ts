@@ -200,6 +200,7 @@ const sw: Messages = {
   "Users": "Watumiaji",
   "Roles": "Majukumu",
   "Security Groups": "Vikundi vya usalama",
+  "Events & Notifications": "Matukio na arifa",
   "Server Side Events": "Matukio ya upande wa seva",
   "Notifications": "Arifa",
   "User Settings": "Mipangilio ya mtumiaji",

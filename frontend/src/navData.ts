@@ -56,7 +56,7 @@ export const ControlNav: NavItem[] = [
     ]
   },
   {
-    title: "Alerts",
+    title: "Events & Notifications",
     items: [
       { label: "Server Side Events", path: "/Control/notifications/satellite-assisted-notifications" },
       { label: "Notifications", path: "/Control/notifications/device-Alerts" }

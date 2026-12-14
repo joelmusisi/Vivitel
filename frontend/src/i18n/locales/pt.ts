@@ -200,6 +200,7 @@ const pt: Messages = {
   "Users": "Utilizadores",
   "Roles": "Funções",
   "Security Groups": "Grupos de segurança",
+  "Events & Notifications": "Eventos e notificações",
   "Server Side Events": "Eventos do servidor",
   "Notifications": "Notificações",
   "User Settings": "Definições do utilizador",

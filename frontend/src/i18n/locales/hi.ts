@@ -200,6 +200,7 @@ const hi: Messages = {
   "Users": "उपयोगकर्ता",
   "Roles": "भूमिकाएँ",
   "Security Groups": "सुरक्षा समूह",
+  "Events & Notifications": "इवेंट और सूचनाएँ",
   "Server Side Events": "सर्वर-साइड इवेंट",
   "Notifications": "सूचनाएँ",
   "User Settings": "उपयोगकर्ता सेटिंग्स",

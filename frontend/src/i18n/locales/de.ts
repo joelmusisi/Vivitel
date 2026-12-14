@@ -200,6 +200,7 @@ const de: Messages = {
   "Users": "Benutzer",
   "Roles": "Rollen",
   "Security Groups": "Sicherheitsgruppen",
+  "Events & Notifications": "Ereignisse & Benachrichtigungen",
   "Server Side Events": "Serverseitige Ereignisse",
   "Notifications": "Benachrichtigungen",
   "User Settings": "Benutzereinstellungen",

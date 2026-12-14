@@ -196,6 +196,7 @@ const zh: Messages = {
   "Users": "用户",
   "Roles": "角色",
   "Security Groups": "安全组",
+  "Events & Notifications": "事件与通知",
   "Server Side Events": "服务器端事件",
   "Notifications": "通知",
   "User Settings": "用户设置",

@@ -200,6 +200,7 @@ const nl: Messages = {
   "Users": "Gebruikers",
   "Roles": "Rollen",
   "Security Groups": "Beveiligingsgroepen",
+  "Events & Notifications": "Gebeurtenissen en meldingen",
   "Server Side Events": "Servergebeurtenissen",
   "Notifications": "Meldingen",
   "User Settings": "Gebruikersinstellingen",
