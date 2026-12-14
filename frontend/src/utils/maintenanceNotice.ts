@@ -19,7 +19,7 @@ export type MaintenanceNotice = {
 export const INACTIVE_NOTICE: MaintenanceNotice = { active: false, message: "", expiresAt: null };
 
 const STORAGE_KEY = "vivi:maintenance-notice:v1";
-const POLL_MS = 60_000;
+const POLL_MS = 30_000;
 const FETCH_TIMEOUT_MS = 4_000;
 
 /** Normalises a server or cached payload; expired or malformed reads as inactive. */

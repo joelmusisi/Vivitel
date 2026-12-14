@@ -156,6 +156,7 @@ test("release modules: VPS, then ingest checks, then Worker, then frontend", () 
   const text = formatPlan(modules);
   assert.doesNotMatch(text, /\b(d1 (delete|execute)|DROP TABLE|TRUNCATE|DELETE FROM|purge|seed)\b/i);
   assert.match(text, /-SkipLocalBuild/);
+  assert.match(text, /-Server root@69\.169\.102\.29/);
 });
 
 test("live bundle check fails when an asset the page references is missing", async () => {

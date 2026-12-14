@@ -5,8 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "predeploy": "powershell -NoProfile -ExecutionPolicy Bypass -File ../scripts/Test-DeploymentDataSafety.ps1",
+    "predeploy": "powershell -NoProfile -ExecutionPolicy Bypass -File ../scripts/Test-DeploymentDataSafety.ps1 && node ../scripts/staged-deploy.mjs --set-notice --notice-minutes 30 --best-effort",
     "deploy": "wrangler deploy",
+    "postdeploy": "node ../scripts/staged-deploy.mjs --clear-notice --best-effort",
     "vps:dev": "ts-node-dev --respawn --transpile-only src/vps_server.ts",
     "build:vps": "tsc -p tsconfig.vps.json && node -e \"require('fs').mkdirSync('build',{recursive:true}); require('fs').writeFileSync('build/package.json', JSON.stringify({type:'commonjs'}))\"",
     "vps:start": "node build/vps_server.js",

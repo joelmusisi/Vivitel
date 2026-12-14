@@ -13,7 +13,7 @@
     "deploy:worker": "npm run deploy --prefix backend",
     "deploy:frontend": "npm run deploy --prefix frontend",
     "deploy:cloudflare": "npm run deploy:safety && powershell -NoProfile -ExecutionPolicy Bypass -File ..\\deploy-both.ps1 -Environment main",
-    "deploy:vps": "npm run deploy:safety && powershell -NoProfile -ExecutionPolicy Bypass -File ..\\deploy-vps-backend-safe.ps1",
+    "deploy:vps": "node scripts/staged-deploy.mjs --execute --only vps-api",
     "deploy:staged": "node scripts/staged-deploy.mjs",
     "test:staged-deploy": "node --test scripts/staged-deploy/runner.test.mjs",
     "deploy:policy": "powershell -NoProfile -Command \"Get-Content .\\DEPLOYMENT_DATA_SAFETY.md | Select-Object -First 40\"",

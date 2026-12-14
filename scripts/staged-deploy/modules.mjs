@@ -13,6 +13,9 @@
  */
 import path from "node:path";
 
+/** The live server; passed to every script so none falls back to an old address. */
+export const VPS_SSH_SERVER = "root@69.169.102.29";
+
 export const REGION_HOSTS = [
   "us.vivitelematics.ca",
   "za.vivitelematics.ca",
@@ -72,7 +75,7 @@ export function buildModules(options) {
       ],
       deploy: {
         label: "safe VPS rollout",
-        ...ps(path.join(workspaceRoot, "deploy-vps-backend-safe.ps1"), "-BackendPath", backend, "-SkipLocalBuild"),
+        ...ps(path.join(workspaceRoot, "deploy-vps-backend-safe.ps1"), "-Server", VPS_SSH_SERVER, "-BackendPath", backend, "-SkipLocalBuild"),
         cwd: workspaceRoot
       },
       verify: [
@@ -121,9 +124,15 @@ export function buildModules(options) {
       gates: [
         { label: "frontend typecheck", command: "npm", args: ["run", "typecheck"], cwd: frontend },
         { label: "frontend tests", command: "node", args: [vitest, "run", "--testTimeout", TEST_TIMEOUT_MS], cwd: frontend },
-        { label: "frontend build + Pages bundle check", command: "npm", args: ["run", "build"], cwd: frontend }
+        { label: "frontend build + Pages bundle check", command: "npm", args: ["run", "build"], cwd: frontend },
+        { label: "raise the release number", command: "node", args: ["scripts/bump-app-version.mjs"], cwd: frontend }
       ],
-      deploy: { label: "Pages deploy", command: "npm", args: ["run", "deploy"], cwd: frontend },
+      // Called by its full path: from a git worktree the frontend's own "..\\..\\deploy-pages.ps1" does not exist.
+      deploy: {
+        label: "Pages deploy",
+        ...ps(path.join(workspaceRoot, "deploy-pages.ps1"), "-ProjectPath", frontend, "-ProjectName", "vivi-telematics-frontend", "-Branch", "main"),
+        cwd: workspaceRoot
+      },
       verify: regionHosts.map((host) => ({
         label: `${host} live bundle`,
         url: `https://${host}/login`,
