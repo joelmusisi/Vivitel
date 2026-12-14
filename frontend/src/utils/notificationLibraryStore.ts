@@ -164,7 +164,6 @@ export async function loadNotificationLibraryState(site?: string): Promise<Notif
   let sourceItems: NotificationRow[] = [];
   /** True only when KV returned a real payload object (including empty items[]). */
   let authoritativeLoad = false;
-  let unavailableDefaultsApplied = false;
 
   try {
     const stored = activeSite
@@ -172,7 +171,6 @@ export async function loadNotificationLibraryState(site?: string): Promise<Notif
       : null;
     if (stored && typeof stored === "object") {
       authoritativeLoad = true;
-      unavailableDefaultsApplied = Boolean(stored.unavailableDefaultsApplied);
       if (Array.isArray(stored.items) && stored.items.length) {
         sourceItems = filterFmNotificationRows(
           stored.items
@@ -180,8 +178,6 @@ export async function loadNotificationLibraryState(site?: string): Promise<Notif
             .filter((row): row is NotificationRow => row != null)
         );
       }
-      // Never re-run the old "mark all Unavailable + delete Traccar" migration.
-      // If the flag is missing on an existing library, only set the flag — keep user settings.
     }
   } catch {
     // Transient API/KV failures must not look like an empty library.
@@ -205,42 +201,9 @@ export async function loadNotificationLibraryState(site?: string): Promise<Notif
       .map((row) => normalizeLoadedNotificationRow(row))
       .filter((row): row is NotificationRow => row != null)
   );
-  const libraryChanged = ensured.changed || withDigitalDefaults.changed;
 
-  // Persist only when we know we read real storage — never write bundled seeds after a failed load
-  // (that was wiping production libraries after deploys / KV blips).
-  // Only rewrite when defaults were actually added. Do not rewrite solely because the flag is missing
-  // (that raced with in-flight GETs and wiped newly created notifications).
-  if (activeSite && authoritativeLoad && !usedBundledFallback && libraryChanged) {
-    try {
-      await saveScopedToApi(
-        "libraries:notification",
-        { items, unavailableDefaultsApplied: true },
-        activeSite
-      );
-      dispatchNotificationLibraryUpdated();
-    } catch {
-      // Keep in-memory view even if persistence fails.
-    }
-  } else if (
-    activeSite
-    && authoritativeLoad
-    && !usedBundledFallback
-    && !libraryChanged
-    && !unavailableDefaultsApplied
-  ) {
-    // Flag-only write: preserve existing items, mark migration complete.
-    try {
-      await saveScopedToApi(
-        "libraries:notification",
-        { items, unavailableDefaultsApplied: true },
-        activeSite
-      );
-    } catch {
-      // Ignore flag-only failures.
-    }
-  }
-
+  // Reading never saves: a page that loads the library could otherwise overwrite someone's edit. The defaults above
+  // are stored with the next save of the library or of a notification binding.
   return {
     items,
     authoritative: authoritativeLoad,

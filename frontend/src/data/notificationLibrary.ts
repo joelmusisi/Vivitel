@@ -1711,7 +1711,7 @@ const canonicalNotificationType = (description: string, type?: string) => {
   const normalizedType = String(type ?? "").trim().toLowerCase();
   if (normalizedType === "custom") return "Custom";
   if (normalizedType === "computed") return "Computed";
-  if (isDigitalNotificationDescription(description)) return "Default";
+  if (isDigitalNotificationDescription(description) || isViviBuiltInDefaultNotification(description)) return "Default";
   return traccarDefaultNotificationAliases.has(notificationKey(description)) ? "Default" : "System";
 };
 
