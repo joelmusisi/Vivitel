@@ -2,6 +2,7 @@ import { createBriefCache, keepMsForPeriod } from "./briefCache";
 import { isCms808Server } from "./regionServers";
 import { siteNameForRequest } from "./selectionScope";
 import { knownSiteTimeZones, rememberSiteTimeZones } from "./siteTimeZoneMemory";
+import { adoptAccountPrefs } from "./accountPrefs";
 import {
   activateTenantContext,
   adoptServerTenant,
@@ -13,6 +14,7 @@ import {
   registerKvCacheInvalidator,
   registerSessionCacheFlusher,
   restoreSessionResume,
+  readActiveUserId,
   saveSessionResume
 } from "./tenantContext";
 import { mergeAssetsKeepingNewerLive, overlayLivePositions, rememberLivePositions } from "./assetLiveCache";
@@ -413,6 +415,7 @@ export const setStoredApiKey = (value: string) => {
   const previous = String(window.localStorage.getItem(scopedKey) ?? "").trim();
   if (!v) {
     const previousTenantId = readActiveTenantId();
+    adoptAccountPrefs("");
     // Every sign-out path (button, inactivity, expired session) ends here: save the
     // account's hierarchy and page while its principal and tenant are still known.
     saveSessionResume();
@@ -430,6 +433,7 @@ export const setStoredApiKey = (value: string) => {
   }
   if (previous !== v) {
     const previousTenantId = readActiveTenantId();
+    adoptAccountPrefs("");
     saveSessionResume();
     window.localStorage.removeItem("vivi.auth.principal");
     window.localStorage.removeItem("vivi.tenantId");
@@ -522,8 +526,10 @@ export const restoreImpersonationReturnSession = (): boolean => {
   window.localStorage.setItem("vivi.lastActivityAt", String(Date.now()));
   if (snapshot.tenantId) window.localStorage.setItem("vivi.tenantId", snapshot.tenantId);
   else window.localStorage.removeItem("vivi.tenantId");
+  adoptAccountPrefs("");
   if (snapshot.principal) window.localStorage.setItem("vivi.auth.principal", snapshot.principal);
   else window.localStorage.removeItem("vivi.auth.principal");
+  adoptAccountPrefs(readActiveUserId());
   if (snapshot.permissions) {
     window.localStorage.setItem(permsKey, snapshot.permissions);
     window.localStorage.setItem(permsLoadedKey, snapshot.permissionsLoaded || "true");
@@ -658,6 +664,7 @@ export async function refreshAuthMe(): Promise<{
             ...(normalizeDemoSession(body?.demo) ? { demo: normalizeDemoSession(body?.demo) } : {})
           })
         );
+        adoptAccountPrefs(readActiveUserId());
         const allowedSiteNames = Array.isArray(body?.principal?.siteNames)
           ? body.principal.siteNames.map((value: unknown) => String(value ?? "").trim()).filter(Boolean)
           : [];
@@ -5485,10 +5492,45 @@ export type SupportDeskStatus = {
   sending: { from: string; resendConfigured: boolean };
 };
 
+/** The desk the ticket calls go to: this app's own, or another app's through this app's server. */
+let supportDeskApp = "vivitel";
+export const setSupportDeskApp = (app: string) => {
+  supportDeskApp = app;
+};
+/** This app's ticket paths as the shared desk calls: "/support/tickets-poll" is "poll" there, and so on. */
+function supportDeskPath(path: string): string {
+  if (supportDeskApp === "vivitel") return path;
+  const call = path
+    .replace(/^\/support\//, "")
+    .replace(/^tickets-(status|poll)$/, "$1")
+    .replace(/^ticket-attachments\//, "attachments/");
+  return `/support/central/apps/${supportDeskApp}/${call}`;
+}
+export function listSupportDesks() {
+  return supportTicketRequest<{ apps: Array<{ id: string; label: string }> }>("/support/central/apps");
+}
+/** Who you are, and who else answers, on another app's desk. */
+export async function openSupportDesk(app: string) {
+  const base = `/support/central/apps/${encodeURIComponent(app)}`;
+  const [access, roster] = await Promise.all([
+    supportTicketRequest<{ agent: { id: string; name: string } | null }>(`${base}/access`),
+    supportTicketRequest<{ agents: Array<{ id: string; name: string; role?: string; online?: boolean }> }>(`${base}/agents`)
+  ]);
+  return {
+    agent: access.ok ? access.data.agent : null,
+    agents: (roster.ok ? roster.data.agents ?? [] : []).map(
+      (row): SupportAgent => ({ id: row.id, name: row.name, category: row.role ?? "", online: row.online === true })
+    )
+  };
+}
+
 type TicketResult<T> = { ok: true; data: T } | { ok: false; error: string; status: number };
 
 async function supportTicketRequest<T>(path: string, options: RequestInit = {}): Promise<TicketResult<T>> {
-  const result = await fetchJsonForTenant<T>(path, options, getTenantId());
+  const toDesk = supportDeskPath(path);
+  // Other desks take every change as a POST.
+  const sent = toDesk !== path && options.method === "PATCH" ? { ...options, method: "POST" } : options;
+  const result = await fetchJsonForTenant<T>(toDesk, sent, getTenantId());
   if (result.ok && result.body !== undefined) return { ok: true, data: result.body as T };
   const status = Number(result.status ?? 0);
   const error =
@@ -5585,8 +5627,27 @@ export function getSupportDeskAccess(): Promise<boolean> {
   return getSupportDeskIdentity().then((identity) => identity.staff);
 }
 
-export function getSupportDeskStatus() {
-  return supportTicketRequest<SupportDeskStatus>("/support/tickets-status");
+export async function getSupportDeskStatus(): Promise<TicketResult<SupportDeskStatus>> {
+  const result = await supportTicketRequest<SupportDeskStatus>("/support/tickets-status");
+  // Files and Bwena IoT answer for several mailboxes at once; this page only needs where replies come from.
+  if (!result.ok || !Array.isArray(result.data.imap)) return result;
+  const imap = { configured: true, running: true, lastPollAt: null, lastSuccessAt: null, lastError: null, lastImported: 0 };
+  const boxes = (result.data as unknown as { mailboxes?: string[] }).mailboxes ?? [];
+  return { ok: true, data: { mailbox: boxes.join(", "), imap, sending: { from: boxes.join(", "), resendConfigured: true } } };
+}
+
+/** Ask Ada. Her answer comes from the shared assistant, through this app's server. */
+export async function askAda(messages: Array<{ role: "user" | "assistant"; content: string }>, page: string, findings: string[]) {
+  const result = await fetchJsonForTenant<{ ada?: { reply?: string } }>(
+    "/api/ada/chat",
+    {
+      method: "POST",
+      body: JSON.stringify({ messages, context: { surface: "vivitel", view: page, contextHints: findings.join("\n").slice(0, 2000) } })
+    },
+    getTenantId()
+  );
+  const reply = String(result.body?.ada?.reply ?? "").trim();
+  return result.ok && reply ? reply : null;
 }
 
 export function pollSupportMailboxNow() {
@@ -5597,7 +5658,8 @@ export function pollSupportMailboxNow() {
 export async function downloadSupportTicketAttachment(id: string, filename: string): Promise<string | null> {
   try {
     const tenantId = getTenantId();
-    const response = await fetch(buildUrl(`/support/ticket-attachments/${encodeURIComponent(id)}`, tenantId), {
+    const path = supportDeskPath(`/support/ticket-attachments/${encodeURIComponent(id)}`);
+    const response = await fetch(buildUrl(path, tenantId), {
       headers: buildAuthHeaders(tenantId, getApiKey())
     });
     if (!response.ok) {

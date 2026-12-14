@@ -381,7 +381,7 @@ export default function SupportTicketsPanel({
     setCheckingMailbox(true);
     const result = await pollSupportMailboxNow();
     setCheckingMailbox(false);
-    if (result.ok && deskStatus) setDeskStatus({ ...deskStatus, imap: result.data.imap });
+    if (result.ok && deskStatus && !Array.isArray(result.data.imap)) setDeskStatus({ ...deskStatus, imap: result.data.imap });
     void loadList();
   };
 

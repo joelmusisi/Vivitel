@@ -66,8 +66,22 @@ export function TopNav() {
   const supportStaff = useSupportDeskStaff();
   const principalIdentity = readPrincipalIdentity();
 
+  const chatAccountRef = useRef(readPrincipalIdentity().userId || readPrincipalIdentity().email);
   useEffect(() => {
     const syncAccountLabel = () => {
+      const identity = readPrincipalIdentity();
+      const account = identity.userId || identity.email;
+      if (account && account !== chatAccountRef.current) {
+        chatAccountRef.current = account;
+        setShowChat(false);
+        setChatInput("");
+        setChatConversation(null);
+        setChatEnded(false);
+        setChatName(localStorage.getItem("vivi.chat.name") ?? "");
+        setChatEmail(localStorage.getItem("vivi.chat.email") ?? "");
+        setChatConversationId(localStorage.getItem("vivi.chat.conversationId") ?? "");
+        setChatAgent(null);
+      }
       setAccountLabel(getCurrentAccountLabel());
       setImpersonating(isImpersonating());
       setNavAccessStamp((value) => value + 1);

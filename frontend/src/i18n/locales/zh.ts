@@ -145,7 +145,7 @@ const zh: Messages = {
   // Navigation
   "FLEET OVERVIEW": "车队概览",
   "SUPPORT CENTRE": "支持中心",
-  "Command Center": "指挥中心",
+  "Central Support": "中央支持",
   "ACTIVITY TIMELINE": "活动时间线",
   "Trip Timeline": "行程时间线",
   "DRIVER COACHING": "驾驶员辅导",

@@ -6,6 +6,7 @@ import {
   type AdaInsight
 } from "../utils/adaInsights";
 import { subscribeScopeChange } from "../utils/tenantContext";
+import { askAda, getStoredApiKey } from "../utils/api";
 
 type AdaMessage = { role: "user" | "assistant"; content: string; insights?: AdaInsight[] };
 
@@ -39,6 +40,7 @@ export function AdaAssistant() {
     }
   ]);
   const [inputValue, setInputValue] = useState("");
+  const [thinking, setThinking] = useState(false);
 
   // Findings belong to one site; a site or organisation switch clears them.
   useEffect(() => subscribeScopeChange(() => clearAdaInsights()), []);
@@ -53,21 +55,31 @@ export function AdaAssistant() {
 
   const badgeCount = !isOpen && insightsKey !== seenKey ? insights.length : 0;
 
-  const reply = (question: string) => {
-    setMessages((prev) => [...prev, { role: "user", content: question }]);
-    setTimeout(() => {
-      setMessages((prev) => [
-        ...prev,
-        DATA_QUESTION.test(question)
-          ? insightSummary(insights)
-          : { role: "assistant", content: "I'm here to help! This is a sample response. For more detailed assistance, please visit the help section." }
-      ]);
-    }, 300);
+  const reply = async (question: string) => {
+    if (thinking) return;
+    const asked: AdaMessage[] = [...messages, { role: "user", content: question }];
+    setMessages(asked);
+    // Findings on the open pages answer data questions at once; Ada answers the rest.
+    if (insights.length && DATA_QUESTION.test(question)) {
+      setMessages((prev) => [...prev, insightSummary(insights)]);
+      return;
+    }
+    setThinking(true);
+    const account = getStoredApiKey();
+    const answer = await askAda(
+      asked.slice(-12).map(({ role, content }) => ({ role, content })),
+      window.location.pathname,
+      insights.map((insight) => `${insight.title}: ${insight.reason}`)
+    );
+    setThinking(false);
+    // Someone else may have signed in while Ada was thinking.
+    if (getStoredApiKey() !== account) return;
+    setMessages((prev) => [...prev, { role: "assistant", content: answer ?? "Ada is not available right now." }]);
   };
 
   const handleSendMessage = () => {
-    if (!inputValue.trim()) return;
-    reply(inputValue);
+    if (!inputValue.trim() || thinking) return;
+    void reply(inputValue);
     setInputValue("");
   };
 
@@ -129,6 +141,7 @@ export function AdaAssistant() {
                 </div>
               </div>
             ))}
+            {thinking ? <div className="ada-message ada-message--assistant" role="status">…</div> : null}
           </div>
 
           <div className="ada-assistant-input-area">
@@ -145,7 +158,7 @@ export function AdaAssistant() {
             <button
               onClick={handleSendMessage}
               className="ada-assistant-send"
-              disabled={!inputValue.trim()}
+              disabled={thinking || !inputValue.trim()}
               aria-label="Send message"
             >
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -158,11 +171,11 @@ export function AdaAssistant() {
           <div className="ada-assistant-suggestions">
             <div className="ada-suggestions-label">Suggestions</div>
             <div className="ada-suggestions-grid">
-              <button className="ada-suggestion-pill" onClick={() => reply("What is wrong with the fuel data?")}>
+              <button className="ada-suggestion-pill" onClick={() => void reply("What is wrong with the fuel data?")}>
                 Data issues{insights.length ? ` (${insights.length})` : ""}
               </button>
-              <button className="ada-suggestion-pill">Fleet Overview</button>
-              <button className="ada-suggestion-pill">Asset Status</button>
+              <button className="ada-suggestion-pill" onClick={() => void reply("Where do I see an overview of my fleet?")}>Fleet Overview</button>
+              <button className="ada-suggestion-pill" onClick={() => void reply("How do I check the status of an asset?")}>Asset Status</button>
             </div>
           </div>
         </div>

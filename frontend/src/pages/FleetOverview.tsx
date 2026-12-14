@@ -13,6 +13,7 @@ import {
 import { getSharedRealtimeClient, type RealtimeWsClient } from "../utils/realtimeWs";
 import { useLocation, useNavigate } from "react-router-dom";
 import SupportTicketsPanel from "../components/SupportTicketsPanel";
+import { useSupportDesk } from "../hooks/useSupportDesk";
 import { useSupportDeskIdentity } from "../hooks/useSupportDeskStaff";
 import { usePageRefresh } from "../utils/pageRefresh";
 
@@ -206,7 +207,7 @@ export default function FleetOverview() {
   };
 
   const supportTabs = isSupportAgent ? (
-    <div className="support-tabs" role="tablist" aria-label="Support Centre">
+    <div className="support-tabs" role="tablist" aria-label="Central Support">
       {SUPPORT_TABS.map((tab) => (
         <button
           key={tab.key}
@@ -221,6 +222,14 @@ export default function FleetOverview() {
         </button>
       ))}
     </div>
+  ) : null;
+  const desk = useSupportDesk(isSupportAgent);
+  const deskPicker = desk.apps.length > 1 ? (
+    <select className="support-desk-picker" aria-label="Support page" value={desk.app} onChange={(event) => desk.choose(event.target.value)}>
+      {desk.apps.map((entry) => (
+        <option key={entry.id} value={entry.id}>{entry.label}</option>
+      ))}
+    </select>
   ) : null;
   // On Email tickets the tabs share one row with the status filters (inside the ticket toolbar).
   const ticketsTab = isSupportAgent && activeTab === "tickets";
@@ -262,10 +271,11 @@ export default function FleetOverview() {
 
       {ticketsTab && (
         <SupportTicketsPanel
-          leading={supportTabs}
-          agents={supportRoster}
-          currentUserId={deskAgent?.id || principal.userId}
-          currentUserName={deskAgent?.name || ""}
+          key={desk.app}
+          leading={<>{deskPicker}{supportTabs}</>}
+          agents={desk.isOwn ? supportRoster : desk.agents}
+          currentUserId={desk.isOwn ? deskAgent?.id || principal.userId : desk.agent?.id ?? ""}
+          currentUserName={desk.isOwn ? deskAgent?.name || "" : desk.agent?.name ?? ""}
         />
       )}
 

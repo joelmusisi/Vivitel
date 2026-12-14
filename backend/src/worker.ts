@@ -152,6 +152,18 @@ import {
   resolveComposedName,
   writeUserProfile
 } from "./shared/userProfileStorage";
+import {
+  devicesNamed,
+  filterLivePayload,
+  filterTraccarBody,
+  ownsAccessToken,
+  parseTraccarCall,
+  routeRequirement,
+  shareTokenFromUrl,
+  traccarCallDenial,
+  type TokenOwner
+} from "./shared/accessWalls";
+import { isDeskCall, readDeskCall, serveCentralSupport } from "./shared/centralSupport";
 import { DEMO_HIERARCHY_IDS, DEMO_TENANT_ID, filterHierarchyForRegion, isSharedDemoDatabaseTenant, sharedDemoPathFromHierarchy, type SharedDemoPath } from "./shared/regionHierarchy";
 import { hierarchyHasZaBranch, migrateZaKarongoPartition } from "./shared/migrateZaKarongo";
 import {
@@ -325,6 +337,13 @@ import {
 export { ViviRealtimeHub, TraccarSocketBridge };
 
 export interface Env {
+  /** Central Support between the three apps; see shared/centralSupport.ts. Off until the secret is set. */
+  CENTRAL_SUPPORT_SECRET?: string;
+  CENTRAL_SUPPORT_AGENTS?: string;
+  CENTRAL_SUPPORT_URLS?: string;
+  /** Ada's shared brain (Files) and this app's own key for it. */
+  ADA_CORE_URL?: string;
+  ADA_APP_KEY?: string;
   /** Set while the Worker runs, not a setting. */
   recordAlertVideo?: (alert: AlertVideoRequest) => Promise<void>;
   /** System Monitoring (files.net/monitor-worker): off unless the URL and the matching token are set. */
@@ -456,6 +475,7 @@ interface PersonalAccessToken {
   status: TokenStatus;
   daysToExpiry: number;
   username?: string;
+  ownerId?: string;
   createdAt: string;
 }
 
@@ -5198,6 +5218,88 @@ async function resolveSupportDeskAgent(request: Request, env: Env): Promise<{ id
   return { id: me.id, name: me.name || me.email || "Support agent", email: me.email || "" };
 }
 
+const ADA_ACTIONS = /^\/api\/ada\/(chat|settings|lessons|feedback)$/;
+
+/** Ada's shared brain, asked as the signed-in person. ADA_APP_KEY never leaves the server. */
+async function handleAdaRequest(request: Request, env: Env, action: string): Promise<Response> {
+  const principal = await getPrincipal(request, env);
+  let email = "";
+  if (principal.kind === "admin") email = String((await getAdminEmail(env)) ?? "");
+  else if (principal.kind === "user") {
+    const row = await env.VIVI_D1
+      .prepare(`SELECT email FROM rbac_users WHERE id = ?1 LIMIT 1`)
+      .bind(principal.userId)
+      .first<{ email: string }>();
+    email = String(row?.email ?? "");
+  }
+  email = email.trim().toLowerCase();
+  if (!email) return unauthorized();
+  const core = String(env.ADA_CORE_URL ?? "").trim().replace(/\/+$/, "");
+  const key = String(env.ADA_APP_KEY ?? "").trim();
+  if (!core || !key) return serviceUnavailable({ error: "Ada is not connected on this server yet." });
+  try {
+    const upstream = await fetch(`${core}/ada-assistant/${action}`, {
+      method: request.method,
+      headers: { "content-type": "application/json", accept: "application/json", "x-ada-app-key": key, "x-ada-user": email },
+      body: request.method === "GET" ? undefined : await request.text()
+    });
+    return json(await upstream.json().catch(() => ({ error: "Ada did not answer." })), { status: upstream.status });
+  } catch {
+    return serviceUnavailable({ error: "Ada did not answer." });
+  }
+}
+
+/** Central Support: this person's own desk, and the Files and Bwena IoT desks they were given. */
+async function handleCentralSupport(request: Request, env: Env, url: URL): Promise<Response> {
+  const path = url.pathname.slice("/support/central/".length).replace(/\/+$/, "");
+  const denied = () => json({ ok: false, error: "You do not have access to this support desk." }, { status: 403 });
+
+  // Another app's server, for a person it has checked. The roster here still decides.
+  if (path.startsWith("desk/")) {
+    const call = path.slice(5);
+    if (!isDeskCall(request.method, call)) return json({ ok: false, error: "Not found" }, { status: 404 });
+    const said = await readDeskCall(request, env, "vivitel", `${call}${url.search}`);
+    const agent = said ? await supportDeskAgentByEmail(env, said.person.email) : null;
+    if (!said || !agent) return denied();
+    if (call === "access") return json({ staff: true, agent });
+    if (call === "agents") {
+      const agents = (await readOwnSupportAgents(env)).map((row) => ({
+        id: row.id, name: row.name, email: row.email, role: row.category, online: false, lastSeen: null
+      }));
+      return json({ agents });
+    }
+    const [section, id, action] = call.split("/");
+    const isUpdate = request.method === "POST" && section === "tickets" && Boolean(id) && !action;
+    let body = said.body;
+    if (isUpdate) {
+      const checked = await checkedTicketAssignment(env, body);
+      if ("error" in checked) return badRequest(checked.error);
+      body = checked.body;
+    }
+    const inner = new Request(request.url, {
+      method: isUpdate ? "PATCH" : request.method,
+      ...(request.method === "GET" ? {} : { body: body || "{}" })
+    });
+    return proxySupportTicketRequest(inner, env, agent, `/operational/support/${call}`, call === "tickets" ? url.search : "");
+  }
+
+  const agent = await resolveSupportDeskAgent(request, env);
+  if (!agent) return denied();
+  const answer = await serveCentralSupport(request, env, "vivitel", path, url.search, agent);
+  // The app calls api.vivitelematics.ca from its own hosts, so the answer needs CORS itself.
+  const headers = new Headers(answer.headers);
+  headers.set("access-control-allow-origin", "*");
+  headers.set("access-control-allow-headers", CORS_ALLOW_HEADERS);
+  return new Response(answer.body, { status: answer.status, headers });
+}
+
+async function supportDeskAgentByEmail(env: Env, email: string) {
+  const me = (await readOwnSupportAgents(env)).find((agent) => agent.email.trim().toLowerCase() === email);
+  if (me) return (await actorIsUnactivatedDemo(env, me.id)) ? null : { id: me.id, name: me.name || me.email, email: me.email };
+  const adminEmail = String((await getAdminEmail(env)) ?? "").trim().toLowerCase();
+  return adminEmail && adminEmail === email ? { id: "admin", name: "Administrator", email: adminEmail } : null;
+}
+
 /** Assigning a ticket: only to someone on the Own Support / Admin roster; the name comes from the roster, not the caller. */
 async function checkedTicketAssignment(env: Env, rawBody: string): Promise<{ body: string } | { error: string }> {
   let parsed: Record<string, unknown>;
@@ -6432,6 +6534,53 @@ async function allowedTraccarDeviceIdsForCaller(
     };
   }
   return buildRealtimeScope(assets, traccarDeviceListCache.devices, "").deviceIds;
+}
+
+/** Vehicles a signed-in user holds: in the open database, or in all of theirs when none is named. null = platform admin. */
+async function traccarWallFor(request: Request, env: Env, url: URL): Promise<Set<number> | null> {
+  const tenantId = getTenantId(request, url);
+  const access = await readOperationalAccess(request, env, tenantId);
+  if (access?.isAdmin) return null;
+  const held = new Set<number>();
+  if (!access) return held;
+  for (const tenant of tenantId ? [tenantId] : access.allowedTenants) {
+    const ids = await allowedTraccarDeviceIdsForCaller(request, env, tenant);
+    if (ids === "all") return null;
+    for (const id of ids ?? []) held.add(id);
+  }
+  return held;
+}
+
+/** A vehicle added a moment ago is not in the cached device list yet: look again before refusing it. */
+async function traccarWallForCall(request: Request, env: Env, url: URL, named: number[]): Promise<Set<number> | null> {
+  const held = await traccarWallFor(request, env, url);
+  if (!held || named.every((id) => held.has(id)) || Date.now() - (traccarDeviceListCache?.at ?? 0) < 5_000) return held;
+  if (traccarDeviceListCache) traccarDeviceListCache.at = 0;
+  return traccarWallFor(request, env, url);
+}
+
+/** The person a personal access token belongs to; null for a platform admin, who sees all. */
+async function accessTokenOwner(request: Request, env: Env): Promise<TokenOwner | null> {
+  const principal = await getPrincipal(request, env);
+  if (principal.kind !== "user") return null;
+  const row = await env.VIVI_D1
+    .prepare("SELECT name, email FROM rbac_users WHERE id = ?1 LIMIT 1")
+    .bind(principal.userId)
+    .first<{ name?: string; email?: string }>();
+  return { userId: principal.userId, email: String(row?.email ?? ""), name: String(row?.name ?? "") };
+}
+
+/** Routes that only checked for a session: also ask for the right database, or the platform. */
+async function accessWallDenial(request: Request, env: Env, url: URL): Promise<Response | null> {
+  const needs = routeRequirement(url.pathname);
+  if (!needs || request.method === "OPTIONS") return null;
+  const auth = await requireApiKey(request, env);
+  if (auth) return auth;
+  if ((await getPrincipal(request, env)).kind === "admin") return null;
+  if (needs === "platform") return forbidden();
+  const tenantId = getTenantId(request, url);
+  if (!tenantId) return null;
+  return (await readOperationalAccess(request, env, tenantId)) ? null : forbidden();
 }
 
 async function hydrateRbacUserAssignmentFields(
@@ -7676,6 +7825,7 @@ async function createPat(
     organisationGroup?: string;
     expiryDays?: number;
     username?: string;
+    ownerId?: string;
   }
 ): Promise<PersonalAccessToken> {
   const id = uuid();
@@ -7694,6 +7844,7 @@ async function createPat(
     status: "Active",
     daysToExpiry: expiryDays,
     username: input.username ?? "",
+    ...(input.ownerId ? { ownerId: input.ownerId } : {}),
     createdAt: now.toISOString()
   };
 
@@ -10236,6 +10387,9 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         });
       }
 
+      const walled = await accessWallDenial(request, env, url);
+      if (walled) return walled;
+
       // WebSocket realtime hub (Live Tracking / Streams / Support).
       // Normalize trailing slashes so /ws and /ws/ both match.
       const wsPath = url.pathname.replace(/\/+$/, "") || "/";
@@ -10854,6 +11008,11 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         const agent = await resolveSupportDeskAgent(request, env);
         return json({ staff: Boolean(agent), agent: agent ? { id: agent.id, name: agent.name } : null });
       }
+
+      const adaAction = url.pathname.match(ADA_ACTIONS)?.[1];
+      if (adaAction) return handleAdaRequest(request, env, adaAction);
+
+      if (url.pathname.startsWith("/support/central/")) return handleCentralSupport(request, env, url);
 
       // Live chat is for the support / admin team only; customers contact support@ by email instead.
       if (url.pathname === "/support/chat" || url.pathname.startsWith("/support/chat/")) {
@@ -13759,11 +13918,12 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
       case "/api/traccar/proxy/live": {
         const auth = await requireApiKey(request, env);
         if (auth) return auth;
+        const held = await traccarWallFor(request, env, url);
         // Pushed feed first (Traccar socket / forwarding): no Traccar API calls per request.
         const bridged = (await fetchTraccarLiveFromBridge(env)) as (TraccarLivePayload & { feedFresh?: boolean }) | null;
         if (bridged?.feedFresh && Array.isArray(bridged.live) && bridged.live.length) {
           const { feedFresh: _fresh, ...payload } = bridged;
-          return json(payload);
+          return json(held ? filterLivePayload(payload, held) : payload);
         }
         try {
           const [devicesResp, positionsResp] = await Promise.all([
@@ -13785,7 +13945,9 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
             });
           }
           if (!positionsResp.ok) {
-            const devices = Array.isArray(devicesResp.body) ? devicesResp.body : [];
+            const devices = (Array.isArray(devicesResp.body) ? devicesResp.body : []).filter(
+              (device: any) => !held || held.has(Number(device?.id))
+            );
             const live = devices.map((device: any) => ({
               deviceId: (device as any)?.id,
               imei: (device as any)?.uniqueId,
@@ -13808,7 +13970,8 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
 
           const devices = Array.isArray(devicesResp.body) ? devicesResp.body : [];
           const positions = Array.isArray(positionsResp.body) ? positionsResp.body : [];
-          return json(buildTraccarLivePayload(devices, positions, { source: "http" }));
+          const payload = buildTraccarLivePayload(devices, positions, { source: "http" });
+          return json(held ? filterLivePayload(payload, held) : payload);
         } catch (err: any) {
           return json({
             ok: true,
@@ -13896,18 +14059,31 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           let routeThinMax = 0;
           let routeCacheKey = "";
           let upstreamPath = streamax?.path ?? traccarPath;
+          const call = parseTraccarCall(upstreamPath);
+          let sent: unknown = null;
+          try {
+            sent = typeof init.body === "string" ? JSON.parse(init.body) : null;
+          } catch {
+            // Traccar answers for a malformed body.
+          }
+          const held = await traccarWallForCall(request, env, url, call ? devicesNamed(call, method, sent) : []);
+          const refused = held ? traccarCallDenial(call, method, sent, held) : null;
+          if (refused) return json({ error: refused }, { status: 403 });
           if (!streamax && method === "GET" && /\/reports\/route(?:\?|$)/.test(traccarPath) && /[?&]viviThin=/.test(traccarPath)) {
             const [pathOnly, qs = ""] = traccarPath.split("?");
             const params = new URLSearchParams(qs);
             routeThinMax = Math.max(0, Math.min(10_000, Math.floor(Number(params.get("viviThin")) || 0)));
             params.delete("viviThin");
             upstreamPath = `${pathOnly}?${params.toString()}`;
-            routeCacheKey = `${upstreamPath}|${routeThinMax}`;
+            // A group report is narrowed per caller, so it is never shared between them.
+            const vehicles = held && params.has("groupId") ? Array.from(held as Set<number>).sort((a, b) => a - b).join(",") : "";
+            routeCacheKey = `${upstreamPath}|${routeThinMax}|${vehicles}`;
             const hit = traccarRouteCache.get(routeCacheKey);
             if (hit && Date.now() - hit.at < 60_000) return json(hit.body, { status: 200 });
           }
 
           const resp = await traccarFetch(env, upstreamPath, init);
+          if (held && call && resp.ok && method === "GET") resp.body = filterTraccarBody(call, resp.body, held) as typeof resp.body;
           if (streamax && resp.ok && Array.isArray(resp.body)) {
             const replaced = new Set(streamax.replaces.map((id) => id.toLowerCase()));
             return json([
@@ -14428,20 +14604,23 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         if (request.method === "GET") {
           const auth = await requireApiKey(request, env);
           if (auth) return auth;
+          const owner = await accessTokenOwner(request, env);
           const tokens = await listPats(env);
-          return json({ tokens });
+          return json({ tokens: owner ? tokens.filter((token) => ownsAccessToken(token, owner)) : tokens });
         }
         if (request.method === "POST") {
           const auth = await requireApiKey(request, env);
           if (auth) return auth;
           try {
             const body = (await request.json()) as Partial<PersonalAccessToken>;
+            const owner = await accessTokenOwner(request, env);
             const pat = await createPat(env, {
+              ownerId: owner?.userId,
               description: body.description,
               organisationName: body.organisationName,
               organisationGroup: body.organisationGroup,
               expiryDays: body.daysToExpiry,
-              username: body.username
+              username: owner?.email || body.username
             });
             return json({ token: pat });
           } catch {
@@ -17307,6 +17486,10 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
 
           const assetId = normalizeId(parsed.value?.assetId);
           if (!assetId) return badRequest("assetId is required.");
+          const shareAccess = await readOperationalAccess(request, env, tenantId);
+          if (!shareAccess) return forbidden();
+          const shareAsset = (await listEntitiesFromVps(env, "assets", tenantId))?.find((row) => String(row.id ?? "") === assetId);
+          if (shareAsset && !rowInSiteScope(shareAsset, { siteNames: shareAccess.siteNames }, { siteRequired: true })) return forbidden();
 
           const now = Date.now();
           const expiryRaw = String(parsed.value?.expiresAt ?? parsed.value?.expiryDate ?? "").trim();
@@ -17369,6 +17552,12 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
 
           if (!normalizedRecipients.length) return badRequest("At least one valid recipient email is required.");
           if (!shareUrl) return badRequest("shareUrl is required.");
+          // Only a live link made in this database may be mailed in the company's name.
+          const sharedRaw = await env.ViviTEL.get(`share:live:${shareTokenFromUrl(shareUrl)}`).catch(() => null);
+          const sharedTenant = sharedRaw ? String((JSON.parse(sharedRaw) as { tenantId?: string })?.tenantId ?? "") : "";
+          if (!sharedTenant || !(await readOperationalAccess(request, env, sharedTenant))) {
+            return badRequest("This live link is not valid any more. Create it again.");
+          }
 
           const fromEmail = String(env.MAIL_FROM ?? "").trim();
           const fromName = String(env.MAIL_FROM_NAME ?? env.APP_NAME ?? "Vivi Telematics").trim();
@@ -17556,6 +17745,9 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           if (auth) return auth;
           const parts = url.pathname.split("/");
           const id = parts[2];
+          const owner = await accessTokenOwner(request, env);
+          const current = owner ? await readPat(env, id) : null;
+          if (owner && (!current || !ownsAccessToken(current, owner))) return notFound();
           const revoked = await revokePat(env, id);
           if (!revoked) return notFound();
           return json({ token: revoked });
