@@ -37,6 +37,27 @@ describe("VIVI camera alarm notifications", () => {
     expect(items.some((row) => row.description === "My custom alert")).toBe(true);
   });
 
+  it("have the same fixed number on every site, whatever number was saved before", () => {
+    const site = (smokingId: string, extra: number) =>
+      ensureSiteTraccarDefaultNotifications([
+        ...Array.from({ length: extra }, (_, i) => ({ description: `Custom ${i}`, type: "Custom", availability: "Available", eventId: String(100 + i) })),
+        { description: "VIVI Smoking", type: "System", availability: "Available", eventId: smokingId }
+      ]).items;
+    for (const items of [site("584", 3), site("591", 1100)]) {
+      const id = (name: string) => items.find((row) => row.description === name)?.eventId;
+      expect(id("VIVI Driver Fatigue")).toBe("1001");
+      expect(id("VIVI Smoking")).toBe("1004");
+      expect(id("VIVI Video Equipment Fault")).toBe("1036");
+      expect(new Set(items.map((row) => row.eventId)).size).toBe(items.length);
+      expect(ensureSiteTraccarDefaultNotifications(items).changed).toBe(false);
+    }
+  });
+
+  it("do not move the number of any other row", () => {
+    const before = ensureSiteTraccarDefaultNotifications([]).items.filter((row) => !isViviCameraAlarmNotification(row.description));
+    expect(before.map((row) => row.eventId)).toEqual(before.map((_, index) => String(index + 1)));
+  });
+
   it("keep a site's own edits to a VIVI row", () => {
     const edited = {
       description: "VIVI Smoking",

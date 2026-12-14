@@ -3214,7 +3214,7 @@ export default function TripTimeline() {
       trips: trips.map((trip) => ({ start: trip.start, end: trip.end, driver: normalizeDriverName(trip.driver), segments: trip.segments })),
       events: notificationEvents.map((event) => ({
         at: event.at,
-        name: notifications.find((n) => n.id === event.id)?.name ?? "Notification",
+        name: notifications.find((n) => n.id === event.id)?.name ?? "Event",
         value: event.eventValue,
         location: event.location,
         durationMinutes: event.durationMinutes

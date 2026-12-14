@@ -123,7 +123,7 @@ export default function NotificationAnalyser() {
         </div>
         <div className="token-table">
           <div className="token-row token-row-head">
-            <span>Notification</span>
+            <span>Event</span>
             <span>Recent</span>
             <span>Severity</span>
           </div>

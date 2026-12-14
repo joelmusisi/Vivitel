@@ -8496,7 +8496,7 @@ export default function LiveTracking() {
                                 </strong>
                               </div>
                               <div className="easytrack-popup-row">
-                                <span>Notification</span>
+                                <span>Event</span>
                                 <strong>{matchedNotification.labels.map(notificationDisplayName).join(", ") || "Unknown"}</strong>
                               </div>
                               <div className="easytrack-popup-row">
@@ -8591,7 +8591,7 @@ export default function LiveTracking() {
                               </strong>
                             </div>
                             <div className="easytrack-popup-row">
-                              <span>Notification</span>
+                              <span>Event</span>
                               <strong>{point.labels.map(notificationDisplayName).join(", ") || "Unknown"}</strong>
                             </div>
                             <div className="easytrack-popup-row">
@@ -8652,7 +8652,7 @@ export default function LiveTracking() {
                           </div>
                           <div className="easytrack-popup-row">
                             <span>Event</span>
-                            <strong>{point.labels.map(notificationDisplayName).join(", ") || "Notification-triggered recording"}</strong>
+                            <strong>{point.labels.map(notificationDisplayName).join(", ") || "Event-triggered recording"}</strong>
                           </div>
                           <div className="easytrack-popup-row">
                             <span>Date and time</span>

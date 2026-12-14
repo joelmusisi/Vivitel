@@ -27,7 +27,9 @@ import {
   ensureDetailedRecordSettings,
   filterFmNotificationRows,
   isFmNotificationDescription,
-  normalizeNotificationLibraryRow
+  normalizeNotificationLibraryRow,
+  notificationDescriptionKey,
+  videoEventId
 } from "../../data/notificationLibrary";
 import {
   buildTeltonikaAnalogInputParameterRows,
@@ -67,8 +69,7 @@ import {
   libraryRowNeedsComputedAttribute,
   mapPool,
   prefetchTraccarLibraryCatalogs,
-  syncNotificationLibraryItemToTraccar,
-  toNotificationLibraryBindingId
+  syncNotificationLibraryItemToTraccar
 } from "../../utils/traccarNotificationLibrarySync";
 import { stampNotificationRowsWithGpsIotEventIds } from "../../utils/gpsiotNotificationMap";
 import {
@@ -171,6 +172,7 @@ export default function Libraries({
   // Refresh must not throw away a notification that is being edited.
   const editingNotificationRef = useRef<NotificationRow | null>(null);
   editingNotificationRef.current = editingNotification;
+  const savingNotificationRef = useRef(false);
   const [editingNotificationOriginal, setEditingNotificationOriginal] = useState<string | null>(null);
   const [notificationItems, setNotificationItems] = useState<NotificationRow[]>(notificationRows);
   const [filterText, setFilterText] = useState("");
@@ -494,7 +496,7 @@ export default function Libraries({
     rows: NotificationRow[],
     syncBackend = true,
     feedback = false,
-    options?: { changedDescriptions?: string[] }
+    options?: { changedDescriptions?: string[]; previousDescription?: string }
   ) => {
     const activeSite = readActiveSiteName();
     if (!activeSite) {
@@ -582,6 +584,7 @@ export default function Libraries({
           tenantId,
           parameterCatalog,
           deviceBinding: deviceBindingForFuel,
+          previousDescription: options?.previousDescription,
           notificationsCatalog: catalogs.notifications,
           computedAttributesCatalog: catalogs.computedAttributes
         })
@@ -634,6 +637,9 @@ export default function Libraries({
         }`;
         showToast(message, "error");
       }
+    } catch (error: any) {
+      // The library is saved; only the copy on the VIVI server is not up to date yet.
+      showToast(`Event library saved, but not sent to VIVI. ${String(error?.message ?? error)}`, "error");
     } finally {
       endTraccarListCacheBatch();
     }
@@ -1220,10 +1226,12 @@ export default function Libraries({
       endSavingError("This event type is not supported.");
       return;
     }
-    const descKey = String(nextNotification.description ?? "").trim().toLowerCase();
+    if (savingNotificationRef.current) return;
+    const descKey = notificationDescriptionKey(nextNotification.description);
     if (
-      !editingNotificationOriginal &&
-      notificationItems.some((row) => String(row.description ?? "").trim().toLowerCase() === descKey)
+      notificationItems.some(
+        (row) => row.description !== editingNotificationOriginal && notificationDescriptionKey(row.description) === descKey
+      )
     ) {
       endSavingError("A library event with this description already exists. Open it to edit instead.");
       return;
@@ -1232,18 +1240,18 @@ export default function Libraries({
       if (!editingNotificationOriginal) return [...notificationItems, nextNotification];
       return notificationItems.map((row) => (row.description === editingNotificationOriginal ? nextNotification : row));
     })();
-    if (editingNotificationOriginal && editingNotificationOriginal !== nextNotification.description) {
-      const previous = notificationItems.find((row) => row.description === editingNotificationOriginal);
-      if (
-        previous &&
-        toNotificationLibraryBindingId(previous) !== toNotificationLibraryBindingId(nextNotification)
-      ) {
-        void deleteNotificationLibraryItemFromTraccar(previous);
-      }
+    const previousDescription =
+      editingNotificationOriginal && editingNotificationOriginal !== nextNotification.description
+        ? editingNotificationOriginal
+        : undefined;
+    // Two quick clicks on Save would send the event twice, before the first one has an id.
+    savingNotificationRef.current = true;
+    if (previousDescription && editingNotificationOriginal) {
       void propagateMonitoredEventRename(editingNotificationOriginal, nextNotification.description);
     }
     void persistNotificationItems(nextDraft, true, true, {
-      changedDescriptions: [nextNotification.description]
+      changedDescriptions: [nextNotification.description],
+      previousDescription
     })
       .then((ok) => {
         if (ok === false) return;
@@ -1251,7 +1259,10 @@ export default function Libraries({
         setEditingNotificationOriginal(null);
       })
       .catch((error) => {
-        endSavingError(String(error?.message ?? error ?? "Unable to save notification."));
+        endSavingError(String(error?.message ?? error ?? "Unable to save event."));
+      })
+      .finally(() => {
+        savingNotificationRef.current = false;
       });
   };
   const resetNotificationFormState = () => {
@@ -2425,6 +2436,9 @@ export default function Libraries({
         : false,
     [editingNotification]
   );
+  // A camera event is recognised by its name; under another name it would stop, and come back as a second event.
+  const lockNotificationName =
+    lockDefaultNotificationIdentity || Boolean(editingNotificationOriginal && videoEventId(editingNotificationOriginal));
 
   const showFuelTankComputationPanel = useMemo(() => {
     if (!editingNotification || lockEventParameters) return false;
@@ -3256,9 +3270,9 @@ export default function Libraries({
                 <input
                   className="libraries-event-input"
                   value={editingNotification.description}
-                  disabled={lockDefaultNotificationIdentity}
+                  disabled={lockNotificationName}
                   onChange={(event) => {
-                    if (lockDefaultNotificationIdentity) return;
+                    if (lockNotificationName) return;
                     setEditingNotification({
                       ...editingNotification,
                       description: event.target.value

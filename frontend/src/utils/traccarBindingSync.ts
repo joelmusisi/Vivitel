@@ -466,8 +466,13 @@ async function collectConfigGroupTraccarResourceIds(
     if (normalize(String(libraryItem.availability ?? "")) !== "available") continue;
 
     // One notification + one computed attribute per library row — never link every historical copy.
+    // A saved id that now belongs to another event would link the wrong one to the vehicle.
+    const isOtherEvent = (items: Array<{ id?: number | string; description?: string; attributes?: Record<string, unknown> }>, id: number) => {
+      const item = items.find((candidate) => Number(candidate.id ?? 0) === id);
+      return Boolean(item) && !traccarItemMatchesLibraryRow(item, libraryItem, tenantId ?? undefined);
+    };
     const cachedNotificationId = Number(libraryItem.traccarNotificationId ?? 0);
-    if (Number.isFinite(cachedNotificationId) && cachedNotificationId > 0) {
+    if (Number.isFinite(cachedNotificationId) && cachedNotificationId > 0 && !isOtherEvent(notifications, cachedNotificationId)) {
       notificationIds.add(Math.trunc(cachedNotificationId));
     } else if (!knownFromSync) {
       const match = notifications.find((item) =>
@@ -480,7 +485,7 @@ async function collectConfigGroupTraccarResourceIds(
     }
 
     const cachedAttributeId = Number(libraryItem.traccarComputedAttributeId ?? 0);
-    if (Number.isFinite(cachedAttributeId) && cachedAttributeId > 0) {
+    if (Number.isFinite(cachedAttributeId) && cachedAttributeId > 0 && !isOtherEvent(computedAttributes, cachedAttributeId)) {
       attributeIds.add(Math.trunc(cachedAttributeId));
     } else if (!knownFromSync) {
       const match = computedAttributes.find((item) =>

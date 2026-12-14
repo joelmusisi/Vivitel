@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { locationRulesForEvent, readLocationAlertScope } from "./locationAlertRules";
+import { eventSpeedLimitKph, locationRulesForEvent, readLocationAlertScope } from "./locationAlertRules";
 
 const sent: Array<{ to: string; subject: string }> = [];
 vi.mock("./alertEmailDelivery", async (importOriginal) => ({
@@ -125,5 +125,16 @@ describe("location alert email", () => {
     });
     expect(result.dispatched).toBe(true);
     expect(sent.map((item) => item.to)).toEqual(["owner@example.com"]);
+  });
+});
+
+describe("the speed limit shown with an event", () => {
+  const row = { parameters: { conditions: [{ field: "Road speed", operator: ">", value: "80" }] } };
+  it("is the zone's limit in km/h, else the limit of the library event", () => {
+    expect(eventSpeedLimitKph({ speedLimit: 43.1976 })).toBe(80);
+    expect(eventSpeedLimitKph({ speedLimit: 10.79913606911447 }, row)).toBe(20);
+    expect(eventSpeedLimitKph({}, row)).toBe(80);
+    expect(eventSpeedLimitKph({}, { parameters: { conditions: [{ field: "Speed", operator: "<", value: "5" }] } })).toBeUndefined();
+    expect(eventSpeedLimitKph({})).toBeUndefined();
   });
 });

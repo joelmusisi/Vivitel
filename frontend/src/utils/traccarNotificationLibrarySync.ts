@@ -34,7 +34,8 @@ import {
 import {
   parseViviScopedLibraryId,
   readViviLibraryIdFromComputedItem,
-  readViviMetaFromComputedItem
+  readViviMetaFromComputedItem,
+  stripViviMarkerFromDescription
 } from "./traccarComputedAttributeApi";
 import type { DeviceBindingLike } from "./fuelComputeFromDevice";
 import {
@@ -54,6 +55,8 @@ export type LibraryTraccarSyncOptions = {
   /** Prefetched catalogs — avoids GET /notifications and GET /attributes/computed per item. */
   notificationsCatalog?: TraccarNotification[];
   computedAttributesCatalog?: TraccarComputedAttribute[];
+  /** The event's name before this edit, so a rename updates its Traccar item instead of adding a second one. */
+  previousDescription?: string;
 };
 
 export type TraccarScopedSyncContext = {
@@ -128,13 +131,13 @@ const TRACCAR_EVENT_TYPE_BY_NAME: Record<string, string> = {
   "ignition on": "ignitionOn",
   "ignition off": "ignitionOff",
   "speed limit exceeded": "deviceOverspeed",
-  "fuel drop": "fuelDrop",
-  "fuel raise": "fuelIncrease",
-  "fuel increase": "fuelIncrease",
-  "fuel siphoning": "fuelDrop",
-  "fuel gradual drop": "fuelDrop",
-  "fuel refill (detected)": "fuelIncrease",
-  "fuel siphoning (detected)": "fuelDrop",
+  "fuel drop": "deviceFuelDrop",
+  "fuel raise": "deviceFuelIncrease",
+  "fuel increase": "deviceFuelIncrease",
+  "fuel siphoning": "deviceFuelDrop",
+  "fuel gradual drop": "deviceFuelDrop",
+  "fuel refill (detected)": "deviceFuelIncrease",
+  "fuel siphoning (detected)": "deviceFuelDrop",
   "geofence entered": "geofenceEnter",
   "geofence exited": "geofenceExit",
   "alarm": "alarm",
@@ -181,27 +184,31 @@ function resolveTraccarNotificationType(description: string, libraryType: string
 
 export { buildJexlExpressionFromConditions } from "./traccarAttributeMapper";
 
+const eventNameKey = (value: unknown) =>
+  normalizeKey(stripViviMarkerFromDescription(String(value ?? "")).replace(/^\*\s*/, ""));
+
+/**
+ * Whether a Traccar item is this library event. The name decides, never the event number: numbers are
+ * per site and move when events are added or removed, so a match on the number alone updated (or deleted)
+ * another event's item and left a second copy of this one behind.
+ */
 export function traccarItemMatchesLibraryRow(
   item: { attributes?: Record<string, unknown>; description?: string } | null | undefined,
   row: NotificationRow,
-  tenantId?: string
+  tenantId?: string,
+  previousDescription?: string
 ): boolean {
-  const libraryId = toNotificationLibraryBindingId(row);
-  const itemId = readViviLibraryIdFromComputedItem(item);
-  if (itemId === libraryId) return true;
+  if (!item) return false;
   if (tenantId) {
     const itemTenant = readTraccarItemTenantId(item);
     if (itemTenant && itemTenant !== tenantId) return false;
   }
-  const scoped = parseViviScopedLibraryId(itemId);
-  if (scoped) {
-    const eventKey = String(row.eventId ?? row.description ?? "").trim();
-    if (slug(scoped.eventKey) === slug(eventKey)) return true;
-  }
-  // Fallback: description match when viviLibraryId is missing or drifted.
-  const itemDescription = String(item?.description ?? "").trim().toLowerCase();
-  const rowDescription = String(row.description ?? "").trim().toLowerCase();
-  return Boolean(itemDescription && rowDescription && itemDescription === rowDescription);
+  // Items of a configuration group or of a location have their own owner.
+  if (parseViviScopedLibraryId(readViviLibraryIdFromComputedItem(item))) return false;
+  const attrs = (item.attributes ?? {}) as Record<string, unknown>;
+  if (attrs.viviLocationAlertId || attrs.viviLocationOverspeedMarker) return false;
+  const name = eventNameKey(item.description);
+  return Boolean(name) && [row.description, previousDescription].some((own) => eventNameKey(own) === name);
 }
 
 export function buildTraccarNotificationPayloadFromLibrary(
@@ -339,63 +346,66 @@ export function libraryRowNeedsComputedAttribute(
 
 async function loadNotificationsCatalog(options?: LibraryTraccarSyncOptions): Promise<TraccarNotification[]> {
   if (Array.isArray(options?.notificationsCatalog)) return options!.notificationsCatalog!;
-  return getTraccarNotifications();
+  return getTraccarNotifications({ strict: true });
 }
 
 async function loadComputedAttributesCatalog(
   options?: LibraryTraccarSyncOptions
 ): Promise<TraccarComputedAttribute[]> {
   if (Array.isArray(options?.computedAttributesCatalog)) return options!.computedAttributesCatalog!;
-  return getTraccarComputedAttributes();
+  return getTraccarComputedAttributes({ strict: true });
 }
 
-function findTraccarNotificationInCatalog(
-  items: TraccarNotification[],
-  libraryId: string,
-  tenantId?: string
-): TraccarNotification | null {
-  const matches = items.filter((item) => readViviLibraryId(item) === libraryId);
-  const scopedTenant = String(tenantId ?? "").trim();
-  if (!scopedTenant) return matches[0] ?? null;
-  return matches.find((item) => readTraccarItemTenantId(item) === scopedTenant) ?? null;
-}
+type CatalogItem = { id?: number | string; attributes?: Record<string, unknown>; description?: string };
 
-function findTraccarComputedAttributeInCatalog(
-  items: TraccarComputedAttribute[],
+/** The item of this event: the one saved with it when it still is this event, else the one with its name. */
+function findLibraryItemInCatalog<T extends CatalogItem>(
+  items: T[],
   row: NotificationRow,
-  attributeKey: string,
-  tenantId?: string
-): TraccarComputedAttribute | null {
-  const libraryId = toNotificationLibraryBindingId(row);
-  const libraryMatches = items.filter((item) => readViviLibraryId(item) === libraryId);
-  const scopedTenant = String(tenantId ?? "").trim();
-  const byLibraryId = scopedTenant
-    ? libraryMatches.find((item) => readTraccarItemTenantId(item) === scopedTenant)
-    : libraryMatches[0];
-  if (byLibraryId) return byLibraryId;
-  const byMatch = items.find((item) => traccarItemMatchesLibraryRow(item, row, tenantId));
-  if (byMatch) return byMatch;
-  const keyMatches = items.filter((item) => readComputedAttributeKey(item) === attributeKey);
-  if (!scopedTenant) return keyMatches[0] ?? null;
-  return keyMatches.find((item) => readTraccarItemTenantId(item) === scopedTenant) ?? null;
-}
-
-async function findTraccarNotificationByLibraryId(
-  libraryId: string,
+  storedId: number | null,
   options?: LibraryTraccarSyncOptions
-) {
-  const items = await loadNotificationsCatalog(options);
-  return findTraccarNotificationInCatalog(items, libraryId, options?.tenantId);
+): T | null {
+  const tenantId = String(options?.tenantId ?? "").trim() || undefined;
+  const own = items.filter((item) => traccarItemMatchesLibraryRow(item, row, tenantId, options?.previousDescription));
+  return (
+    own.find((item) => storedId && positiveId(item.id) === storedId) ??
+    own.find((item) => tenantId && readTraccarItemTenantId(item) === tenantId) ??
+    own[0] ??
+    null
+  );
 }
 
-async function findTraccarComputedAttributeForLibraryRow(
+/** A saved id counts only while the server's list shows it as this event. Without a list it is still tried. */
+const trustedStoredId = (items: CatalogItem[], storedId: number | null, found: CatalogItem | null) =>
+  storedId && (positiveId(found?.id) === storedId || !items.length) ? storedId : null;
+
+async function findLibraryNotification(row: NotificationRow, options?: LibraryTraccarSyncOptions) {
+  const items = await loadNotificationsCatalog(options);
+  const storedId = positiveId(row.traccarNotificationId);
+  const existing = findLibraryItemInCatalog(items, row, storedId, options);
+  return { storedId: trustedStoredId(items, storedId, existing), existingId: positiveId(existing?.id) };
+}
+
+async function findLibraryComputedAttribute(
   row: NotificationRow,
   attributeKey: string,
-  tenantId?: string,
   options?: LibraryTraccarSyncOptions
 ) {
   const items = await loadComputedAttributesCatalog(options);
-  return findTraccarComputedAttributeInCatalog(items, row, attributeKey, tenantId);
+  const storedId = positiveId(row.traccarComputedAttributeId);
+  const existing =
+    findLibraryItemInCatalog(items, row, storedId, options) ??
+    // Fuel level is written under a name of its own ("fuelLevel"), not under an event number.
+    (isFuelComputeNotification(row)
+      ? items.find(
+          (item) =>
+            readComputedAttributeKey(item) === attributeKey
+            && Boolean(options?.tenantId)
+            && readTraccarItemTenantId(item) === options!.tenantId
+            && !parseViviScopedLibraryId(readViviLibraryId(item))
+        ) ?? null
+      : null);
+  return { storedId: trustedStoredId(items, storedId, existing), existingId: positiveId(existing?.id) };
 }
 
 export type LibraryTraccarSyncResult = {
@@ -411,7 +421,6 @@ export type LibraryTraccarSyncResult = {
 
 async function removeDuplicateTraccarNotifications(
   row: NotificationRow,
-  libraryId: string,
   keepId: number,
   options?: LibraryTraccarSyncOptions
 ): Promise<void> {
@@ -420,14 +429,11 @@ async function removeDuplicateTraccarNotifications(
   const extras = items.filter((item) => {
     const id = positiveId(item.id);
     if (!id || id === keepId) return false;
-    if (!traccarItemMatchesLibraryRow(item, row, tenantId || undefined) && readViviLibraryId(item) !== libraryId) {
-      return false;
-    }
-    if (tenantId) {
-      const itemTenant = readTraccarItemTenantId(item);
-      if (itemTenant && itemTenant !== tenantId) return false;
-    }
-    return true;
+    // Only a library item is a copy; a notification somebody made in Traccar by hand is left alone,
+    // and so is one without a tenant: the server is shared, so it may be another customer's.
+    return isLibraryTraccarItem(item)
+      && (!tenantId || readTraccarItemTenantId(item) === tenantId)
+      && traccarItemMatchesLibraryRow(item, row, tenantId || undefined, options?.previousDescription);
   });
   for (const item of extras) {
     const id = positiveId(item.id);
@@ -446,27 +452,17 @@ async function removeDuplicateTraccarNotifications(
 
 async function removeDuplicateTraccarComputedAttributes(
   row: NotificationRow,
-  attributeKey: string,
   keepId: number,
   tenantId: string,
   options?: LibraryTraccarSyncOptions
 ): Promise<void> {
   const items = await loadComputedAttributesCatalog(options);
-  const libraryId = toNotificationLibraryBindingId(row);
   const extras = items.filter((item) => {
     const id = positiveId(item.id);
     if (!id || id === keepId) return false;
-    // Same library row (or same attribute key for that row) = duplicate from a prior sync.
-    const sameLibrary =
-      readViviLibraryId(item) === libraryId || traccarItemMatchesLibraryRow(item, row, tenantId);
-    const sameAttributeKey =
-      readComputedAttributeKey(item) === String(attributeKey ?? "").trim() && sameLibrary;
-    if (!sameLibrary && !sameAttributeKey) return false;
-    if (tenantId) {
-      const itemTenant = readTraccarItemTenantId(item);
-      if (itemTenant && itemTenant !== tenantId) return false;
-    }
-    return true;
+    return isLibraryTraccarItem(item)
+      && (!tenantId || readTraccarItemTenantId(item) === tenantId)
+      && traccarItemMatchesLibraryRow(item, row, tenantId || undefined, options?.previousDescription);
   });
   for (const item of extras) {
     const id = positiveId(item.id);
@@ -484,16 +480,15 @@ async function removeDuplicateTraccarComputedAttributes(
 
 async function upsertTraccarNotification(
   row: NotificationRow,
-  libraryId: string,
   payload: TraccarNotificationWritePayload,
   options?: LibraryTraccarSyncOptions
 ): Promise<{ ok: boolean; id: number | null; error?: string }> {
-  const storedId = positiveId(row.traccarNotificationId);
+  const { storedId, existingId } = await findLibraryNotification(row, options);
   if (storedId) {
     const result = await updateTraccarNotification(storedId, payload);
     if (result.ok) {
       const id = positiveId(result.body?.id) ?? storedId;
-      await removeDuplicateTraccarNotifications(row, libraryId, id, options);
+      await removeDuplicateTraccarNotifications(row, id, options);
       return { ok: true, id };
     }
     if (result.status !== 404) {
@@ -501,16 +496,11 @@ async function upsertTraccarNotification(
     }
   }
 
-  const existing =
-    (await findTraccarNotificationByLibraryId(libraryId, options)) ??
-    (await loadNotificationsCatalog(options)).find((item) => traccarItemMatchesLibraryRow(item, row, options?.tenantId)) ??
-    null;
-  const existingId = positiveId(existing?.id);
-  if (existingId) {
+  if (existingId && existingId !== storedId) {
     const result = await updateTraccarNotification(existingId, payload);
     if (result.ok) {
       const id = positiveId(result.body?.id) ?? existingId;
-      await removeDuplicateTraccarNotifications(row, libraryId, id, options);
+      await removeDuplicateTraccarNotifications(row, id, options);
       return { ok: true, id };
     }
     return {
@@ -523,7 +513,7 @@ async function upsertTraccarNotification(
   const created = await createTraccarNotification(payload);
   if (created.ok) {
     const id = positiveId(created.body?.id);
-    if (id) await removeDuplicateTraccarNotifications(row, libraryId, id, options);
+    if (id) await removeDuplicateTraccarNotifications(row, id, options);
     return { ok: true, id };
   }
   return {
@@ -539,12 +529,12 @@ async function upsertTraccarComputedAttribute(
   tenantId: string,
   options?: LibraryTraccarSyncOptions
 ): Promise<{ ok: boolean; id: number | null; error?: string }> {
-  const storedId = positiveId(row.traccarComputedAttributeId);
+  const { storedId, existingId } = await findLibraryComputedAttribute(row, payload.attribute, options);
   if (storedId) {
     const result = await updateTraccarComputedAttribute(storedId, { ...payload, id: storedId });
     if (result.ok) {
       const id = positiveId(result.body?.id) ?? storedId;
-      await removeDuplicateTraccarComputedAttributes(row, payload.attribute, id, tenantId, options);
+      await removeDuplicateTraccarComputedAttributes(row, id, tenantId, options);
       return { ok: true, id };
     }
     if (result.status !== 404) {
@@ -552,18 +542,11 @@ async function upsertTraccarComputedAttribute(
     }
   }
 
-  const existing = await findTraccarComputedAttributeForLibraryRow(
-    row,
-    payload.attribute,
-    tenantId,
-    options
-  );
-  const existingId = positiveId(existing?.id);
-  if (existingId) {
+  if (existingId && existingId !== storedId) {
     const result = await updateTraccarComputedAttribute(existingId, { ...payload, id: existingId });
     if (result.ok) {
       const id = positiveId(result.body?.id) ?? existingId;
-      await removeDuplicateTraccarComputedAttributes(row, payload.attribute, id, tenantId, options);
+      await removeDuplicateTraccarComputedAttributes(row, id, tenantId, options);
       return { ok: true, id };
     }
     return {
@@ -576,7 +559,7 @@ async function upsertTraccarComputedAttribute(
   const created = await createTraccarComputedAttribute(payload);
   if (created.ok) {
     const id = positiveId(created.body?.id);
-    if (id) await removeDuplicateTraccarComputedAttributes(row, payload.attribute, id, tenantId, options);
+    if (id) await removeDuplicateTraccarComputedAttributes(row, id, tenantId, options);
     return { ok: true, id };
   }
   return {
@@ -637,7 +620,7 @@ export async function syncNotificationLibraryItemToTraccar(
 
   if (!fuelComputeOnly) {
     try {
-      const result = await upsertTraccarNotification(row, libraryId, notificationPayload, syncOptions);
+      const result = await upsertTraccarNotification(row, notificationPayload, syncOptions);
       notificationOk = result.ok;
       if (result.ok) traccarNotificationId = result.id;
       if (!result.ok) error = result.error || error;
@@ -648,14 +631,9 @@ export async function syncNotificationLibraryItemToTraccar(
     notificationOk = true;
     traccarNotificationId = null;
     try {
-      const storedId = positiveId(row.traccarNotificationId);
-      if (storedId) {
-        await deleteTraccarNotification(storedId);
-      } else {
-        const existingNotification = await findTraccarNotificationByLibraryId(libraryId, syncOptions);
-        const id = positiveId(existingNotification?.id);
-        if (id) await deleteTraccarNotification(id);
-      }
+      const { storedId, existingId } = await findLibraryNotification(row, syncOptions);
+      const id = storedId ?? existingId;
+      if (id) await deleteTraccarNotification(id);
     } catch {
       // Fuel compute entries only publish a computed attribute.
     }
@@ -666,19 +644,9 @@ export async function syncNotificationLibraryItemToTraccar(
     computedSkipped = true;
     traccarComputedAttributeId = null;
     try {
-      const storedId = positiveId(row.traccarComputedAttributeId);
-      if (storedId) {
-        await deleteTraccarComputedAttribute(storedId);
-      } else {
-        const existingComputed = await findTraccarComputedAttributeForLibraryRow(
-          row,
-          computedPayload.attribute,
-          tenantId,
-          syncOptions
-        );
-        const id = positiveId(existingComputed?.id);
-        if (id) await deleteTraccarComputedAttribute(id);
-      }
+      const { storedId, existingId } = await findLibraryComputedAttribute(row, computedPayload.attribute, syncOptions);
+      const id = storedId ?? existingId;
+      if (id) await deleteTraccarComputedAttribute(id);
     } catch {
       // Native fuel events do not use computed attributes.
     }
@@ -693,17 +661,9 @@ export async function syncNotificationLibraryItemToTraccar(
     traccarComputedAttributeId = null;
     // Only clean stale attrs when we already know an id or have a prefetched catalog (no extra GET).
     try {
-      const storedId = positiveId(row.traccarComputedAttributeId);
-      if (storedId) {
-        await deleteTraccarComputedAttribute(storedId);
-      } else if (Array.isArray(syncOptions.computedAttributesCatalog)) {
-        const existingComputed = findTraccarComputedAttributeInCatalog(
-          syncOptions.computedAttributesCatalog,
-          row,
-          computedPayload.attribute,
-          tenantId
-        );
-        const id = positiveId(existingComputed?.id);
+      if (positiveId(row.traccarComputedAttributeId) || Array.isArray(syncOptions.computedAttributesCatalog)) {
+        const { storedId, existingId } = await findLibraryComputedAttribute(row, computedPayload.attribute, syncOptions);
+        const id = storedId ?? existingId;
         if (id) await deleteTraccarComputedAttribute(id);
       }
     } catch {
@@ -743,7 +703,7 @@ export async function deleteNotificationLibraryItemFromTraccar(
   options?: LibraryTraccarSyncOptions
 ): Promise<LibraryTraccarSyncResult> {
   const libraryId = toNotificationLibraryBindingId(row);
-  const tenantId = options?.tenantId ?? readActiveTenantId();
+  const scopedOptions = { ...options, tenantId: options?.tenantId ?? readActiveTenantId() };
   const attributeKey = isFuelComputeNotification(row)
     ? buildFuelComputeOutputKey(row)
     : toComputedAttributeKey(String(row.eventId ?? "").trim() || libraryId);
@@ -752,19 +712,12 @@ export async function deleteNotificationLibraryItemFromTraccar(
   let error = "";
 
   try {
-    const storedId = positiveId(row.traccarNotificationId);
-    if (storedId) {
-      const result = await deleteTraccarNotification(storedId);
+    const { storedId, existingId } = await findLibraryNotification(row, scopedOptions);
+    const id = storedId ?? existingId;
+    if (id) {
+      const result = await deleteTraccarNotification(id);
       notificationOk = result.ok || result.status === 404;
       if (!notificationOk) error = result.error || error;
-    } else {
-      const existingNotification = await findTraccarNotificationByLibraryId(libraryId, options);
-      const traccarNotificationId = positiveId(existingNotification?.id);
-      if (traccarNotificationId) {
-        const result = await deleteTraccarNotification(traccarNotificationId);
-        notificationOk = result.ok || result.status === 404;
-        if (!notificationOk) error = result.error || error;
-      }
     }
   } catch (err: any) {
     notificationOk = false;
@@ -772,24 +725,12 @@ export async function deleteNotificationLibraryItemFromTraccar(
   }
 
   try {
-    const storedId = positiveId(row.traccarComputedAttributeId);
-    if (storedId) {
-      const result = await deleteTraccarComputedAttribute(storedId);
+    const { storedId, existingId } = await findLibraryComputedAttribute(row, attributeKey, scopedOptions);
+    const id = storedId ?? existingId;
+    if (id) {
+      const result = await deleteTraccarComputedAttribute(id);
       computedOk = result.ok || result.status === 404;
       if (!computedOk) error = result.error || error;
-    } else {
-      const existingComputed = await findTraccarComputedAttributeForLibraryRow(
-        row,
-        attributeKey,
-        tenantId,
-        options
-      );
-      const traccarComputedId = positiveId(existingComputed?.id);
-      if (traccarComputedId) {
-        const result = await deleteTraccarComputedAttribute(traccarComputedId);
-        computedOk = result.ok || result.status === 404;
-        if (!computedOk) error = result.error || error;
-      }
     }
   } catch (err: any) {
     computedOk = false;
@@ -868,8 +809,8 @@ export async function prefetchTraccarLibraryCatalogs(): Promise<{
   computedAttributes: TraccarComputedAttribute[];
 }> {
   const [notifications, computedAttributes] = await Promise.all([
-    getTraccarNotifications(),
-    getTraccarComputedAttributes()
+    getTraccarNotifications({ strict: true }),
+    getTraccarComputedAttributes({ strict: true })
   ]);
   return { notifications, computedAttributes };
 }

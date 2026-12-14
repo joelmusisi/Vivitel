@@ -112,11 +112,12 @@ export type StreamAssetIndex = {
   driver?: string;
 };
 
-const CRITICAL_EVENT_TYPES = new Set(["alarm", "fuelDrop", "deviceOverspeed"]);
+const CRITICAL_EVENT_TYPES = new Set(["alarm", "fuelDrop", "deviceFuelDrop", "deviceOverspeed"]);
 const WARNING_EVENT_TYPES = new Set([
   "geofenceEnter",
   "geofenceExit",
   "fuelIncrease",
+  "deviceFuelIncrease",
   "deviceMoving",
   "maintenance"
 ]);
@@ -414,6 +415,7 @@ for (const label of ["Ignition Off", "Ignition off"]) {
 // "Fuel increase" was renamed "Fuel raise": streams saved under either name keep matching.
 for (const label of ["Fuel raise", "Fuel increase"]) {
   rememberEventAlias(label, "fuelIncrease");
+  rememberEventAlias(label, "deviceFuelIncrease");
   rememberEventAlias(label, "Fuel raise");
   rememberEventAlias(label, "Fuel increase");
 }

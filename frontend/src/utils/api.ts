@@ -7807,18 +7807,27 @@ function parseTraccarNotificationList(
   return [];
 }
 
-export async function getTraccarNotifications(): Promise<TraccarNotification[]> {
+/**
+ * `strict`: for callers that create what the list does not show. Always read from the server (a remembered list
+ * misses what was just created) and throw when it cannot be read, so nothing is created a second time.
+ */
+export async function getTraccarNotifications(options?: { strict?: boolean }): Promise<TraccarNotification[]> {
   // UK GPS IoT: notifications live in site library + bindings — never hit Traccar.
   if (isGpsIotServer()) return [];
-  if (traccarNotificationsCache && Date.now() - traccarNotificationsCache.at < TRACCAR_LIST_CACHE_MS) {
+  if (!options?.strict && traccarNotificationsCache && Date.now() - traccarNotificationsCache.at < TRACCAR_LIST_CACHE_MS) {
     return traccarNotificationsCache.items;
   }
   const result = await traccarProxyRequest<TraccarNotification[] | { notifications?: TraccarNotification[]; data?: TraccarNotification[] }>(
     "/notifications",
-    { method: "GET" }
+    { method: "GET" },
+    options?.strict ? { skipInflightDedupe: true } : undefined
   );
 
-  const items = result.ok ? parseTraccarNotificationList(result.body) : [];
+  if (!result.ok || result.softFailed) {
+    if (options?.strict) throw new Error("The events on the VIVI server could not be read. Nothing was changed there; please try again.");
+    return [];
+  }
+  const items = parseTraccarNotificationList(result.body);
   traccarNotificationsCache = { at: Date.now(), items };
   return items;
 }
@@ -7852,7 +7861,7 @@ export async function createTraccarNotification(
   const result = await traccarProxyRequest<TraccarNotification>("/notifications", {
     method: "POST",
     body: JSON.stringify(payload)
-  });
+  }, CREATE_ONCE);
   if (!result.ok || result.softFailed) {
     return {
       ok: false,
@@ -7867,6 +7876,9 @@ export async function createTraccarNotification(
     body: (result.body ?? undefined) as TraccarNotification | undefined
   };
 }
+
+/** A create whose answer was lost may have worked: sent again it makes a second item. The next save finds it by name. */
+const CREATE_ONCE = { maxAttempts: 1 } as const;
 
 /**
  * Update an existing Traccar notification.
@@ -8132,15 +8144,24 @@ function parseTraccarComputedAttributeList(
   return [];
 }
 
-export async function getTraccarComputedAttributes(): Promise<TraccarComputedAttribute[]> {
-  if (traccarComputedAttributesCache && Date.now() - traccarComputedAttributesCache.at < TRACCAR_LIST_CACHE_MS) {
+/**
+ * `strict`: for callers that create what the list does not show. Always read from the server (a remembered list
+ * misses what was just created) and throw when it cannot be read, so nothing is created a second time.
+ */
+export async function getTraccarComputedAttributes(options?: { strict?: boolean }): Promise<TraccarComputedAttribute[]> {
+  if (!options?.strict && traccarComputedAttributesCache && Date.now() - traccarComputedAttributesCache.at < TRACCAR_LIST_CACHE_MS) {
     return traccarComputedAttributesCache.items;
   }
   const result = await traccarProxyRequest<TraccarComputedAttribute[] | { data?: TraccarComputedAttribute[] }>(
     "/attributes/computed",
-    { method: "GET" }
+    { method: "GET" },
+    options?.strict ? { skipInflightDedupe: true } : undefined
   );
-  const items = result.ok ? parseTraccarComputedAttributeList(result.body) : [];
+  if (!result.ok || result.softFailed) {
+    if (options?.strict) throw new Error("The computed attributes on the VIVI server could not be read. Nothing was changed there; please try again.");
+    return [];
+  }
+  const items = parseTraccarComputedAttributeList(result.body);
   traccarComputedAttributesCache = { at: Date.now(), items };
   return items;
 }
@@ -8169,11 +8190,11 @@ export async function createTraccarComputedAttribute(
   const result = await traccarProxyRequest<TraccarComputedAttribute>("/attributes/computed", {
     method: "POST",
     body: JSON.stringify(toTraccarComputedAttributeApiBody(payload))
-  });
+  }, CREATE_ONCE);
 
   if (result.ok) invalidateTraccarComputedAttributesCache();
   return {
-    ok: result.ok,
+    ok: result.ok && !result.softFailed,
     status: result.status,
     body: (result.body ?? undefined) as TraccarComputedAttribute | undefined,
     error: result.error
@@ -8194,7 +8215,7 @@ export async function updateTraccarComputedAttribute(
 
   if (result.ok) invalidateTraccarComputedAttributesCache();
   return {
-    ok: result.ok,
+    ok: result.ok && !result.softFailed,
     status: result.status,
     body: (result.body ?? undefined) as TraccarComputedAttribute | undefined,
     error: result.error

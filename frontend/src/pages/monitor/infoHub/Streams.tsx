@@ -1307,7 +1307,7 @@ export default function Streams() {
             </div>
           </div>
           <div className="streams-note-meta">
-            <span className="streams-note-pill">Notification</span>
+            <span className="streams-note-pill">Event</span>
             <span className={`streams-note-status ${note.actioned ? "actioned" : "pending"}`}>{statusLabel}</span>
           </div>
           <div className="streams-note-title">{note.event}</div>
@@ -2250,7 +2250,7 @@ export default function Streams() {
                           </div>
                           <div>
                             <div className="streams-detail-hero-name">{detailNote.asset || "Unknown asset"}</div>
-                            <span className="streams-note-pill">Notification</span>
+                            <span className="streams-note-pill">Event</span>
                           </div>
                         </div>
                         <div className="streams-note-age">
@@ -2260,7 +2260,7 @@ export default function Streams() {
                       </div>
                       <div className="streams-detail-summary">
                         <div className="streams-detail-summary-top">
-                          <strong>{detailNote.event || "Notification"}</strong>
+                          <strong>{detailNote.event || "Event"}</strong>
                           <span className={`streams-note-status ${detailNote.actioned ? "actioned" : "pending"}`}>
                             {statusLabel}
                           </span>

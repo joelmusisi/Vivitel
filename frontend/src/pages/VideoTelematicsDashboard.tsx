@@ -949,7 +949,7 @@ export default function VideoTelematicsDashboard() {
               chartStyle={prefs.trendChart}
               tone="green"
               unit={["notification", "notifications"]}
-              emptyMessage={alertEmptyMessage("notifications")}
+              emptyMessage={alertEmptyMessage("events")}
               label="Events per day"
             />
           </div>
@@ -973,7 +973,7 @@ export default function VideoTelematicsDashboard() {
               Event Type Statistics Top {prefs.notifTopN}
             </div>
             {alarmTypeRows.length === 0 ? (
-              <div className="vt-empty-state">{alertEmptyMessage("notifications")}</div>
+              <div className="vt-empty-state">{alertEmptyMessage("events")}</div>
             ) : (
               <BreakdownRing items={alarmTypeRows} topN={prefs.notifTopN} caption="notifications" />
             )}
@@ -983,7 +983,7 @@ export default function VideoTelematicsDashboard() {
               Device Event Count Top {prefs.notifTopN}
             </div>
             {data.deviceExceptions.length === 0 ? (
-              <div className="vt-empty-state">{alertEmptyMessage("notifications")}</div>
+              <div className="vt-empty-state">{alertEmptyMessage("events")}</div>
             ) : (
               <BreakdownRing items={data.deviceExceptions} topN={prefs.notifTopN} caption="notifications" />
             )}

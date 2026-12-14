@@ -5262,7 +5262,7 @@ export default function HistoricalTracking() {
                                 <div className="history-notification-popup-title">Event Info</div>
                                 <div className="history-notification-popup-body">
                                   <div className="history-notification-popup-row">
-                                    <span>Notification</span>
+                                    <span>Event</span>
                                     <strong>{matchedNotification.labels.join(", ") || "—"}</strong>
                                   </div>
                                   <div className="history-notification-popup-row">
@@ -5312,7 +5312,7 @@ export default function HistoricalTracking() {
                               <div className="history-notification-popup-title">Event Info</div>
                               <div className="history-notification-popup-body">
                                 <div className="history-notification-popup-row">
-                                  <span>Notification</span>
+                                  <span>Event</span>
                                   <strong>{event.labels.join(", ") || "—"}</strong>
                                 </div>
                                 <div className="history-notification-popup-row">
@@ -5407,7 +5407,7 @@ export default function HistoricalTracking() {
                             <div className="history-notification-popup-title">Event Info</div>
                             <div className="history-notification-popup-body">
                               <div className="history-notification-popup-row">
-                                <span>Notification</span>
+                                <span>Event</span>
                                 <strong>{historyEvent.notificationName || "—"}</strong>
                               </div>
                               <div className="history-notification-popup-row">
@@ -5487,7 +5487,7 @@ export default function HistoricalTracking() {
                           <div className="history-notification-popup-title">Event Info</div>
                           <div className="history-notification-popup-body">
                             <div className="history-notification-popup-row">
-                              <span>Notification</span>
+                              <span>Event</span>
                               <strong>{event.source.notificationName || "—"}</strong>
                             </div>
                             <div className="history-notification-popup-row">
@@ -5517,8 +5517,8 @@ export default function HistoricalTracking() {
                       <div className="history-notification-popup-title">Event Info</div>
                       <div className="history-notification-popup-body">
                         <div className="history-notification-popup-row">
-                          <span>Notification</span>
-                          <strong>{point.labels.join(", ") || "Notification-triggered recording"}</strong>
+                          <span>Event</span>
+                          <strong>{point.labels.join(", ") || "Event-triggered recording"}</strong>
                         </div>
                         <div className="history-notification-popup-row">
                           <span>Time</span>
@@ -5589,7 +5589,7 @@ export default function HistoricalTracking() {
                         <div className="history-notification-popup-title">Event Info</div>
                         <div className="history-notification-popup-body">
                           <div className="history-notification-popup-row">
-                            <span>Notification</span>
+                            <span>Event</span>
                             <strong>{event.notificationName || "—"}</strong>
                           </div>
                           <div className="history-notification-popup-row">

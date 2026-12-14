@@ -1,6 +1,6 @@
 import { readGroupMembersForTenant } from "./securityGroupAccess";
 import { isLocationAlertType, resolveUserAlertDeliveryFromPayload, type UserAlertDelivery } from "./notificationAlertDelivery";
-import { locationRulesForEvent, readLocationAlertScope, type LocationAlertScope } from "./locationAlertRules";
+import { eventSpeedKph, eventSpeedLimitKph, locationRulesForEvent, speedLimitText, readLocationAlertScope, type LocationAlertScope } from "./locationAlertRules";
 import {
   collectMonitoredTypesForUser,
   eventTypeMatchesStreamMonitor,
@@ -119,8 +119,8 @@ type AlertRecipient = {
   phone?: string;
 };
 
-const CRITICAL_TYPES = new Set(["alarm", "fuelDrop", "deviceOverspeed"]);
-const WARNING_TYPES = new Set(["geofenceEnter", "geofenceExit", "fuelIncrease", "deviceMoving", "maintenance"]);
+const CRITICAL_TYPES = new Set(["alarm", "fuelDrop", "deviceFuelDrop", "deviceOverspeed"]);
+const WARNING_TYPES = new Set(["geofenceEnter", "geofenceExit", "fuelIncrease", "deviceFuelIncrease", "deviceMoving", "maintenance"]);
 
 const TRACCAR_TYPE_TO_LABEL: Record<string, string> = {
   deviceOnline: "Status Online",
@@ -132,6 +132,8 @@ const TRACCAR_TYPE_TO_LABEL: Record<string, string> = {
   deviceOverspeed: "Speed Limit Exceeded",
   fuelDrop: "Fuel drop",
   fuelIncrease: "Fuel raise",
+  deviceFuelDrop: "Fuel drop",
+  deviceFuelIncrease: "Fuel raise",
   fuelSiphoning: "Fuel Siphoning",
   geofenceEnter: "Geofence Entered",
   geofenceExit: "Geofence Exited",
@@ -401,12 +403,10 @@ function extractDriverName(asset: Record<string, unknown>) {
   ).trim();
 }
 
-function knotsToKph(value: unknown): number | undefined {
-  const knots = Number(value);
-  if (!Number.isFinite(knots) || knots < 0) return undefined;
-  // Traccar position.speed is knots; some payloads already store km/h (> ~120 unlikely as knots for road fleets).
-  if (knots > 120) return Math.round(knots);
-  return Math.round(knots * 1.852);
+/** Whole km/h of an event or position: `speedKph` is km/h already, Traccar's `speed` is always knots. */
+function speedKphOf(source: Record<string, unknown>): number | undefined {
+  const kph = eventSpeedKph({ speedKph: source.speedKph ?? undefined, speed: source.speed ?? source.actualSpeed ?? undefined });
+  return kph !== undefined && kph >= 0 ? Math.round(kph) : undefined;
 }
 
 function metersToKm(value: unknown): number | undefined {
@@ -438,7 +438,7 @@ async function resolveEventTelemetry(
   const attrs = attributes ?? {};
   let latitude = Number(attrs.latitude ?? attrs.lat ?? NaN);
   let longitude = Number(attrs.longitude ?? attrs.lng ?? attrs.lon ?? NaN);
-  let speedKph = knotsToKph(attrs.speed ?? attrs.speedKph ?? attrs.actualSpeed);
+  let speedKph = speedKphOf(attrs);
   let distanceKm = metersToKm(attrs.totalDistance ?? attrs.odometer ?? attrs.distance);
   let course = Number(attrs.course ?? attrs.heading ?? NaN);
   let locationName = String(
@@ -482,7 +482,7 @@ async function resolveEventTelemetry(
         longitude = Number(position.longitude ?? position.lng ?? position.lon ?? NaN);
       }
       if (!Number.isFinite(speedKph as number)) {
-        speedKph = knotsToKph(position.speed ?? posAttrs.speed ?? posAttrs.speedKph);
+        speedKph = speedKphOf({ ...posAttrs, ...(position.speed == null ? {} : { speed: position.speed }) });
       }
       if (!Number.isFinite(distanceKm as number)) {
         distanceKm = metersToKm(posAttrs.totalDistance ?? posAttrs.odometer ?? position.odometer);
@@ -772,6 +772,7 @@ function buildAlertEmailEvent(input: {
   locationName?: string;
   driver?: string;
   speedKph?: number;
+  speedLimitKph?: number;
   distanceKm?: number;
   latitude?: number;
   longitude?: number;
@@ -809,7 +810,7 @@ function buildAlertEmailEvent(input: {
     latitude: input.latitude,
     longitude: input.longitude,
     actualSpeed: speedText,
-    speedLimit: "NA km/h",
+    speedLimit: speedLimitText(input.speedLimitKph),
     heading: input.heading,
     mapImageUrl: buildAlertMapImageUrl(input.latitude, input.longitude, input.googleMapsApiKey)
   };
@@ -1022,7 +1023,9 @@ export async function dispatchViviUserAlertsForTraccarEvent(
   });
 
   const alertId = Number.isFinite(eventId) && eventId > 0 ? `traccar-event-${eventId}` : `traccar-event-${crypto.randomUUID()}`;
+  const libraryRow = library.find((row) => ready.some((rule) => String(rule.description ?? "").trim().toLowerCase() === String((row as { description?: unknown }).description ?? "").trim().toLowerCase()));
   const emailEvent = buildAlertEmailEvent({
+    speedLimitKph: eventSpeedLimitKph(attributes, libraryRow),
     asset,
     assetLabel,
     site: site || undefined,

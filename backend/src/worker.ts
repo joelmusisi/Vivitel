@@ -67,7 +67,7 @@ import {
   zaCms808RefreshTenants
 } from "./shared/cmsv6/standalone";
 import { buildCmsv6DeviceScope, cmsv6DeviceLinks, type Cmsv6DeviceScope } from "./shared/cmsv6/deviceScope";
-import { buildTraccarComputedAttributePayload as buildTraccarComputedAttributePayloadShared } from "./shared/traccarNotificationLibrarySync";
+import { buildTraccarComputedAttributePayload as buildTraccarComputedAttributePayloadShared, buildTraccarNotificationPayload } from "./shared/traccarNotificationLibrarySync";
 import {
   readViviLibraryIdFromComputedItem,
   sanitizeTraccarComputedAttributeRequestBody,
@@ -1896,86 +1896,6 @@ type NotificationSyncJobRow = {
   payload: string;
 };
 
-const buildTraccarNotificationPayload = (bindingId: string, payload: Record<string, unknown>) => {
-  const description = String(payload.description ?? payload.name ?? bindingId).trim() || bindingId;
-  const eventId = String(payload.eventId ?? "").trim();
-  const availability = String(payload.availability ?? "").trim();
-  const libraryType = String(payload.type ?? "").trim();
-  const parameters = payload.parameters && typeof payload.parameters === "object" ? payload.parameters : {};
-  const conditions = Array.isArray((parameters as any).conditions) ? (parameters as any).conditions : [];
-  const normalizeKey = (value: string) => String(value ?? "").trim().toLowerCase().replace(/\s+/g, " ");
-  const resolveType = () => {
-    const mapped: Record<string, string> = {
-      "status online": "deviceOnline",
-      "status offline": "deviceOffline",
-      "device inactive": "deviceUnknown",
-      "device moving": "deviceMoving",
-      "ignition on": "ignitionOn",
-      "ignition off": "ignitionOff",
-      "speed limit exceeded": "deviceOverspeed",
-      "geofence entered": "geofenceEnter",
-      "geofence exited": "geofenceExit"
-    };
-    return mapped[normalizeKey(description)] ?? "alarm";
-  };
-  const buildExpression = () => {
-    const parts = conditions
-      .map((row: any) => {
-        const field = String(row?.field ?? "").trim();
-        const operator = String(row?.operator ?? "").trim();
-        const value = String(row?.value ?? "").trim();
-        if (!field || !operator) return null;
-        const fieldExpr = field.toLowerCase() === "speed" ? "speed" : `attributes.${field.replace(/[^a-zA-Z0-9]+/g, "_")}`;
-        const formatted = /^-?\d+(\.\d+)?$/.test(value) ? value : JSON.stringify(value);
-        let expr = "";
-        if (operator === "is" || operator === "=") expr = `${fieldExpr} == ${formatted}`;
-        else if (operator === "is not") expr = `${fieldExpr} != ${formatted}`;
-        else if (operator === "<") expr = `${fieldExpr} < ${formatted}`;
-        else if (operator === "<=") expr = `${fieldExpr} <= ${formatted}`;
-        else if (operator === ">") expr = `${fieldExpr} > ${formatted}`;
-        else if (operator === ">=") expr = `${fieldExpr} >= ${formatted}`;
-        if (!expr) return null;
-        const joinRaw = String(row?.join ?? "and").trim().toLowerCase();
-        return { expr, join: joinRaw === "or" || joinRaw === "||" ? "||" : "&&" };
-      })
-      .filter(Boolean) as Array<{ expr: string; join: "&&" | "||" }>;
-    if (!parts.length) return "false";
-    if (parts.length === 1) return parts[0].expr;
-    let combined = parts[0].expr;
-    for (let index = 1; index < parts.length; index += 1) {
-      combined = `${combined} ${parts[index - 1].join} ${parts[index].expr}`;
-    }
-    return combined;
-  };
-
-  return {
-    type: resolveType(),
-    description,
-    always: false,
-    notificators: TRACCAR_USER_ALERT_NOTIFICATORS,
-    commandId: 0,
-    calendarId: 0,
-    attributes: {
-      viviLibraryId: bindingId,
-      viviBindingId: bindingId,
-      viviSource: "notification-library",
-      ...(eventId ? { viviEventId: eventId } : {}),
-      ...(libraryType ? { viviType: libraryType } : {}),
-      ...(availability ? { viviAvailability: availability } : {}),
-      viviConfig: JSON.stringify({
-        description,
-        eventId,
-        type: libraryType,
-        availability,
-        notificationVideo: payload.notificationVideo ?? null,
-        parameters
-      }),
-      viviConditions: JSON.stringify(conditions),
-      viviComputedExpression: buildExpression()
-    }
-  };
-};
-
 const buildTraccarComputedAttributePayload = (bindingId: string, payload: Record<string, unknown>) => {
   const shared = buildTraccarComputedAttributePayloadShared(bindingId, payload);
   return shared;
@@ -1998,9 +1918,8 @@ async function syncComputedAttributeJobToTraccar(
   const items = Array.isArray(listResp.body) ? listResp.body : [];
   const computedPayload = buildTraccarComputedAttributePayload(bindingId, payload);
   const existing =
-    items.find((item: any) => readViviLibraryId(item) === bindingId) ??
-    items.find((item: any) => String(item?.attribute ?? "").trim() === computedPayload.attribute) ??
-    null;
+    // Never by attribute name alone: event numbers repeat between sites, so that updated another event's rule.
+    items.find((item: any) => readViviLibraryId(item) === bindingId) ?? null;
   const traccarId = Number((existing as any)?.id ?? 0);
 
   if (operation === "delete") {

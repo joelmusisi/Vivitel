@@ -245,6 +245,12 @@ export function mergeAlertSpecs(specs: StreamaxAlertSpec[]): StreamaxAlertSpec[]
 
 export const alertName = (deviceId: string, key: string) => `VIVI:${deviceId}:${key}`;
 
+/** What an alert watches, without its name: an alert may only be renamed to one that watches the same thing. */
+const alertFamily = (key: string) => {
+  const [kind, rest = ""] = key.split(":");
+  return `${kind}|${/^(loc-|zone-|zones$)/.exec(rest)?.[0] ?? (rest ? "named" : "")}`;
+};
+
 /** The Vivi notifications behind a platform event of this device; none for an alert Vivi did not make. */
 export const specsForEvent = (specs: StreamaxAlertSpec[], event: { platformDeviceId: string; alertName: string; type: string }) =>
   specs.filter((spec) => alertName(event.platformDeviceId, spec.key) === event.alertName && (!spec.events || spec.events.includes(event.type)));
@@ -335,8 +341,19 @@ export async function applyStreamaxAlerts(
     }
   };
 
+  // A renamed notification keeps its alert: without this the platform got a second one beside the old, switched-off one.
+  const renamed = new Map<Record<string, unknown>, string>();
+  const missing = [...wanted].filter(([name]) => !own.some((alert) => alert.name === name));
+  const spare = own.filter((alert) => !wanted.has(String(alert.name)));
+  for (const [name, { key }] of missing) {
+    if (!key.includes(":")) continue;
+    const index = spare.findIndex((alert) => alertFamily(String(alert.name).slice(alertName(deviceId, "").length)) === alertFamily(key));
+    if (index >= 0) renamed.set(spare.splice(index, 1)[0], name);
+  }
+
   for (const alert of own) {
-    const name = String(alert.name);
+    const isRenamed = renamed.has(alert);
+    const name = renamed.get(alert) ?? String(alert.name);
     const want = wanted.get(name);
     const on = Number(alert.active) === 1;
     wanted.delete(name);
@@ -348,7 +365,7 @@ export async function applyStreamaxAlerts(
     // Hours that were taken off the notification must not keep limiting its alert.
     if (!want.payload.schedules && Number(alert.schedule) === 1) want.payload.schedule = 0;
     const { name: _name, type: _type, active: _active, devices: _devices, schedules, ...settings } = want.payload;
-    const changed = (schedules !== undefined && scheduleKey(schedules) !== scheduleKey(alert.schedules)) || Object.entries(settings).some(([field, value]) =>
+    const changed = isRenamed || (schedules !== undefined && scheduleKey(schedules) !== scheduleKey(alert.schedules)) || Object.entries(settings).some(([field, value]) =>
       Array.isArray(value)
         ? JSON.stringify(idsOf(alert[field])) !== JSON.stringify(value)
         : typeof value === "string" ? String(alert[field] ?? "") !== value : Number(alert[field] ?? 0) !== value
