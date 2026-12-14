@@ -550,7 +550,7 @@ function buildCompileAssetKey(asset: Record<string, unknown>) {
  */
 export function traccarHierarchyFieldsForCompile(
   asset: Record<string, unknown>,
-  device: { model?: unknown } | null | undefined,
+  device: unknown,
   deviceType: string
 ): { model?: string; contact?: string; phone?: string } {
   const hierarchy = buildTraccarDeviceHierarchyFields(resolveViviHierarchyFromAsset(asset as any));
@@ -559,7 +559,7 @@ export function traccarHierarchyFieldsForCompile(
   if (hierarchy.contact) fields.contact = hierarchy.contact;
   if (hierarchy.phone) fields.phone = hierarchy.phone;
   if (!fields.model) {
-    const currentModel = String(device?.model ?? "").trim();
+    const currentModel = String((device as { model?: unknown } | null | undefined)?.model ?? "").trim();
     const assetDevice = [deviceType, asset?.mobileDevice, asset?.model]
       .map((value) => String(value ?? "").trim().toLowerCase())
       .filter(Boolean);
@@ -2044,7 +2044,7 @@ async function compileStandaloneCamerasToCmsv6(
       standaloneAssets: bucket.assets,
       libraryItems: items
     });
-    if (bucket.bindingRef && !binding) result.errors.push(`Notification binding "${bucket.bindingRef}" not found for site "${site}".`);
+    if (bucket.bindingRef && !binding) result.errors.push(`Event binding "${bucket.bindingRef}" not found for site "${site}".`);
     if (result.unmapped.length) {
       // Not an error: these alerts have no CMSV6 alarm type and stay in VIVI only.
       console.info(`[cmsv6] Alerts without a CMSV6 alarm type (VIVI only): ${result.unmapped.join(", ")}`);
@@ -2205,7 +2205,7 @@ async function syncConfigurationGroupTrackingAssets(
     notificationBinding = resolveBindingByRef(bindings, notificationRef, site);
     if (!notificationBinding) {
       const hint = formatBindingsHintForSite(bindings, notificationRef, site);
-      errors.push(`Notification binding "${notificationRef}" not found for site "${site}".${hint}`);
+      errors.push(`Event binding "${notificationRef}" not found for site "${site}".${hint}`);
     } else {
       notificationBinding = await ensureBindingSiteAnchored(notificationBinding, site);
       const monitored = Array.isArray(notificationBinding.monitoredEvents) ? notificationBinding.monitoredEvents : [];
@@ -2383,7 +2383,7 @@ async function syncConfigurationGroupTrackingAssets(
 
   if (notificationBinding && monitoredLibraryItems.length > 0 && resourceIds.notificationIds.length === 0) {
     errors.push(
-      `Notification binding "${notificationBinding.name}" synced events but no VIVI notification IDs were found to link to assets.`
+      `Event binding "${notificationBinding.name}" synced events but no VIVI notification IDs were found to link to assets.`
     );
   }
 

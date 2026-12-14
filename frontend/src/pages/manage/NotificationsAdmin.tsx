@@ -204,7 +204,7 @@ export default function NotificationsAdmin() {
       setEvents(mapped);
       setLastRefreshAt(new Date());
     } catch (loadError: unknown) {
-      setError(String((loadError as Error)?.message ?? loadError ?? "Unable to load alerts."));
+      setError(String((loadError as Error)?.message ?? loadError ?? "Unable to load server side events."));
       setEvents([]);
     } finally {
       setLoading(false);
@@ -427,7 +427,7 @@ export default function NotificationsAdmin() {
 
   const handleSave = async () => {
     if (!eventName.trim()) {
-      setError("Notification description is required.");
+      setError("Event description is required.");
       return;
     }
     if (!eventType.trim()) {
@@ -436,7 +436,7 @@ export default function NotificationsAdmin() {
     }
     const normalizedEventType = normalizeLocationAlertEventType(eventType);
     if (!normalizedEventType) {
-      setError("Select a location Alert event type.");
+      setError("Select a server side event type.");
       return;
     }
     if (!hasDeliveryChannel(delivery)) {
@@ -482,7 +482,7 @@ export default function NotificationsAdmin() {
         error: "Saving timed out. Please check your connection and try again."
       });
       if (!scopedStored.stored) {
-        setError(scopedStored.error || "Failed to save alert.");
+        setError(scopedStored.error || "Failed to save server side event.");
         return;
       }
 
@@ -492,7 +492,7 @@ export default function NotificationsAdmin() {
           notifications: 0,
           devices: 0,
           geofences: 0,
-          warning: "Alert saved. Tracking sync is taking longer than expected and was skipped."
+          warning: "Server Side Event saved. Tracking sync is taking longer than expected and was skipped."
         });
         traccarWarning = String(syncResult.warning ?? "").trim();
       } catch (syncError: any) {
@@ -505,7 +505,7 @@ export default function NotificationsAdmin() {
       await withTimeout(registerLocationAlertAsNotification(payload).catch(() => undefined), 15000, undefined);
       const mapped = mapStoredAlert(payload as unknown as Record<string, unknown>);
       if (!mapped) {
-        setError("Alert saved but could not be displayed.");
+        setError("Server Side Event saved but could not be displayed.");
         return;
       }
       setEvents((current) => {
@@ -518,7 +518,7 @@ export default function NotificationsAdmin() {
       setEditingId(null);
       setLastRefreshAt(new Date());
     } catch (saveError: any) {
-      setError(toBrandDisplay(String(saveError?.message ?? saveError ?? "Unable to apply the location alert in VIVI.")));
+      setError(toBrandDisplay(String(saveError?.message ?? saveError ?? "Unable to apply the server side event in VIVI.")));
     } finally {
       setSaving(false);
     }
@@ -537,7 +537,7 @@ export default function NotificationsAdmin() {
     try {
       const scopedStored = await persistSiteLocationAlert(payload);
       if (!scopedStored.stored) {
-        setError(scopedStored.error || "Unable to update the alert.");
+        setError(scopedStored.error || "Unable to update the server side event.");
         return;
       }
       if (status === "inactive") {
@@ -555,7 +555,7 @@ export default function NotificationsAdmin() {
       }
       setLastRefreshAt(new Date());
     } catch (statusError: any) {
-      setError(toBrandDisplay(String(statusError?.message ?? statusError ?? "Unable to update the alert.")));
+      setError(toBrandDisplay(String(statusError?.message ?? statusError ?? "Unable to update the server side event.")));
     } finally {
       setDeactivatingId(null);
       setPendingRowAction(null);
@@ -567,7 +567,7 @@ export default function NotificationsAdmin() {
     setError("");
 
     if (typeof window !== "undefined") {
-      const proceed = window.confirm(`Remove alert "${row.eventName}"?`);
+      const proceed = window.confirm(`Remove server side event "${row.eventName}"?`);
       if (!proceed) return;
     }
 
@@ -581,7 +581,7 @@ export default function NotificationsAdmin() {
       setEvents((current) => current.filter((item) => item.id !== row.id));
       setLastRefreshAt(new Date());
     } catch (removeError: any) {
-      setError(toBrandDisplay(String(removeError?.message ?? removeError ?? "Unable to remove the VIVI location alert.")));
+      setError(toBrandDisplay(String(removeError?.message ?? removeError ?? "Unable to remove the VIVI server side event.")));
     } finally {
       setDeactivatingId(null);
       setPendingRowAction(null);
@@ -596,14 +596,14 @@ export default function NotificationsAdmin() {
     <div className="page sat-notifications-page location-alerts-page">
       <div className="sat-layout">
         <aside className="sat-sidebar">
-          <div className="sat-sidebar-title">Location Alerts</div>
+          <div className="sat-sidebar-title">Server Side Events</div>
           <div className="sat-categories">
             <button
               type="button"
               className={`sat-category${statusFilter === "all" ? " active" : ""}`}
               onClick={() => setStatusFilter("all")}
             >
-              <span>All location Alerts</span>
+              <span>All server side events</span>
               <span className="sat-badge">{siteEvents.length}</span>
             </button>
             <button
@@ -611,7 +611,7 @@ export default function NotificationsAdmin() {
               className={`sat-category${statusFilter === "active" ? " active" : ""}`}
               onClick={() => setStatusFilter("active")}
             >
-              <span>Active Alerts</span>
+              <span>Active Server Side Events</span>
               <span className="sat-badge">{activeAlertCount}</span>
             </button>
             <button
@@ -619,7 +619,7 @@ export default function NotificationsAdmin() {
               className={`sat-category${statusFilter === "inactive" ? " active" : ""}`}
               onClick={() => setStatusFilter("inactive")}
             >
-              <span>Inactive Alerts</span>
+              <span>Inactive Server Side Events</span>
               <span className="sat-badge">{inactiveAlertCount}</span>
             </button>
           </div>
@@ -629,7 +629,7 @@ export default function NotificationsAdmin() {
           {error && !showCreate && <div className="sat-error">{error}</div>}
           <div className="sat-panel-header">
             <div className="sat-panel-title">
-              Location Alerts
+              Server Side Events
               <span className="sat-panel-badge">{filteredEvents.length}</span>
             </div>
             <div className="sat-panel-actions">
@@ -647,7 +647,7 @@ export default function NotificationsAdmin() {
               <button
                 type="button"
                 className="sat-icon-btn"
-                aria-label="Create alert"
+                aria-label="Create server side event"
                 onClick={handleOpenCreate}
               >
                 +
@@ -657,8 +657,8 @@ export default function NotificationsAdmin() {
 
           <div className="sat-table">
             <div className="sat-row sat-row-head">
-              <SortableColumnHeader as="span" label="Notification description" {...locationAlertSort.getHeaderProps("eventName")} />
-              <SortableColumnHeader as="span" label="Notification type" {...locationAlertSort.getHeaderProps("eventType")} />
+              <SortableColumnHeader as="span" label="Event description" {...locationAlertSort.getHeaderProps("eventName")} />
+              <SortableColumnHeader as="span" label="Event type" {...locationAlertSort.getHeaderProps("eventType")} />
               <SortableColumnHeader as="span" label="Delivery" {...locationAlertSort.getHeaderProps("delivery")} />
               <SortableColumnHeader as="span" label="Record" {...locationAlertSort.getHeaderProps("record")} />
               <SortableColumnHeader as="span" label="Assets" {...locationAlertSort.getHeaderProps("assets")} />
@@ -667,14 +667,14 @@ export default function NotificationsAdmin() {
               <SortableColumnHeader as="span" label="Updated" {...locationAlertSort.getHeaderProps("updated")} />
               <span />
             </div>
-            {loading && <VTLoader compact label="Loading alerts" />}
+            {loading && <VTLoader compact label="Loading server side events" />}
             {!loading && locationAlertSort.sortedRows.length === 0 && (
               <div className="sat-empty">
                 {statusFilter === "active"
-                  ? "No active location alerts."
+                  ? "No active server side events."
                   : statusFilter === "inactive"
-                    ? "No inactive location alerts. Deactivate an alert from its menu to move it here."
-                    : "No location Alerts yet. Use + to create an Alert for distance, duration, entry, exit, movement, or over-speeding at a location."}
+                    ? "No inactive server side events. Deactivate a server side event from its menu to move it here."
+                    : "No server side events yet. Use + to create a server side event for distance, duration, entry, exit, movement, or over-speeding at a location."}
               </div>
             )}
             {!loading && locationAlertSort.sortedRows.map((row) => (
@@ -808,7 +808,7 @@ export default function NotificationsAdmin() {
               {createStep === 0 && (
                 <div className="sat-form">
                   <label className="sat-label">
-                    Notification description
+                    Event description
                     <input
                       className="sat-input"
                       placeholder="e.g. Depot exit overspeed trial"
@@ -863,7 +863,7 @@ export default function NotificationsAdmin() {
                 <div className="sat-form">
                   <div className="sat-section-title">Assets & Drivers</div>
                   <div className="sat-hint">
-                    This location Alert is restricted to the active site and its {recordFor === "Drivers" ? "drivers" : "assets"}.
+                    This server side event is restricted to the active site and its {recordFor === "Drivers" ? "drivers" : "assets"}.
                   </div>
                   {scopeOptionsLoading && <div className="sat-hint">Loading site and {recordFor.toLowerCase()} options...</div>}
                   <div className="sat-radio-row">
@@ -938,7 +938,7 @@ export default function NotificationsAdmin() {
               {createStep === 2 && (
                 <div className="sat-form">
                   <div className="sat-section-title">Events</div>
-                  <div className="sat-label">Notification type</div>
+                  <div className="sat-label">Event type</div>
                   <select
                     className="sat-input"
                     value={eventType}
@@ -978,7 +978,7 @@ export default function NotificationsAdmin() {
 
                   <div className="sat-section-title">Delivery</div>
                   <div className="sat-hint">
-                    Select one or more channels. Alerts are sent from the Vivitel server (email, in-app, and SMS when configured).
+                    Select one or more channels. Notifications are sent from the Vivitel server (email, in-app, and SMS when configured).
                   </div>
                   <div className="sat-card">
                     <label className="sat-radio">
@@ -1024,7 +1024,7 @@ export default function NotificationsAdmin() {
                       {showLocationPicker ? "Hide locations" : "Select locations (required)"}
                     </button>
                     {showLocationPicker && locationOptions.length === 0 && !scopeOptionsLoading && (
-                      <div className="sat-error">No locations exist under the active site. Create a location before saving this Alert.</div>
+                      <div className="sat-error">No locations exist under the active site. Create a location before saving this Server Side Event.</div>
                     )}
                     {showLocationPicker && (
                       <div className="sat-location-list">

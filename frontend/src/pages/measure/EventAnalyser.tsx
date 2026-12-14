@@ -86,8 +86,8 @@ export default function NotificationAnalyser() {
         <div className="token-header">
           <div>
             <p className="eyebrow">Insights</p>
-            <h2>Notification Analyser</h2>
-            <p className="token-sub">Recent critical Notifications with severity cues.</p>
+            <h2>Event Analyser</h2>
+            <p className="token-sub">Recent critical Events with severity cues.</p>
           </div>
           <div className="insight-actions">
             <button
@@ -95,11 +95,11 @@ export default function NotificationAnalyser() {
               className="btn ghost"
               onClick={() =>
                 navigate(
-                  "/Analyze/insights/reports?category=Notification%20Reports&report=Detailed%20Notification%20Report"
+                  "/Analyze/insights/reports?category=Event%20Reports&report=Detailed%20Event%20Report"
                 )
               }
             >
-              Open notification reports
+              Open event reports
             </button>
             <button type="button" className="btn primary">Create alert</button>
           </div>

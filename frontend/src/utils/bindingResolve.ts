@@ -77,5 +77,5 @@ export function formatBindingsHintForSite<T extends { name?: string; site?: stri
   if (names.length) return ` Available for ${targetSite}: ${names.slice(0, 8).join(", ")}.`;
   const any = bindings.map((row) => String(row.name ?? "").trim()).filter(Boolean);
   if (any.length) return ` Available in this database: ${any.slice(0, 8).join(", ")}.`;
-  return " Open Manage → Bindings and save the notification binding for this site.";
+  return " Open Manage → Bindings and save the event binding for this site.";
 }

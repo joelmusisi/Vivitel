@@ -116,7 +116,7 @@ const matchesGalleryHierarchy = (row: Record<string, unknown>) => {
 const filterIcons = [
   { key: "assets", tooltip: "Assets" },
   { key: "driver", tooltip: "Drivers" },
-  { key: "event", tooltip: "Notifications" },
+  { key: "event", tooltip: "Events" },
   { key: "location", tooltip: "Locations" }
 ] as const;
 
@@ -710,7 +710,7 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
             <button
               className="video-link-btn"
               type="button"
-              data-nav="/Analyze/insights/reports?category=Notification%20Reports&report=Detailed%20Notification%20Report"
+              data-nav="/Analyze/insights/reports?category=Event%20Reports&report=Detailed%20Event%20Report"
             >
               View reports
             </button>
@@ -962,7 +962,7 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
             </div>            <div style={{ flex: "1 1 38%", borderLeft: "1px solid #e5e5e5", padding: 18, overflowY: "auto", position: "relative" }}>
               <button type="button" onClick={() => setPlayerItem(null)} aria-label="Close" style={{ position: "absolute", top: 8, right: 10, border: 0, fontSize: 18, cursor: "pointer", width: 30, height: 30, borderRadius: "50%", background: "#f1f5f9" }}><VideoGalleryIcon name="close" size={16} /></button>
               <h3 style={{ margin: "0 0 6px", fontSize: 18 }}>{playerItem.vehicleLabel || playerItem.plate} - {notificationDisplayName(playerItem.alarmType) || "Recording"}</h3>
-              <div style={{ fontSize: 14 }}>Notification time: {formatEvidenceTime(playerItem)}</div>
+              <div style={{ fontSize: 14 }}>Event time: {formatEvidenceTime(playerItem)}</div>
               <div style={{ fontSize: 13, color: "#667", marginTop: 12 }}><VideoGalleryIcon name="assets" size={16} /> {playerItem.vehicleLabel || playerItem.plate}</div>
               <div style={{ fontSize: 13, color: "#667", marginTop: 4 }}><VideoGalleryIcon name="driver" size={16} /> {playerItem.driver || "Unknown"}</div>
               <hr style={{ margin: "14px 0", border: 0, borderTop: "1px solid #e5e5e5" }} />
@@ -1376,8 +1376,8 @@ export default function VideoGallery({ embed = false }: VideoGalleryProps) {
                           />
                         </th>
                         <th>Id</th>
-                        <th>Notification name</th>
-                        <th>Notification Type</th>
+                        <th>Event name</th>
+                        <th>Event Type</th>
                       </tr>
                     </thead>
                     <tbody>

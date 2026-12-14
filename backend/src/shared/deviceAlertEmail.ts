@@ -117,7 +117,7 @@ function buildAlertMapSnippetHtml(event: DeviceAlertEmailEvent, locationLabel: s
   const callout = `<div style="display:inline-block;background:#ffffff;border:1px solid #bdc1c6;border-radius:4px;padding:6px 12px;font-family:Arial,Helvetica,sans-serif;font-size:13px;font-weight:600;color:#202124;line-height:1.35;box-shadow:0 1px 4px rgba(32,33,36,0.24);">${label}</div>
               <div style="width:0;height:0;margin:0 auto;border-left:7px solid transparent;border-right:7px solid transparent;border-top:8px solid #ffffff;"></div>`;
   const mapImage = event.mapImageUrl
-    ? `<img src="${mapUrl}" alt="Notification location" width="${ALERT_MAP_WIDTH}" height="${ALERT_MAP_HEIGHT}" style="display:block;width:100%;max-width:${ALERT_MAP_WIDTH}px;height:auto;border:0;" />`
+    ? `<img src="${mapUrl}" alt="Event location" width="${ALERT_MAP_WIDTH}" height="${ALERT_MAP_HEIGHT}" style="display:block;width:100%;max-width:${ALERT_MAP_WIDTH}px;height:auto;border:0;" />`
     : "";
   const linkedMap = mapsHref && event.mapImageUrl
     ? `<a href="${escapeHtml(mapsHref)}" target="_blank" rel="noopener noreferrer" style="display:block;line-height:0;text-decoration:none;">${mapImage}</a>`
@@ -410,9 +410,9 @@ export function buildDeviceAlertEmailText(
       `Registration number: ${event.registrationNumber ?? "—"}`,
       ...(event.assetId ? [`Asset ID: ${event.assetId}`] : []),
       `Driver name: ${event.driverName ?? "Unknown"}`,
-      `Notification Description: ${event.notificationName}`,
-      `Notification Date and Time: ${event.eventDateTime}`,
-      ...(event.eventValue ? [`Notification value: ${event.eventValue}`] : []),
+      `Event Description: ${event.notificationName}`,
+      `Event Date and Time: ${event.eventDateTime}`,
+      ...(event.eventValue ? [`Event value: ${event.eventValue}`] : []),
       ...(event.locationName ? [`Location name: ${event.locationName}`] : []),
       ...(Number.isFinite(event.latitude) ? [`Latitude: ${formatLatitude(event.latitude)}`] : []),
       ...(Number.isFinite(event.longitude) ? [`Longitude: ${formatLongitude(event.longitude)}`] : []),
@@ -443,9 +443,9 @@ function buildDetailRows(event: DeviceAlertEmailEvent, tokenKeys: string[]): str
       detailRow("Registration number", event.registrationNumber ?? "—"),
       detailRow("Asset ID", event.assetId ?? "—"),
       detailRow("Driver name", event.driverName ?? "Unknown"),
-      detailRow("Notification Description", event.notificationName),
-      detailRow("Notification Date and Time", event.eventDateTime),
-      detailRow("Notification value", event.eventValue ?? "—"),
+      detailRow("Event Description", event.notificationName),
+      detailRow("Event Date and Time", event.eventDateTime),
+      detailRow("Event value", event.eventValue ?? "—"),
       detailRow("Location name", event.locationName ?? "—"),
       detailRow("Latitude", Number.isFinite(event.latitude) ? formatLatitude(event.latitude) : "—"),
       detailRow("Longitude", Number.isFinite(event.longitude) ? formatLongitude(event.longitude) : "—"),

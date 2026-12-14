@@ -107,7 +107,7 @@ export async function persistSiteLocationAlert(
   site = readActiveSiteName()
 ): Promise<{ stored: boolean; error?: string }> {
   const activeSite = String(site ?? alert.site ?? readActiveSiteName()).trim();
-  if (!activeSite) return { stored: false, error: "Select a site before saving a location alert." };
+  if (!activeSite) return { stored: false, error: "Select a site before saving a server side event." };
 
   const nextAlert: LocationAlertRecord = {
     ...alert,
@@ -124,7 +124,7 @@ export async function persistSiteLocationAlert(
 
   const scopedStored = await saveScopedLocationAlerts(nextItems, activeSite);
   if (!scopedStored) {
-    return { stored: false, error: "Unable to store the location alert for this site." };
+    return { stored: false, error: "Unable to store the server side event for this site." };
   }
 
   dispatchLocationAlertsUpdated();
@@ -244,7 +244,7 @@ async function ensureLocationAlertInBindings(
     const saved = await saveBindingDetailed("notifications", {
       ...(existing ?? {}),
       id: bindingId,
-      name: `Location alert: ${eventName}`,
+      name: `Server side event: ${eventName}`,
       site: activeSite,
       monitoredEvents: [eventName],
       selectedAssets: [],
@@ -310,7 +310,7 @@ export async function unregisterLocationAlertNotification(
 
 /** Location-alert-backed notification summaries (user alerts + location rules). Overview/Summary Notification use Traccar events. */
 export const notificationSummaryReportNames = new Set([
-  "Notification Location Summary Report"
+  "Event Location Summary Report"
 ]);
 
 export function isNotificationSummaryReportName(reportName: string): boolean {

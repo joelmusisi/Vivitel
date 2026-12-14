@@ -87,7 +87,7 @@ import {
 import "../../index.css";
 import { onPageRefresh } from "../../utils/pageRefresh";
 
-const bindingSections = ["Notifications Bindings", "Location Bindings", "Devices Bindings"];
+const bindingSections = ["Events Bindings", "Location Bindings", "Devices Bindings"];
 
 /** Shared grid for list header + rows (same pattern as Assets table). */
 const NOTIFICATION_BINDINGS_GRID = "minmax(220px, 1.6fr) 160px 88px 148px";
@@ -1422,7 +1422,7 @@ export default function Bindings() {
   const visibleRows = useMemo(() => {
     return (rows as any[]).filter((r) => {
       if (isSystemDefaultBinding(r)) return false;
-      if (activeSection === "Notifications Bindings") {
+      if (activeSection === "Events Bindings") {
         if (!isUserNotificationBinding(r)) return false;
       }
       if (activeSection === "Location Bindings") {
@@ -1938,7 +1938,7 @@ export default function Bindings() {
   const openBindingModal = () => {
     const site = readActiveSiteName();
     if (
-      (activeSection === "Notifications Bindings" || activeSection === "Devices Bindings") &&
+      (activeSection === "Events Bindings" || activeSection === "Devices Bindings") &&
       !site
     ) {
       showToast("Select a site in the organisation ribbon before creating a binding.", "error");
@@ -2201,7 +2201,7 @@ export default function Bindings() {
 
     const site = String(bindingDraft.site ?? readActiveSiteName()).trim();
     if (!site) {
-      showToast("Select a site in the ribbon before saving a notification binding.", "error");
+      showToast("Select a site in the ribbon before saving an event binding.", "error");
       return;
     }
     const payload: any = { id: draftId, name, assetCount: 0, groupCount: 0, site };
@@ -2323,7 +2323,7 @@ export default function Bindings() {
       showToast("Select a database in the organisation ribbon first.", "error");
       return;
     }
-    if (!confirm("Delete all notification, location, and device bindings for this database?")) return;
+    if (!confirm("Delete all event, location, and device bindings for this database?")) return;
     const result = await purgeAllBindingsForCurrentTenant();
     if (result.ok) {
       setNotificationRows([]);
@@ -2399,7 +2399,7 @@ export default function Bindings() {
       openDeviceBindingEditor(row as DeviceBindingRow, indexHint);
       return;
     }
-    if (activeSection === "Notifications Bindings") {
+    if (activeSection === "Events Bindings") {
       setBindingDraft({
         id: String((row as any).id ?? "").trim(),
         name: row.name,
@@ -2444,7 +2444,7 @@ export default function Bindings() {
       return;
     }
 
-    if (activeSection === "Notifications Bindings") {
+    if (activeSection === "Events Bindings") {
       const row = notificationRows.find((item) => {
         const id = String((item as any).id ?? "").trim();
         const name = String(item.name ?? "").trim().toLowerCase();
@@ -2740,13 +2740,13 @@ export default function Bindings() {
                 <button type="button" className="bindings-secondary" onClick={() => void handleClearAllBindings()}>
                   Clear all for this database
                 </button>
-                {activeSection === "Notifications Bindings" ? (
+                {activeSection === "Events Bindings" ? (
                   <button
                     type="button"
                     className="bindings-secondary"
                     disabled={sampleBindingBusy}
                     onClick={() => void handleCreateSampleNotificationBinding()}
-                    title="Creates a demo binding (fuel + ignition) and syncs notifications/computed attributes"
+                    title="Creates a demo binding (fuel + ignition) and syncs events/computed attributes"
                   >
                     {sampleBindingBusy ? "Creating sample…" : "Add sample"}
                   </button>
@@ -3214,20 +3214,20 @@ export default function Bindings() {
                         className="bindings-list-table-head"
                         style={{
                           gridTemplateColumns:
-                            activeSection === "Notifications Bindings"
+                            activeSection === "Events Bindings"
                               ? NOTIFICATION_BINDINGS_GRID
                               : LOCATION_BINDINGS_GRID
                         }}
                       >
                         <SortableColumnHeader className="bindings-col" label="Binding Name" {...bindingListSort.getHeaderProps("name")} />
-                        {activeSection === "Notifications Bindings" ? (
+                        {activeSection === "Events Bindings" ? (
                           <SortableColumnHeader className="bindings-col is-center" label="Site" {...bindingListSort.getHeaderProps("site")} />
                         ) : null}
                         <SortableColumnHeader
                           className="bindings-col is-center"
-                          label={activeSection === "Notifications Bindings" ? "Events" : "Locations"}
+                          label={activeSection === "Events Bindings" ? "Events" : "Locations"}
                           {...bindingListSort.getHeaderProps(
-                            activeSection === "Notifications Bindings" ? "events" : "locations"
+                            activeSection === "Events Bindings" ? "events" : "locations"
                           )}
                         />
                         <div className="bindings-col bindings-col-actions is-center" aria-hidden="true">
@@ -3242,8 +3242,8 @@ export default function Bindings() {
                         ) : null}
                         {bindingListSort.sortedRows.length === 0 && activeSiteFilter ? (
                           <div className="bindings-empty">
-                            {activeSection === "Notifications Bindings"
-                              ? `No notification bindings for site "${activeSiteFilter}" yet. Use Add binding, then Select events from the library.`
+                            {activeSection === "Events Bindings"
+                              ? `No event bindings for site "${activeSiteFilter}" yet. Use Add binding, then Select events from the library.`
                               : `No ${activeSection.toLowerCase()} for site "${activeSiteFilter}" yet. Use Add binding to create the first one for this site.`}
                           </div>
                         ) : null}
@@ -3253,7 +3253,7 @@ export default function Bindings() {
                             className="bindings-list-row"
                             style={{
                               gridTemplateColumns:
-                                activeSection === "Notifications Bindings"
+                                activeSection === "Events Bindings"
                                   ? NOTIFICATION_BINDINGS_GRID
                                   : LOCATION_BINDINGS_GRID
                             }}
@@ -3268,7 +3268,7 @@ export default function Bindings() {
                                   onKeyDown={(e) => {
                                     if (e.key === "Enter") {
                                       void handleSaveNonDeviceRow(
-                                        activeSection === "Notifications Bindings" ? "notifications" : "locations",
+                                        activeSection === "Events Bindings" ? "notifications" : "locations",
                                         row,
                                         editingDraftName
                                       );
@@ -3289,13 +3289,13 @@ export default function Bindings() {
                                 </button>
                               )}
                             </div>
-                            {activeSection === "Notifications Bindings" ? (
+                            {activeSection === "Events Bindings" ? (
                               <div className="bindings-cell is-center">
                                 {String((row as any).site ?? "").trim() || "—"}
                               </div>
                             ) : null}
                             <div className="bindings-cell is-center">
-                              {activeSection === "Notifications Bindings"
+                              {activeSection === "Events Bindings"
                                 ? countMonitoredEventsInCatalog(
                                     availableNotificationLibraryCatalog,
                                     (row as any).monitoredEvents
@@ -3329,7 +3329,7 @@ export default function Bindings() {
                                     type="button"
                                     onClick={() =>
                                       handleSaveNonDeviceRow(
-                                        activeSection === "Notifications Bindings" ? "notifications" : "locations",
+                                        activeSection === "Events Bindings" ? "notifications" : "locations",
                                         row,
                                         editingName === row.name ? editingDraftName : undefined
                                       )
@@ -3341,7 +3341,7 @@ export default function Bindings() {
                                     type="button"
                                     onClick={() =>
                                       handleDuplicateRow(
-                                        activeSection === "Notifications Bindings" ? "notifications" : "locations",
+                                        activeSection === "Events Bindings" ? "notifications" : "locations",
                                         row
                                       )
                                     }
@@ -3352,7 +3352,7 @@ export default function Bindings() {
                                     type="button"
                                     onClick={() =>
                                       handleDeleteRow(
-                                        activeSection === "Notifications Bindings" ? "notifications" : "locations",
+                                        activeSection === "Events Bindings" ? "notifications" : "locations",
                                         row
                                       )
                                     }
@@ -3397,7 +3397,7 @@ export default function Bindings() {
                   }}
                 />
               </label>
-              {activeSection === "Notifications Bindings" && (
+              {activeSection === "Events Bindings" && (
                 <div style={{ marginTop: 12 }}>
                   <label>
                     Site
@@ -3446,7 +3446,7 @@ export default function Bindings() {
         <div className="bindings-modal" role="dialog" aria-modal="true">
           <div className="bindings-modal-card" style={{ width: 800 }}>
             <div className="bindings-modal-header">
-              <div>Select notifications to monitor</div>
+              <div>Select events to monitor</div>
               <button type="button" className="bindings-modal-close" onClick={() => setNotificationsModalOpen(false)}>
                 ×
               </button>
@@ -3454,7 +3454,7 @@ export default function Bindings() {
             <div className="bindings-modal-body" style={{ maxHeight: '60vh', overflow: 'auto' }}>
               {availableNotificationLibraryCatalog.length === 0 ? (
                 <div className="bindings-empty" style={{ marginBottom: 12 }}>
-                  No available events in the Notification library yet. Mark notifications as Available under Control → Libraries → Notification library, then return here.
+                  No available events in the Event library yet. Mark events as Available under Control → Libraries → Event library, then return here.
                 </div>
               ) : null}
               <input

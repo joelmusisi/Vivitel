@@ -1351,7 +1351,7 @@ export default function Streams() {
                   aria-label="View info hub reports"
                   onClick={() =>
                     navigate(
-                      "/Analyze/insights/reports?category=List%20Reports&report=Info%20Hub%20Notification%20Report"
+                      "/Analyze/insights/reports?category=List%20Reports&report=Info%20Hub%20Event%20Report"
                     )
                   }
                 >
@@ -1591,8 +1591,8 @@ export default function Streams() {
                   {row.notifications.length === 0 ? (
                     <div className="streams-empty-column">
                       {(streamPreferences[row.id]?.selectedEvents?.length ?? 0) === 0
-                        ? "No notifications selected for this stream. Open Settings and choose notifications to monitor."
-                        : "No matching notifications yet. Waiting for configured notifications…"}
+                        ? "No events selected for this stream. Open Settings and choose events to monitor."
+                        : "No matching events yet. Waiting for configured events…"}
                     </div>
                   ) : (
                     row.notifications.map((note) => renderStreamNote(note))
@@ -1699,11 +1699,11 @@ export default function Streams() {
                         checked={activeEventsEnabled}
                         onChange={(event) => setActiveEventsEnabled(event.target.checked)}
                       />
-                      Active notifications
+                      Active events
                     </label>
                     {activeEventsEnabled && (
                       <div className="streams-settings-events">
-                        <span>Select notifications and their preferred alerts</span>
+                        <span>Select events and their preferred alerts</span>
                         <input
                           className="streams-settings-filter"
                           placeholder="Filter"
@@ -1712,16 +1712,16 @@ export default function Streams() {
                         />
                         <div className="streams-settings-table">
                           <div className="streams-settings-row head">
-                            <span>Notification name</span>
-                            <span>Notification type</span>
+                            <span>Event name</span>
+                            <span>Event type</span>
                             <span>Play sounds</span>
                           </div>
                           {boundNotificationsLoading && (
-                            <div className="streams-settings-empty">Loading notifications from bindings…</div>
+                            <div className="streams-settings-empty">Loading events from bindings…</div>
                           )}
                           {!boundNotificationsLoading && filteredNotifications.length === 0 && (
                             <div className="streams-settings-empty">
-                              No notifications are selected in Notifications Bindings for this site yet.
+                              No events are selected in Events Bindings for this site yet.
                             </div>
                           )}
                           {filteredNotifications.map((evt) => (
@@ -1989,7 +1989,7 @@ export default function Streams() {
                         checked={addActiveEventsEnabled}
                         onChange={(event) => setAddActiveEventsEnabled(event.target.checked)}
                       />
-                      Active notifications
+                      Active events
                     </label>
                     <label className="streams-settings-check">
                       <input
@@ -2001,7 +2001,7 @@ export default function Streams() {
                     </label>
                     {addActiveEventsEnabled && (
                       <div className="streams-settings-events">
-                        <span>Select notifications and their preferred alerts</span>
+                        <span>Select events and their preferred alerts</span>
                         <input
                           className="streams-settings-filter"
                           placeholder="Filter"
@@ -2010,16 +2010,16 @@ export default function Streams() {
                         />
                         <div className="streams-settings-table">
                           <div className="streams-settings-row head">
-                            <span>Notification name</span>
-                            <span>Notification type</span>
+                            <span>Event name</span>
+                            <span>Event type</span>
                             <span>Play sounds</span>
                           </div>
                           {boundNotificationsLoading && (
-                            <div className="streams-settings-empty">Loading notifications from bindings…</div>
+                            <div className="streams-settings-empty">Loading events from bindings…</div>
                           )}
                           {!boundNotificationsLoading && filteredAddNotifications.length === 0 && (
                             <div className="streams-settings-empty">
-                              No notifications are selected in Notifications Bindings for this site yet.
+                              No events are selected in Events Bindings for this site yet.
                             </div>
                           )}
                           {filteredAddNotifications.map((evt) => (
@@ -2197,7 +2197,7 @@ export default function Streams() {
           className="streams-settings-modal"
           role="dialog"
           aria-modal="true"
-          aria-label="Notification details"
+          aria-label="Event details"
           onClick={() => {
             if (actionBusy) return;
             setDetailNote(null);
@@ -2206,7 +2206,7 @@ export default function Streams() {
         >
           <div className="streams-settings-card streams-detail-card" onClick={(event) => event.stopPropagation()}>
             <div className="streams-settings-header">
-              <div className="streams-settings-title">Notification details</div>
+              <div className="streams-settings-title">Event details</div>
               <div className="streams-settings-actions">
                 <button
                   type="button"
@@ -2299,7 +2299,7 @@ export default function Streams() {
                       />
                     ) : (
                       <div className="streams-detail-map streams-detail-map--empty">
-                        Map unavailable — no GPS coordinates for this notification.
+                        Map unavailable — no GPS coordinates for this event.
                       </div>
                     )}
 
@@ -2312,7 +2312,7 @@ export default function Streams() {
                       <strong>{detailNote.driver || "Unknown"}</strong>
                     </div>
                     <div className="streams-detail-row">
-                      <span>Notification date/time</span>
+                      <span>Event date/time</span>
                       <strong>{formatEventStamp(atMs) || formatDateTime(atMs)}</strong>
                     </div>
                     <div className="streams-detail-row">

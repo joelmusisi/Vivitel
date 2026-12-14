@@ -913,7 +913,7 @@ export default function MobileQuickAccess() {
           <div className="mobile-quick-panel__head">
             <div>
               <h2>Live tracking quick view</h2>
-              <p>Phone-first fleet status, notification feed, and direct handoff into the full live map.</p>
+              <p>Phone-first fleet status, event feed, and direct handoff into the full live map.</p>
             </div>
             <button
               type="button"
@@ -999,9 +999,9 @@ export default function MobileQuickAccess() {
 
           <div className="mobile-quick-grid mobile-quick-grid--feed">
             <div className="mobile-quick-card">
-              <div className="mobile-quick-card__title">Recent notifications</div>
+              <div className="mobile-quick-card__title">Recent events</div>
               <div className="mobile-quick-list">
-                {recentNotifications.length === 0 && <div className="mobile-quick-empty">No recent live notification updates in this scope.</div>}
+                {recentNotifications.length === 0 && <div className="mobile-quick-empty">No recent live event updates in this scope.</div>}
                 {recentNotifications.map((asset) => (
                   <button key={asset.id} type="button" className="mobile-quick-list-item" onClick={() => openAssetRoute(asset, "/Track/tracking/live")}>
                     <div>
@@ -1220,8 +1220,8 @@ export default function MobileQuickAccess() {
                 }
               },
               {
-                label: "Notifications Settings",
-                hint: "Open notification administration",
+                label: "Server Side Events",
+                hint: "Open server side event administration",
                 onClick: openNotificationsSettings
               },
             ].map((shortcut) => (

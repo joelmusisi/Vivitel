@@ -110,7 +110,7 @@ import { onPageRefresh } from "../../utils/pageRefresh";
 
 const librarySections = [
   "CAN library",
-  "Notification library",
+  "Event library",
   "Firmware library",
   "Location library",
   "Mobile device library",
@@ -154,7 +154,7 @@ export default function Libraries({
   const [activeSection, setActiveSection] = useState(
     initialSection && librarySections.includes(initialSection) ? initialSection : librarySections[0]
   );
-  const isNotificationLibrary = activeSection === "Notification library";
+  const isNotificationLibrary = activeSection === "Event library";
   const isMobileDeviceLibrary = activeSection === "Mobile device library";
   const isLocationLibrary = activeSection === "Location library";
   const isParameterLibrary = activeSection === "Parameter library";
@@ -498,7 +498,7 @@ export default function Libraries({
   ) => {
     const activeSite = readActiveSiteName();
     if (!activeSite) {
-      const message = "Select a site in the organisation ribbon before saving the notification library.";
+      const message = "Select a site in the organisation ribbon before saving the event library.";
       if (feedback) endSavingError(message);
       else showToast(message, "error");
       return false;
@@ -531,7 +531,7 @@ export default function Libraries({
         ),
       successFeedback: feedback,
       errorMessage:
-        "Could not save the notification library (storage temporarily unavailable). Please try again in a moment."
+        "Could not save the event library (storage temporarily unavailable). Please try again in a moment."
     });
     if (!saved) return false;
     dispatchNotificationLibraryUpdated();
@@ -629,7 +629,7 @@ export default function Libraries({
       }
 
       if (attributeSyncFailed > 0) {
-        const message = `Notification library saved. ${attributeSyncFailed} item(s) could not sync to VIVI.${
+        const message = `Event library saved. ${attributeSyncFailed} item(s) could not sync to VIVI.${
           syncErrors.length ? ` ${syncErrors.slice(0, 2).join(" ")}` : ""
         }`;
         showToast(message, "error");
@@ -866,7 +866,7 @@ export default function Libraries({
     // Footer Refresh: reload this scope's libraries, keeping what is on screen until the new data arrives.
     const offPageRefresh = onPageRefresh(() => {
       if (editingNotificationRef.current) {
-        showToast("Save or cancel the notification you are editing, then refresh.", "info");
+        showToast("Save or cancel the event you are editing, then refresh.", "info");
         return;
       }
       void reloadScopedLibraries(false);
@@ -1217,7 +1217,7 @@ export default function Libraries({
       parameters
     });
     if (!nextNotification) {
-      endSavingError("This notification type is not supported.");
+      endSavingError("This event type is not supported.");
       return;
     }
     const descKey = String(nextNotification.description ?? "").trim().toLowerCase();
@@ -2557,8 +2557,8 @@ export default function Libraries({
                 {isNotificationLibrary ? (
                 <>
                   <div className="libraries-row libraries-head libraries-row-notification">
-                    <SortableColumnHeader label="Notification description" {...notificationSort.getHeaderProps("description")} />
-                    <SortableColumnHeader label="Notification Type" {...notificationSort.getHeaderProps("type")} />
+                    <SortableColumnHeader label="Event description" {...notificationSort.getHeaderProps("description")} />
+                    <SortableColumnHeader label="Event Type" {...notificationSort.getHeaderProps("type")} />
                     <SortableColumnHeader label="Availability" {...notificationSort.getHeaderProps("availability")} />
                     <div className="libraries-actions" aria-hidden="true">…</div>
                   </div>
@@ -3238,7 +3238,7 @@ export default function Libraries({
           <div className="libraries-event-card">
             <div className="libraries-event-header">
               <div className="libraries-event-title">
-                Notification library
+                Event library
               </div>
               <button
                 type="button"
@@ -3251,7 +3251,7 @@ export default function Libraries({
             <div className="libraries-event-body">
               <div className={`libraries-event-row ${fieldMissingClass("description") ?? ""}`.trim()}>
                 <label className="libraries-event-label">
-                  Notification description <span aria-hidden="true">*</span>
+                  Event description <span aria-hidden="true">*</span>
                 </label>
                 <input
                   className="libraries-event-input"
@@ -3274,13 +3274,13 @@ export default function Libraries({
               </div>
               <div className="libraries-event-row">
                 <label className="libraries-event-label">
-                  Notification type
+                  Event type
                 </label>
                 <input className="libraries-event-input" value={editingNotification.type} disabled />
               </div>
               <div className="libraries-event-row">
                 <label className="libraries-event-label">
-                  Notification ID
+                  Event ID
                 </label>
                 <input
                   className="libraries-event-input"
@@ -3306,7 +3306,7 @@ export default function Libraries({
                 {lockEventParameters ? (
                   <div className="libraries-event-section">
                     <div className="libraries-event-section-title">
-                      {lockDefaultNotificationIdentity ? "Default notification" : "Fuel notification"}
+                      {lockDefaultNotificationIdentity ? "Default event" : "Fuel event"}
                     </div>
                     {!lockDefaultNotificationIdentity ? (
                       <div className="libraries-event-helper">
@@ -3330,7 +3330,7 @@ export default function Libraries({
                     Conditions <span aria-hidden="true">*</span>
                   </div>
                   <div className="libraries-event-conditions-subtitle">
-                    Notification occurs when the following conditions are met
+                    Event occurs when the following conditions are met
                   </div>
                   <div className="libraries-event-conditions-toolbar">
                     <button
@@ -3476,7 +3476,7 @@ export default function Libraries({
                     If the event is to return a value please specify which parameter to return a value from
                   </div>
                   <label className="libraries-event-row">
-                    <span className="libraries-event-label">Notification parameter</span>
+                    <span className="libraries-event-label">Event parameter</span>
                     <select
                       className="libraries-event-select libraries-event-input"
                       value={returnValueParam}
@@ -3558,7 +3558,7 @@ export default function Libraries({
                     </select>
                   </label>
                   <div className="libraries-event-helper">
-                    Value calculation only applies to Detailed and Summary notifications. Alert notifications and Active messages will always return the current value of the parameter when the specified delay is reached.
+                    Value calculation only applies to Detailed and Summary events. Alert events and Active messages will always return the current value of the parameter when the specified delay is reached.
                   </div>
                 </div>
                 </>
@@ -3610,7 +3610,7 @@ export default function Libraries({
                 ) : null}
 
                 <div className="libraries-event-section">
-                  <div className="libraries-event-section-title">Notification video configuration</div>
+                  <div className="libraries-event-section-title">Event video configuration</div>
                   <div className="libraries-event-toggle-row">
                     <span>Record video</span>
                     <button

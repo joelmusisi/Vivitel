@@ -269,7 +269,7 @@ export function describeMissingFuelComputePrerequisites(
   const maxVoltage = resolveFuelMaxVoltageMv({ inputMvMin: minMv, inputMvMax: maxMv });
   const chartReady = hasUsableFuelCalibration(line?.fuelCalibration);
   if (!effectiveMax && !chartReady) {
-    return "Set Max capacity (L) on the Fuel line in the mobile device binding (or tank capacity in the notification library).";
+    return "Set Max capacity (L) on the Fuel line in the mobile device binding (or tank capacity in the event library).";
   }
   if (maxVoltage == null && !chartReady) {
     return "Set Max mV (or Min mV) on the Fuel line so Max voltage is available for (Max Capacity × voltage) / Max voltage.";

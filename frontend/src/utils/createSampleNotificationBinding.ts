@@ -125,7 +125,7 @@ export async function createSampleNotificationBinding(): Promise<{
     );
   } else if (!linked.length) {
     syncParts.push(
-      `Binding saved for site "${site}". Link it in Configuration groups (notification binding = "${payload.name}"), assign that group to an asset, then save the group or asset to push device attributes.`
+      `Binding saved for site "${site}". Link it in Configuration groups (event binding = "${payload.name}"), assign that group to an asset, then save the group or asset to push device attributes.`
     );
   } else if (sync.errors.length) {
     syncParts.push(sync.errors.slice(0, 3).join(" "));

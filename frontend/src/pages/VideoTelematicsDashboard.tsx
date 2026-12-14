@@ -259,7 +259,7 @@ function ContainerPrefsModal({ prefs, onSave, onClose }: ContainerPrefsModalProp
           <button className="vt-modal-close" onClick={onClose}>✕</button>
         </div>
         <div className="vt-pref-grid">
-          <label>Notification Statistics — Top</label>
+          <label>Event Statistics — Top</label>
           <select value={draft.notifTopN} onChange={e => set("notifTopN", Number(e.target.value) as TopN)}>
             <option value={5}>Top 5</option><option value={10}>Top 10</option><option value={20}>Top 20</option>
           </select>
@@ -742,7 +742,7 @@ export default function VideoTelematicsDashboard() {
       { label: "Online Devices", value: data.online.toLocaleString(), hint: ofTotal, tone: "online" },
       { label: "Offline Devices", value: data.offline.toLocaleString(), hint: ofTotal, tone: "offline" },
       { label: "Online Rate", value: `${data.onlineRate}%`, hint: `Offline ${data.offlineRate}%`, tone: "rate", meter: data.onlineRate },
-      { label: "Notifications", value: data.alertsInRange.toLocaleString(), hint: "in period", tone: "alerts" }
+      { label: "Events", value: data.alertsInRange.toLocaleString(), hint: "in period", tone: "alerts" }
     ];
   }, [data.alertsInRange, data.offline, data.offlineRate, data.online, data.onlineRate, data.total]);
 
@@ -789,7 +789,7 @@ export default function VideoTelematicsDashboard() {
   // Only a tracked selection can hide notifications, and the message says how to change it.
   const alertEmptyMessage = (what: string) =>
     !loading && data.alertsHidden > 0
-      ? `Your tracked notifications leave out all ${data.alertsHidden.toLocaleString()} notifications in this period. Use the Notifications button to change them.`
+      ? `Your tracked events leave out all ${data.alertsHidden.toLocaleString()} events in this period. Use the Events button to change them.`
       : emptyMessage(what);
 
   // Built from what this page has already loaded for the selected scope, so it adds no data calls.
@@ -799,7 +799,7 @@ export default function VideoTelematicsDashboard() {
       { text: `All ${data.total.toLocaleString()}`, className: "vt-ribbon-all" },
       { text: `Online ${data.online.toLocaleString()}`, className: "vt-ribbon-online" },
       { text: `Offline ${data.offline.toLocaleString()}`, className: "vt-ribbon-offline" },
-      { text: `Notifications ${data.alertsInRange.toLocaleString()}`, className: "vt-ribbon-alerts" },
+      { text: `Events ${data.alertsInRange.toLocaleString()}`, className: "vt-ribbon-alerts" },
       {
         text: `Updated ${new Date(lastLoadedAt).toLocaleTimeString(undefined, { hour12: false })} · every 60s`,
         className: "vt-ribbon-all"
@@ -830,10 +830,10 @@ export default function VideoTelematicsDashboard() {
     <div className="page video-telematicss-page">
       {showNotifPicker && (
         <NotificationPickerModal
-          title="Select notifications"
+          title="Select events"
           rows={notifPickerRows}
           selected={notifDraft}
-          emptyMessage="No notifications match this filter."
+          emptyMessage="No events match this filter."
           onToggle={(id) =>
             setNotifDraft((current) => {
               const next = new Set(current);
@@ -899,13 +899,13 @@ export default function VideoTelematicsDashboard() {
                 className="vt-quick-link vt-notif-btn"
                 type="button"
                 onClick={openNotifPicker}
-                title="Choose which notifications to track. Applies on every page."
+                title="Choose which events to track. Applies on every page."
               >
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
                   <path d="M18 16v-5a6 6 0 1 0-12 0v5l-2 2h16l-2-2z" />
                   <path d="M9.5 20a2.5 2.5 0 0 0 5 0" />
                 </svg>
-                Notifications
+                Events
                 <span className="vt-notif-count">{trackedTokens.size || "All"}</span>
               </button>
               <button
@@ -941,7 +941,7 @@ export default function VideoTelematicsDashboard() {
         <section className="vt-grid">
           <div className="vt-card vt-card-wide">
             <div className="vt-card-title">
-              Devices Notification Trend
+              Devices Event Trend
               <span className="vt-card-meta">{notifTrendTotal.toLocaleString()} in period</span>
             </div>
             <TrendChart
@@ -950,7 +950,7 @@ export default function VideoTelematicsDashboard() {
               tone="green"
               unit={["notification", "notifications"]}
               emptyMessage={alertEmptyMessage("notifications")}
-              label="Notifications per day"
+              label="Events per day"
             />
           </div>
           <div className="vt-card vt-card-wide">
@@ -970,7 +970,7 @@ export default function VideoTelematicsDashboard() {
 
           <div className="vt-card">
             <div className="vt-card-title">
-              Notification Type Statistics Top {prefs.notifTopN}
+              Event Type Statistics Top {prefs.notifTopN}
             </div>
             {alarmTypeRows.length === 0 ? (
               <div className="vt-empty-state">{alertEmptyMessage("notifications")}</div>
@@ -980,7 +980,7 @@ export default function VideoTelematicsDashboard() {
           </div>
           <div className="vt-card">
             <div className="vt-card-title">
-              Device Notification Count Top {prefs.notifTopN}
+              Device Event Count Top {prefs.notifTopN}
             </div>
             {data.deviceExceptions.length === 0 ? (
               <div className="vt-empty-state">{alertEmptyMessage("notifications")}</div>

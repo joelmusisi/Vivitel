@@ -834,7 +834,7 @@ function buildAlertMessage(input: {
     ...(Number.isFinite(input.distanceKm as number) ? [`Distance: ${input.distanceKm} km`] : []),
     ...(input.driver ? [`Driver: ${input.driver}`] : []),
     ...(input.site ? [`Site: ${input.site}`] : []),
-    `Notification Date and Time: ${input.eventTime}`
+    `Event Date and Time: ${input.eventTime}`
   ];
   const base = String(input.appBaseUrl ?? "").trim().replace(/\/$/, "");
   if (base) lines.push("", `Open Vivitel: ${base}`);

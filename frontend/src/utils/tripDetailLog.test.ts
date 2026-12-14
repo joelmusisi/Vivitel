@@ -60,6 +60,6 @@ describe("buildTripDetailLog", () => {
 
   it("says so when nothing happened", () => {
     const lines = buildTripDetailLog({ fromMs: 0, toMs: 1000, vehicle: "X", trips: [], events: [], formatTime: fmt });
-    expect(lines[1]).toBe("No trips or notifications in this period.");
+    expect(lines[1]).toBe("No trips or events in this period.");
   });
 });

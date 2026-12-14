@@ -84,7 +84,7 @@ type WizardDraft = {
   messageTokens: string[];
 };
 
-const WIZARD_STEPS = ["Details", "Assets", "Drivers", "Notifications", "Recipients", "Alert Massagee"] as const;
+const WIZARD_STEPS = ["Details", "Assets", "Drivers", "Events", "Recipients", "Notification Message"] as const;
 
 const SEND_FOR_OPTIONS = ["Assets with drivers", "Assets", "Drivers"] as const;
 
@@ -245,7 +245,7 @@ const mapBindingRow = (
 
   return {
     id: String(binding.id ?? binding.name),
-    name: String(binding.name ?? "").trim() || "Untitled alert",
+    name: String(binding.name ?? "").trim() || "Untitled notification",
     notificationsLabel: notifications.length ? notifications.join(", ") : "—",
     assets: storedAssetCount || linkedAssets.length,
     drivers: storedDriverCount || driverNames.size || siteDrivers.length,
@@ -387,7 +387,7 @@ export default function DeviceAlertsAdmin() {
       setRows(mapped);
       setLastRefreshAt(new Date());
     } catch (loadError: unknown) {
-      setError(String((loadError as Error)?.message ?? loadError ?? "Unable to load device alerts."));
+      setError(String((loadError as Error)?.message ?? loadError ?? "Unable to load device notifications."));
       setRows([]);
     } finally {
       setLoading(false);
@@ -674,7 +674,7 @@ export default function DeviceAlertsAdmin() {
 
   const goToWizardStep = (index: number) => {
     if (index > 0 && !canLeaveDetailsStep) {
-      setWizardError("Alert name is required.");
+      setWizardError("Notification name is required.");
       return;
     }
     setWizardError("");
@@ -715,15 +715,15 @@ export default function DeviceAlertsAdmin() {
 
   const handleWizardPrimary = () => {
     if (wizardStep === 0 && !canLeaveDetailsStep) {
-      setWizardError("Alert name is required.");
+      setWizardError("Notification name is required.");
       return;
     }
     if (wizardStep === 3 && !hasSelectedNotifications) {
-      setWizardError("Select at least one notification before choosing who receives it.");
+      setWizardError("Select at least one event before choosing who receives it.");
       return;
     }
     if (wizardStep === 4 && !hasAlertRecipients) {
-      setWizardError("Add at least one person who should receive this alert. It is not sent to everyone on the site.");
+      setWizardError("Add at least one person who should receive this notification. It is not sent to everyone on the site.");
       return;
     }
     if (wizardStep < WIZARD_STEPS.length - 1) {
@@ -737,16 +737,16 @@ export default function DeviceAlertsAdmin() {
   const saveWizard = async () => {
     const name = wizardDraft.name.trim();
     if (!name) {
-      setWizardError("Alert name is required.");
+      setWizardError("Notification name is required.");
       return;
     }
     if (!wizardDraft.selectedNotifications.length) {
-      setWizardError("Select at least one notification.");
+      setWizardError("Select at least one event.");
       setWizardStep(3);
       return;
     }
     if (!wizardDraft.emailRecipients.length && !wizardDraft.pushRecipients.length) {
-      setWizardError("Add at least one person who should receive this alert. It is not sent to everyone on the site.");
+      setWizardError("Add at least one person who should receive this notification. It is not sent to everyone on the site.");
       setWizardStep(4);
       return;
     }
@@ -793,11 +793,11 @@ export default function DeviceAlertsAdmin() {
       void resyncConfigurationGroupsForBinding("notifications", { id: savedId, name, site });
 
       window.dispatchEvent(new CustomEvent("vivi:bindingschange"));
-      showToast(wizardMode === "edit" ? "Alert updated." : "Alert created.", "success");
+      showToast(wizardMode === "edit" ? "Notification updated." : "Notification created.", "success");
       closeWizard();
       await loadRows();
     } catch (saveError: unknown) {
-      setWizardError(String((saveError as Error)?.message ?? saveError ?? "Unable to save alert."));
+      setWizardError(String((saveError as Error)?.message ?? saveError ?? "Unable to save notification."));
     } finally {
       setWizardSaving(false);
     }
@@ -862,7 +862,7 @@ export default function DeviceAlertsAdmin() {
 
   const handleExport = () => {
     if (!rows.length) {
-      showToast("No device alerts to export.", "error");
+      showToast("No device notifications to export.", "error");
       return;
     }
     const payload = rows.map((row) => row.raw);
@@ -873,7 +873,7 @@ export default function DeviceAlertsAdmin() {
     anchor.download = "device-alerts.json";
     anchor.click();
     URL.revokeObjectURL(url);
-    showToast("Device alerts exported.", "success");
+    showToast("Device notifications exported.", "success");
   };
 
   const handleImport = async (file: File | null) => {
@@ -882,7 +882,7 @@ export default function DeviceAlertsAdmin() {
       const text = await file.text();
       const parsed = JSON.parse(text);
       if (!Array.isArray(parsed)) throw new Error("Import file must contain a JSON array.");
-      showToast(`Imported ${parsed.length} alert record(s).`, "success");
+      showToast(`Imported ${parsed.length} notification record(s).`, "success");
     } catch (importError: unknown) {
       showToast(String((importError as Error)?.message ?? importError ?? "Import failed."), "error");
     } finally {
@@ -891,7 +891,7 @@ export default function DeviceAlertsAdmin() {
   };
 
   const handleDelete = async (row: DeviceNotificationRow) => {
-    if (!confirm(`Delete alert "${row.name}"?`)) return;
+    if (!confirm(`Delete notification "${row.name}"?`)) return;
     setDeletingId(row.id);
     setOpenMenuId(null);
     try {
@@ -912,7 +912,7 @@ export default function DeviceAlertsAdmin() {
         <div className="device-Alerts-wizard">
           <div className="device-Alerts-wizard-header">
             <div className="device-Alerts-wizard-title">
-              {wizardMode === "edit" ? "Edit alert" : "Add alert"}
+              {wizardMode === "edit" ? "Edit notification" : "Add notification"}
             </div>
             <div className="device-Alerts-wizard-actions">
               {wizardStep > 0 && (
@@ -935,7 +935,7 @@ export default function DeviceAlertsAdmin() {
           </div>
 
           <div className="device-Alerts-wizard-layout">
-            <nav className="device-Alerts-wizard-steps" aria-label="Alert wizard steps">
+            <nav className="device-Alerts-wizard-steps" aria-label="Notification wizard steps">
               {WIZARD_STEPS.map((step, index) => (
                 <button
                   key={step}
@@ -954,7 +954,7 @@ export default function DeviceAlertsAdmin() {
 
               {wizardStep === 0 && (
                 <div className="sat-form">
-                  <div className="sat-section-title">Alert details</div>
+                  <div className="sat-section-title">Notification details</div>
                   <label className="sat-label">
                     Name *
                     <input
@@ -965,10 +965,10 @@ export default function DeviceAlertsAdmin() {
                         setWizardDraft((current) => ({ ...current, name }));
                         if (name.trim()) setWizardError("");
                       }}
-                      placeholder="e.g. Vivi Alerts"
+                      placeholder="e.g. Vivi Notifications"
                     />
                   </label>
-                  <div className="sat-label">Send alert for</div>
+                  <div className="sat-label">Send notification for</div>
                   <select
                     className="sat-input"
                     value={wizardDraft.sendFor}
@@ -1068,14 +1068,14 @@ export default function DeviceAlertsAdmin() {
 
               {wizardStep === 3 && (
                 <div className="sat-form">
-                  <div className="sat-section-title">Notifications</div>
+                  <div className="sat-section-title">Events</div>
                   <div className="sat-hint">
-                    Choose which notifications from your Notifications bindings should be included in this alert.
+                    Choose which events from your Events bindings should be included in this notification.
                   </div>
-                  {optionsLoading && <div className="sat-hint">Loading notifications...</div>}
+                  {optionsLoading && <div className="sat-hint">Loading events...</div>}
                   {!optionsLoading && notificationOptions.length === 0 && (
                     <div className="sat-hint">
-                      No notifications configured yet. Select them under Manage → Bindings → Notifications Bindings first.
+                      No events configured yet. Select them under Manage → Bindings → Events Bindings first.
                     </div>
                   )}
                   {!optionsLoading && notificationOptions.length > 0 && (
@@ -1125,7 +1125,7 @@ export default function DeviceAlertsAdmin() {
                   </div>
                   {silentSelected.length > 0 && (
                     <div className="sat-hint" role="status" style={{ color: "#b45309" }}>
-                      Nothing is sent yet for: {silentSelected.map((label) => notificationDisplayName(label)).join(", ")}. Open Control → Libraries → Notifications, set each one to Available and turn on "Send active message".
+                      Nothing is sent yet for: {silentSelected.map((label) => notificationDisplayName(label)).join(", ")}. Open Control → Libraries → Events, set each one to Available and turn on "Send active message".
                     </div>
                   )}
                 </div>
@@ -1135,11 +1135,11 @@ export default function DeviceAlertsAdmin() {
                 <div className="sat-form device-Alerts-recipients-step">
                   <div className="sat-section-title">Recipients</div>
                   <div className="sat-hint">
-                    Add the people who should receive this alert. It is sent only to them, not to everyone on the site.
+                    Add the people who should receive this notification. It is sent only to them, not to everyone on the site.
                   </div>
 
                   <section className="device-Alerts-recipient-panel">
-                    <div className="device-Alerts-recipient-panel-title">Email Alerts</div>
+                    <div className="device-Alerts-recipient-panel-title">Email Notifications</div>
                     <div className="device-Alerts-recipient-panel-head">
                       <div className="device-Alerts-recipient-panel-label">Recipients</div>
                       <button
@@ -1151,7 +1151,7 @@ export default function DeviceAlertsAdmin() {
                       </button>
                     </div>
                     <div className="device-Alerts-recipient-note">
-                      Recipients receive alerts via email from {DEVICE_ALERT_EMAIL_FROM}. Select users with access to this site, or add a site contact without an account.
+                      Recipients receive notifications via email from {DEVICE_ALERT_EMAIL_FROM}. Select users with access to this site, or add a site contact without an account.
                       If the recipient does not exist -
                       <button
                         type="button"
@@ -1177,7 +1177,7 @@ export default function DeviceAlertsAdmin() {
 
                   <section className="device-Alerts-recipient-panel">
                     <div className="device-Alerts-recipient-panel-title">
-                      Push Alerts <span className="device-Alerts-beta-tag">BETA</span>
+                      Push Notifications <span className="device-Alerts-beta-tag">BETA</span>
                     </div>
                     <div className="device-Alerts-recipient-panel-head">
                       <div className="device-Alerts-recipient-panel-label">Recipients</div>
@@ -1190,7 +1190,7 @@ export default function DeviceAlertsAdmin() {
                       </button>
                     </div>
                     <div className="device-Alerts-recipient-note">
-                      Recipients receive alerts on their mobile applications and via text messages. Select users with access to this site, or add a site contact without an account.
+                      Recipients receive notifications on their mobile applications and via text messages. Select users with access to this site, or add a site contact without an account.
                       If the recipient does not exist -
                       <button
                         type="button"
@@ -1218,15 +1218,15 @@ export default function DeviceAlertsAdmin() {
 
               {wizardStep === 5 && (
                 <div className="sat-form device-Alerts-message-step">
-                  <div className="sat-section-title">Alert Massagee</div>
+                  <div className="sat-section-title">Notification Message</div>
                   <div className="sat-hint">
-                    Define the Alert message for these events by typing in the box below. Insert replacement tokens using the Insert token button. Selected tokens are included in the alert email body.
+                    Define the Notification message for these events by typing in the box below. Insert replacement tokens using the Insert token button. Selected tokens are included in the notification email body.
                   </div>
 
                   <div className="device-Alerts-message-panel">
                     <div className="device-Alerts-message-toolbar">
                       <label className="device-Alerts-message-label" htmlFor="device-Alerts-notification-message">
-                        Alert Massagee
+                        Notification Message
                       </label>
                       <div className="device-Alerts-token-dropdown">
                         <button
@@ -1260,7 +1260,7 @@ export default function DeviceAlertsAdmin() {
                       rows={6}
                       value={wizardDraft.message}
                       onChange={(event) => updateMessageDraft(event.target.value)}
-                      placeholder="Type your Alert message and insert tokens..."
+                      placeholder="Type your Notification message and insert tokens..."
                     />
 
                     <label className="device-Alerts-message-label" htmlFor="device-Alerts-message-preview">
@@ -1443,10 +1443,10 @@ export default function DeviceAlertsAdmin() {
     <div className="page sat-notifications-page device-Alerts-page">
       <div className={`sat-layout${sidebarCollapsed ? " sat-layout--sidebar-collapsed" : ""}`}>
         <aside className={`sat-sidebar${sidebarCollapsed ? " sat-sidebar--collapsed" : ""}`}>
-          <div className="sat-sidebar-title">My alerts</div>
+          <div className="sat-sidebar-title">My notifications</div>
           <div className="sat-categories">
             <button type="button" className="sat-category active">
-              <span>My alerts</span>
+              <span>My notifications</span>
               <span className="sat-badge sat-badge--green">{rows.length}</span>
             </button>
           </div>
@@ -1464,7 +1464,7 @@ export default function DeviceAlertsAdmin() {
           {error && <div className="sat-error">{error}</div>}
           <div className="sat-panel-header">
             <div className="sat-panel-title">
-              My alerts
+              My notifications
               <span className="sat-panel-badge">{filteredRows.length}</span>
             </div>
             <div className="sat-panel-actions">
@@ -1497,8 +1497,8 @@ export default function DeviceAlertsAdmin() {
               <button
                 type="button"
                 className="sat-icon-btn sat-icon-btn-primary device-Alerts-add-btn"
-                aria-label="Add alert"
-                title="Add alert"
+                aria-label="Add notification"
+                title="Add notification"
                 onClick={openCreateWizard}
               >
                 +
@@ -1508,20 +1508,20 @@ export default function DeviceAlertsAdmin() {
 
           <div className="sat-table">
             <div className="sat-row sat-row-head sat-row--device-notifications">
-              <SortableColumnHeader as="span" label="Alert name" {...alertSort.getHeaderProps("name")} />
-              <SortableColumnHeader as="span" label="Alerts" {...alertSort.getHeaderProps("alerts")} />
+              <SortableColumnHeader as="span" label="Notification name" {...alertSort.getHeaderProps("name")} />
+              <SortableColumnHeader as="span" label="Events" {...alertSort.getHeaderProps("alerts")} />
               <SortableColumnHeader as="span" label="Assets" {...alertSort.getHeaderProps("assets")} />
               <SortableColumnHeader as="span" label="Drivers" {...alertSort.getHeaderProps("drivers")} />
               <SortableColumnHeader as="span" label="Recipients" {...alertSort.getHeaderProps("recipients")} />
-              <SortableColumnHeader as="span" label="Alert owner" {...alertSort.getHeaderProps("owner")} />
+              <SortableColumnHeader as="span" label="Notification owner" {...alertSort.getHeaderProps("owner")} />
               <span className="sat-col-actions" aria-hidden="true">
                 ☰
               </span>
             </div>
-            {loading && <VTLoader compact label="Loading device alerts" />}
+            {loading && <VTLoader compact label="Loading device notifications" />}
             {!loading && alertSort.sortedRows.length === 0 && (
               <div className="sat-empty">
-                No device alerts yet. Use + to add an alert.
+                No device notifications yet. Use + to add a notification.
               </div>
             )}
             {!loading && alertSort.sortedRows.map((row) => (

@@ -71,11 +71,11 @@ export default function MessageBox() {
             className="message-box-btn ghost"
             onClick={() =>
               navigate(
-                "/Analyze/insights/reports?category=Notification%20Reports&report=Overview%20Notification%20Report"
+                "/Analyze/insights/reports?category=Event%20Reports&report=Overview%20Event%20Report"
               )
             }
           >
-            View notification reports
+            View event reports
           </button>
           <button type="button" className="message-box-btn ghost">
             Export inbox

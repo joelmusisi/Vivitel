@@ -92,6 +92,6 @@ export function buildTripDetailLog(args: {
   entries.sort((a, b) => a.ms - b.ms || a.seq - b.seq);
   return [
     `Select Period: from ${formatTime(new Date(fromMs).toISOString())}${zone} until ${formatTime(new Date(toMs).toISOString())}${zone}`,
-    ...(entries.length ? entries.flatMap((entry) => entry.lines) : ["No trips or notifications in this period."])
+    ...(entries.length ? entries.flatMap((entry) => entry.lines) : ["No trips or events in this period."])
   ];
 }

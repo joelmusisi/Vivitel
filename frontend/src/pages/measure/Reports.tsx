@@ -589,7 +589,7 @@ const reportCategories = [
   "Cost Reports",
   "Custom Reports",
   "Dashboard Widgets",
-  "Notification Reports",
+  "Event Reports",
   "Fuel Reports",
   "Hours Of Service Reports",
   "Routes Reports",
@@ -609,13 +609,13 @@ const reportCategories = [
 const visibleReportCategories = reportCategories.filter((category) => category !== "Pre Production");
 
 const NotificationReports = [
-  "Notifications Report",
-  "Detailed Notification Report",
-  "Notification Location Summary Report",
+  "Events Report",
+  "Detailed Event Report",
+  "Event Location Summary Report",
   "Streams Action Report",
-  "Overview Notification Report",
-  "Summary Notification Report",
-  "Terminal Notification Report"
+  "Overview Event Report",
+  "Summary Event Report",
+  "Terminal Event Report"
 ];
 
 const notificationTypeOptions = [
@@ -652,7 +652,7 @@ const dashboardWidgets = [
 const fuelReports = [
   "Comparative Fuel Report",
   "Daily Engine Hours Fuel Report",
-  "Daily Fuel Notification Consumption Report",
+  "Daily Fuel Event Consumption Report",
   "Detailed Engine Hours Fuel Report",
   "Detailed Measured Fuel Report",
   "Fuel Drop Report",
@@ -680,7 +680,7 @@ const journeyControlmentReports = [
 const listReports = [
   "Asset Configuration Report",
   "Asset Devices Configuration Report",
-  "Asset Notifications Configuration Report",
+  "Asset Events Configuration Report",
   "Asset List by Data Downloaded Report",
   "Asset List By Unit Type Report",
   "Asset List Report",
@@ -689,7 +689,7 @@ const listReports = [
   "Driver Certification Validity Report",
   "Driver Licence Validity Report",
   "Driver List Report",
-  "Info Hub Notification Report",
+  "Info Hub Event Report",
   "Job Detail Report",
   "Summary and Detailed Task Report by Template and Date",
   "Timezone Changelog Report"
@@ -699,11 +699,11 @@ const materialsHandlingReports = [
   "Materials Handling Daily Trip Report",
   "Materials Handling Daily Utilisation Report",
   "Materials Handling Detailed Trip Report",
-  "Materials Handling Notification Detail Report",
-  "Materials Handling Notification Overview Report",
-  "Materials Handling Notification Summary Report",
+  "Materials Handling Event Detail Report",
+  "Materials Handling Event Overview Report",
+  "Materials Handling Event Summary Report",
   "Materials Handling Impact Analysis Report",
-  "Materials Handling Impact Notification Report",
+  "Materials Handling Impact Event Report",
   "Materials Handling Machine List Report",
   "Materials Handling Machine Performance Summary Report",
   "Materials Handling Monthly Hour Usage Report",
@@ -862,7 +862,7 @@ const isTripBackedCategory = (category: string, reportName: string) => {
 };
 
 const isNotificationBackedCategory = (category: string, reportName: string) => {
-  if (category === "Notification Reports") return true;
+  if (category === "Event Reports") return true;
   if (category === "Risk Controlment Reports") return true;
   if (category === "D-Track Reports") return true;
   if (category === "Materials Handling Reports" && /notification|impact/i.test(reportName)) return true;
@@ -879,7 +879,7 @@ const preProductionReports = [
   "Debrief Lite Report",
   "Debrief Report",
   "Driving Hours Exceptions Summary",
-  "Entry And Exit Notification Duration Report",
+  "Entry And Exit Event Duration Report",
   "Executive KPI Dashboard",
   "Executive KPI Dashboard Preprod",
   "Fleet Controlr Exceptional Report",
@@ -903,7 +903,7 @@ const preProductionReports = [
   "Total - Base Violation Report",
   "Total - Continuous Driving Summary Report",
   "Total Energies - Violations Classification Report",
-  "Trip Notifications By Week Part Report"
+  "Trip Events By Week Part Report"
 ];
 
 const ragReports = [
@@ -917,7 +917,7 @@ const ragReports = [
 ];
 
 const riskControlmentReports = [
-  "Collision Notification Report",
+  "Collision Event Report",
   "Collision Prevention Report",
   "Driver Hours Out of Shift Report"
 ];
@@ -968,7 +968,7 @@ const reportOptionsByCategory: Record<string, string[]> = {
   "Cost Reports": costReports,
   "Custom Reports": customReports,
   "Dashboard Widgets": dashboardWidgets,
-  "Notification Reports": NotificationReports,
+  "Event Reports": NotificationReports,
   "Fuel Reports": fuelReports,
   "Hours Of Service Reports": hoursOfServiceReports,
   "Routes Reports": journeyControlmentReports,
@@ -988,7 +988,7 @@ const reportLabelByCategory: Record<string, string> = {
   "Cost Reports": "cost report",
   "Custom Reports": "custom report",
   "Dashboard Widgets": "dashboard widget",
-  "Notification Reports": "notification report",
+  "Event Reports": "event report",
   "Fuel Reports": "fuel report",
   "Hours Of Service Reports": "hours of service report",
   "Routes Reports": "Routes report",
@@ -1007,7 +1007,8 @@ const reportLabelByCategory: Record<string, string> = {
 const legacyCategoryAliases: Record<string, string> = {
   "Routes Management Reports": "Routes Reports",
   "Risk Management Reports": "Risk Controlment Reports",
-  "D-Monitor Reports": "D-Track Reports"
+  "D-Monitor Reports": "D-Track Reports",
+  "Notification Reports": "Event Reports"
 };
 
 const normalizeCategory = (category: string | null | undefined) => {
@@ -1015,15 +1016,25 @@ const normalizeCategory = (category: string | null | undefined) => {
   return legacyCategoryAliases[category] ?? category;
 };
 
+/** Saved favourites, subscriptions and links from before "Notification" reports were renamed "Event". */
+const normalizeReportName = (report: string | null | undefined) => {
+  const name = String(report ?? "");
+  if (!/Notification/.test(name)) return name;
+  const renamed = name.replace(/Notifications/g, "Events").replace(/Notification/g, "Event");
+  return Object.values(reportOptionsByCategory).some((options) => options?.includes(renamed)) ? renamed : name;
+};
+
 const normalizeFavorite = (favorite: FavoriteReport): FavoriteReport => ({
   ...favorite,
-  category: normalizeCategory(favorite.category) || findCategoryForReport(favorite.report),
+  report: normalizeReportName(favorite.report),
+  category: normalizeCategory(favorite.category) || findCategoryForReport(normalizeReportName(favorite.report)),
   config: normalizeSavedReportConfig(favorite.config) ?? undefined
 });
 
 const normalizeSubscription = (subscription: SubscriptionItem): SubscriptionItem => ({
   ...subscription,
-  category: normalizeCategory(subscription.category) || findCategoryForReport(subscription.report),
+  report: normalizeReportName(subscription.report),
+  category: normalizeCategory(subscription.category) || findCategoryForReport(normalizeReportName(subscription.report)),
   recipients: Array.isArray(subscription.recipients) ? subscription.recipients : [],
   config: normalizeSavedReportConfig(subscription.config) ?? undefined
 });
@@ -1049,11 +1060,11 @@ const formatUtcDateTime = (value: Date) => {
 const reportUiNotes: Record<string, string> = {
   "Scoring Reports": "Score and driver behavior exports use the structured workbook layout and live trip/event data for the selected scope.",
   "Trip Reports": "Trip exports use structured workbook layouts populated from live telematics data for the selected scope and dates.",
-  "Notification Reports": "Select at least one event type before running. Data is loaded from VIVI event reports for the selected assets and date range.",
+  "Event Reports": "Select at least one event type before running. Data is loaded from VIVI event reports for the selected assets and date range.",
   "Movement Reports": "Movement reports map CMS 808 Mileage Report categories (Summary, Detail, Daily/Monthly) onto VIVI movement outputs and stay route-focused for the selected scope.",
   "Fuel Reports": "Fuel selections use the operational metrics layout populated from live telematics data for the selected scope.",
   "Routes Reports": "Routes reports combine live VIVI trips, geofence visits, and dwell metrics for the selected scope.",
-  "List Reports": "List reports export asset, driver, and notification configuration pulled from VIVI fleet records.",
+  "List Reports": "List reports export asset, driver, and event configuration pulled from VIVI fleet records.",
   "Cost Reports": "Cost reports use VIVI summary distance and fuel metrics for the selected period.",
   "Custom Reports": "Custom executive summaries aggregate VIVI trips, events, and utilisation for the selected scope."
 };
@@ -1320,7 +1331,7 @@ const isAssetSummaryReportView = (
   if (basis !== "asset") return false;
   if (isUtilisationReportName(reportName)) return false;
   if (isDriverPerformanceReportName(reportName)) return false;
-  if (category === "Notification Reports") return false;
+  if (category === "Event Reports") return false;
   // Scoring/RAG/Risk/D-Track are event-backed (Traccar Events → Notification scoring).
   if (scoringEventBackedCategories.has(category)) return false;
   // Movement reports are trip-backed (Traccar Trips). Keep only Summary Movement on the asset-summary grid.
@@ -1965,7 +1976,7 @@ export default function Reports() {
   }, [tripDetailPreview]);
 
   const selectedReportByCategory: Record<string, string> = {
-    "Notification Reports": selectedNotificationReport,
+    "Event Reports": selectedNotificationReport,
     "Trip Reports": selectedTripReport,
     "Cost Reports": selectedCostReport,
     "Custom Reports": selectedCustomReport,
@@ -2047,7 +2058,7 @@ export default function Reports() {
     selectedSites.join("|"),
     selectedScopeItems.join("|")
   ]);
-  const showNotificationTypeSelector = selectedCategory === "Notification Reports"
+  const showNotificationTypeSelector = selectedCategory === "Event Reports"
     && runBasis === "asset"
     && !isNotificationSummaryReportName(selectedNotificationReport || "")
     && !/overview\s*notification|summary\s*notification/i.test(selectedNotificationReport || "")
@@ -2059,7 +2070,7 @@ export default function Reports() {
 
   const setSelectedReportForCategory = (category: string, report: string) => {
     switch (category) {
-      case "Notification Reports":
+      case "Event Reports":
         setSelectedNotificationReport(report);
         return;
       case "Trip Reports":
@@ -4006,7 +4017,7 @@ export default function Reports() {
       return "generic-summary";
     }
 
-    if (isSummaryName && (category === "Notification Reports" || category === "List Reports" || category === "RAG Reports")) {
+    if (isSummaryName && (category === "Event Reports" || category === "List Reports" || category === "RAG Reports")) {
       return "generic-summary";
     }
 
@@ -4187,7 +4198,7 @@ export default function Reports() {
       return { headers, body };
     }
 
-    if (selectedCategory === "Notification Reports") {
+    if (selectedCategory === "Event Reports") {
       if (/streams action report/i.test(selectedReportName || "")) {
         const headers = [
           "Asset",
@@ -4237,7 +4248,7 @@ export default function Reports() {
       const headers = [
         "Asset Description",
         "Registration Number",
-        "Notification Description",
+        "Event Description",
         "Start Date",
         "Start Time",
         "End Time",
@@ -4649,7 +4660,7 @@ export default function Reports() {
 
   const buildLocationAlertNotificationSummaryRows = async (): Promise<ReportExportRow[] | null> => {
     const reportName = selectedReportName || "";
-    if (selectedCategory !== "Notification Reports") return null;
+    if (selectedCategory !== "Event Reports") return null;
     if (!isNotificationSummaryReportName(reportName)) return null;
 
     const fromMs = Date.parse(customFrom);
@@ -4701,7 +4712,7 @@ export default function Reports() {
 
   const buildStreamsActionReportRows = async (): Promise<ReportExportRow[] | null> => {
     const reportName = selectedReportName || "";
-    if (selectedCategory !== "Notification Reports") return null;
+    if (selectedCategory !== "Event Reports") return null;
     if (!/streams action report/i.test(reportName)) return null;
 
     const fromMs = Date.parse(customFrom);
@@ -4757,7 +4768,7 @@ export default function Reports() {
     const isNotificationCategory = isNotificationBackedCategory(selectedCategory, reportName);
     const isEventReport = /event/i.test(reportName);
     if (!isNotificationCategory && !isEventReport) return null;
-    if (selectedCategory === "Notification Reports" && selectedNotificationTypeSet.size === 0
+    if (selectedCategory === "Event Reports" && selectedNotificationTypeSet.size === 0
       && !/overview|summary/i.test(reportName)) return [];
 
     const from = new Date(customFrom).toISOString();
@@ -4765,7 +4776,7 @@ export default function Reports() {
     const resolved = await resolveAllDeviceIds();
     if (resolved.length === 0) return [];
 
-    const isAggregatedNotification = selectedCategory === "Notification Reports"
+    const isAggregatedNotification = selectedCategory === "Event Reports"
       && (/overview\s*notification|summary\s*notification/i.test(reportName) || reportOutputMode === "summary");
 
     const allRows: ReportExportRow[] = [];
@@ -7314,11 +7325,11 @@ export default function Reports() {
 
   const handleRunReport = async () => {
     if (isRunningReport) return;
-    if (selectedCategory === "Notification Reports" && selectedNotificationTypeSet.size === 0
+    if (selectedCategory === "Event Reports" && selectedNotificationTypeSet.size === 0
       && !isNotificationSummaryReportName(selectedReportName || "")
       && !/overview\s*notification|summary\s*notification/i.test(selectedReportName || "")
       && !/streams action report/i.test(selectedReportName || "")) {
-      setRunError("Select at least one notification event type before running this report.");
+      setRunError("Select at least one event type before running this report.");
       return;
     }
     setIsRunningReport(true);
@@ -7737,7 +7748,8 @@ export default function Reports() {
 
   useEffect(() => {
     const category = normalizeCategory(searchParams.get("category"));
-    const report = searchParams.get("report");
+    const rawReport = searchParams.get("report");
+    const report = rawReport ? normalizeReportName(rawReport) : rawReport;
     const database = searchParams.get("database");
     const site = searchParams.get("site");
     const basis = searchParams.get("basis");
@@ -8265,8 +8277,8 @@ export default function Reports() {
                               onClick={() => setNotificationTypeMenuOpen((open) => !open)}
                             >
                               {selectedNotificationTypeLabels.length > 0
-                                ? `${selectedNotificationTypeLabels.length} notifications selected`
-                                : "Select notifications"}
+                                ? `${selectedNotificationTypeLabels.length} events selected`
+                                : "Select events"}
                             </button>
 
                             {notificationTypeMenuOpen && (

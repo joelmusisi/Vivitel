@@ -349,7 +349,7 @@ type HistoryColumn = {
 
 // Minimums sized so the four columns fit a ~400 px panel (1024 px screens) without overlap.
 const defaultHistoryColumns: HistoryColumn[] = [
-  { key: "events", label: "Notifications", shortLabel: "Notif.", minWidth: 58 },
+  { key: "events", label: "Events", shortLabel: "Notif.", minWidth: 58 },
   { key: "registration", label: "Registration", shortLabel: "Reg.", minWidth: 76 },
   { key: "assetDescription", label: "Asset Description", shortLabel: "Description", minWidth: 96 },
   { key: "totalDistance", label: "Total Distance (km)", shortLabel: "Dist. (km)", minWidth: 72 }
@@ -4856,7 +4856,7 @@ export default function HistoricalTracking() {
           <button
             className="live-topbar-chip"
             type="button"
-            data-tooltip={occurrencesLoading ? "Loading notification occurrences…" : "Notifications"}
+            data-tooltip={occurrencesLoading ? "Loading event occurrences…" : "Events"}
             data-toast-ignore
             aria-busy={occurrencesLoading || undefined}
             onClick={handleNotifications}
@@ -4945,7 +4945,7 @@ export default function HistoricalTracking() {
                   setShowEvents(event.target.checked);
                 }}
               />
-              Assets with notifications
+              Assets with events
             </label>
           </div>
 
@@ -4999,7 +4999,7 @@ export default function HistoricalTracking() {
                   {historyError
                     ? historyError
                     : !showTrips && !showEvents
-                      ? "Enable Assets with trips or Assets with notifications to view results."
+                      ? "Enable Assets with trips or Assets with events to view results."
                       : historyAssetsData.length > 0
                         ? "No trips in the selected time range."
                         : contextType === "asset" || selectedAsset
@@ -5040,7 +5040,7 @@ export default function HistoricalTracking() {
                                     <button
                                       type="button"
                                       className="history-trip-expander"
-                                      aria-label={expandedTrips.has(trip.id) ? "Collapse trip notifications" : "Expand trip notifications"}
+                                      aria-label={expandedTrips.has(trip.id) ? "Collapse trip events" : "Expand trip events"}
                                       aria-expanded={expandedTrips.has(trip.id)}
                                       disabled={!showEvents}
                                       onClick={() => {
@@ -5085,13 +5085,13 @@ export default function HistoricalTracking() {
                                 {showEvents && expandedTrips.has(trip.id) && (
                                   <div className="history-event-table">
                                     <div className="history-event-head">
-                                      <div>Notification Name</div>
+                                      <div>Event Name</div>
                                       <div>Start Date and Time</div>
                                       <div>End Date and Time</div>
-                                      <div>Notification Value</div>
+                                      <div>Event Value</div>
                                     </div>
                                     {trip.events.length === 0 ? (
-                                      <div className="history-event-empty">No notifications for this trip.</div>
+                                      <div className="history-event-empty">No events for this trip.</div>
                                     ) : (
                                       trip.events.map((event) => (
                                         <div key={event.id} className="history-event-row">
@@ -5259,7 +5259,7 @@ export default function HistoricalTracking() {
                           >
                             <Popup>
                               <div className="history-notification-popup">
-                                <div className="history-notification-popup-title">Notification Info</div>
+                                <div className="history-notification-popup-title">Event Info</div>
                                 <div className="history-notification-popup-body">
                                   <div className="history-notification-popup-row">
                                     <span>Notification</span>
@@ -5309,7 +5309,7 @@ export default function HistoricalTracking() {
                         >
                           <Popup>
                             <div className="history-notification-popup">
-                              <div className="history-notification-popup-title">Notification Info</div>
+                              <div className="history-notification-popup-title">Event Info</div>
                               <div className="history-notification-popup-body">
                                 <div className="history-notification-popup-row">
                                   <span>Notification</span>
@@ -5404,7 +5404,7 @@ export default function HistoricalTracking() {
                       >
                         <Popup>
                           <div className="history-notification-popup">
-                            <div className="history-notification-popup-title">Notification Info</div>
+                            <div className="history-notification-popup-title">Event Info</div>
                             <div className="history-notification-popup-body">
                               <div className="history-notification-popup-row">
                                 <span>Notification</span>
@@ -5484,7 +5484,7 @@ export default function HistoricalTracking() {
                     >
                       <Popup>
                         <div className="history-notification-popup">
-                          <div className="history-notification-popup-title">Notification Info</div>
+                          <div className="history-notification-popup-title">Event Info</div>
                           <div className="history-notification-popup-body">
                             <div className="history-notification-popup-row">
                               <span>Notification</span>
@@ -5514,7 +5514,7 @@ export default function HistoricalTracking() {
                 >
                   <Popup>
                     <div className="history-notification-popup">
-                      <div className="history-notification-popup-title">Notification Info</div>
+                      <div className="history-notification-popup-title">Event Info</div>
                       <div className="history-notification-popup-body">
                         <div className="history-notification-popup-row">
                           <span>Notification</span>
@@ -5586,7 +5586,7 @@ export default function HistoricalTracking() {
                     )}
                     <Popup>
                       <div className="history-notification-popup">
-                        <div className="history-notification-popup-title">Notification Info</div>
+                        <div className="history-notification-popup-title">Event Info</div>
                         <div className="history-notification-popup-body">
                           <div className="history-notification-popup-row">
                             <span>Notification</span>
@@ -5619,7 +5619,7 @@ export default function HistoricalTracking() {
             <div className="history-map-trip" role="status">
               <div className="history-map-trip-title">Trips selected on map</div>
               <div className="history-map-trip-meta">Trips: {selectedTripEntries.length}</div>
-              <div className="history-map-trip-meta">Notification occurrences: {selectedTripEvents.length}</div>
+              <div className="history-map-trip-meta">Event occurrences: {selectedTripEvents.length}</div>
               <div className="history-map-trip-meta">Trail points (20s moving): {selectedTrailPointCount}</div>
               <div className="history-map-trip-meta">Recorded video points: {selectedTripVideoEvents.length}</div>
               <svg className="history-map-trip-line" viewBox="0 0 300 120" preserveAspectRatio="none" aria-hidden="true">
@@ -6303,14 +6303,14 @@ export default function HistoricalTracking() {
         <div className="history-popup-backdrop" onClick={() => setShowNotifPopup(false)}>
           <div className="history-popup" onClick={(e) => e.stopPropagation()}>
             <div className="history-popup-header">
-              <div className="history-popup-title">Monitor Notifications on Trail</div>
+              <div className="history-popup-title">Monitor Events on Trail</div>
               <button type="button" className="history-popup-close" aria-label="Close" onClick={() => setShowNotifPopup(false)}>✕</button>
             </div>
             <div className="history-popup-body">
-              {notifPopupLoading && <div className="history-popup-empty">Loading notifications…</div>}
+              {notifPopupLoading && <div className="history-popup-empty">Loading events…</div>}
               {!notifPopupLoading && notifPopupItems.length === 0 && (
                 <div className="history-popup-empty">
-                  No bound notifications for this site. Configure them under Control → Bindings → Notifications Bindings.
+                  No bound events for this site. Configure them under Control → Bindings → Events Bindings.
                 </div>
               )}
               {!notifPopupLoading && notifPopupItems.map((item) => {
