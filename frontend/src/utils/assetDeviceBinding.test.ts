@@ -29,7 +29,7 @@ describe("deviceTypeForConfigurationGroup", () => {
 
   it("keeps sites apart when two sites share a group name", () => {
     expect(deviceTypeForConfigurationGroup(groups, bindings, "Config 3: LV_Various_Vivi4000", "Area 2")).toBe("Teltonika");
-    expect(findConfigurationGroup(groups, "config 3: lv_various_mix4000", "area 1")?.id).toBe("g1");
+    expect(findConfigurationGroup(groups, "config 3: lv_various_vivi4000", "area 1")?.id).toBe("g1");
   });
 
   it("is empty when the group or its binding is missing", () => {
