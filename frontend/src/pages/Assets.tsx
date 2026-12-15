@@ -102,9 +102,10 @@ import {
 } from "../utils/saveFeedback";
 import { resolveAssetDotStatus, resolveLastMoveAtMs, shouldShowAssetStatusDot } from "../utils/assetStatus";
 import { AssetStatusDot } from "../components/AssetStatusDot";
+import { dropInventedLastTrips } from "../utils/lastTripCache";
 import { applyTraccarLiveSnapshotsToAssets, parseTimestampMs } from "../utils/traccarLive";
 import { overlayLivePositions, rememberLivePositions } from "../utils/assetLiveCache";
-import { extractAssetMovement, extractAssetSpeedKph, movementFromSpeedKph } from "../utils/assetTelemetryFields";
+import { extractAssetMovement, extractAssetSpeedKph, isMovingSpeedKph, movementFromSpeedKph } from "../utils/assetTelemetryFields";
 import { databaseSiteNames, HIERARCHY_CHANGED_EVENT, imeisForSiteGroup, matchesStoredSiteSelection, missingDevicesForSite, normalizeSelectionText, readStoredSelectionScope, resolveAssetSiteName, type StoredSelectionScope } from "../utils/selectionScope";
 import { hierarchyLabelsFromSelectedPath } from "../utils/traccarViviNaming";
 import { isSharedDemoDatabaseTenant } from "../utils/regionHierarchy";
@@ -509,6 +510,7 @@ const fuelTypes = [
 
 const readAssetsCache = (): Asset[] => {
   if (typeof window === "undefined") return [];
+  dropInventedLastTrips(window.localStorage);
   const tenantId = String(getTenantId() ?? "").trim();
   if (!tenantId) return [];
   try {
@@ -959,8 +961,9 @@ export default function Assets() {
           .sort()
           .reverse()[0] ?? "";
       // Live lastSeen must win over a stale stored lastPosition; trip may not lead position.
+      // Last seen is not a trip: a parked vehicle keeps reporting.
       const lastPositionIso = newestIso(lastPositionRaw, lastSeenIso);
-      const lastTripIso = newestIso(ignitionOnIso, lastTripRaw, lastSeenIso);
+      const lastTripIso = newestIso(ignitionOnIso, lastTripRaw);
       const positionIso = newestIso(lastPositionIso, lastTripIso);
 
       next.push({
@@ -1038,8 +1041,10 @@ export default function Assets() {
     const currentSeenMs = toMsOrNaN(asset.lastSeen ?? asset.lastPosition);
     const currentTripMs = toMsOrNaN(asset.lastTrip);
     const canRefreshSeen = Boolean(incoming.at) && (!Number.isFinite(currentSeenMs) || incomingMs >= currentSeenMs);
-    const canRefreshTrip = Boolean(incoming.at) && (!Number.isFinite(currentTripMs) || incomingMs >= currentTripMs);
     const latest = incoming.telemetryLatest as Record<string, unknown> | undefined;
+    const driving = latest?.ignition === true || isMovingSpeedKph(incoming.speed);
+    const canRefreshTrip =
+      driving && Boolean(incoming.at) && (!Number.isFinite(currentTripMs) || incomingMs >= currentTripMs);
     const lat =
       typeof incoming.lat === "number"
         ? incoming.lat
@@ -1133,7 +1138,7 @@ export default function Assets() {
 
     const loadLatestIgnitionOnFromTraccar = async (imei: string) => {
       const needle = String(imei ?? "").trim();
-      // TrackerAX / Streamax serials (e.g. 00F1012256) are never Traccar devices: skip two pointless lookups.
+      // Camera serials with letters are never Traccar devices: skip two pointless lookups.
       if (!needle || !/^\d+$/.test(needle)) return "";
       if (traccarIgnitionOnByImei.has(needle)) {
         return traccarIgnitionOnByImei.get(needle) ?? "";

@@ -1,3 +1,4 @@
+import { isDrivingFix } from "../lastTrip";
 import type { TrackeraxLiveDevice } from "./devices";
 
 /** Marks an asset whose device is on the Streamax platform. */
@@ -30,6 +31,7 @@ export function streamaxPositionPatch(asset: Record<string, unknown>, devices: M
     imei,
     lastSeen: positionAt,
     lastPosition: positionAt,
+    ...(isDrivingFix({ speed: speedKph }) ? { lastTrip: positionAt } : {}),
     lat: latitude,
     lng: longitude,
     lon: longitude,

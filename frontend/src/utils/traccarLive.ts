@@ -2,7 +2,7 @@ import { getTraccarLive, loadGpsIotLiveDevices, type TraccarLivePosition } from 
 import { isGpsIotServer } from "./regionServers";
 import { cmsv6StandaloneBypassesTraccar } from "./cms808";
 import { resolveLastMoveAtMs } from "./assetStatus";
-import { movementFromSpeedKph } from "./assetTelemetryFields";
+import { isMovingSpeedKph, movementFromSpeedKph } from "./assetTelemetryFields";
 import {
   extractFuelLitersFromTraccarLivePosition,
   formatFuelLiters,
@@ -252,7 +252,8 @@ export async function fetchTraccarLiveSnapshotsByImei(): Promise<Map<string, Tra
 
 /**
  * Apply a Live Tracking Traccar snapshot onto a fleet asset.
- * Keeps lastSeen, last position, and last trip on the ISO fix time so status dots and those columns use the same clock.
+ * Keeps lastSeen and last position on the ISO fix time so status dots and those columns use the same clock.
+ * Last trip moves only with a driving fix.
  */
 export function applyTraccarLiveSnapshotToAsset<T extends Record<string, unknown>>(
   asset: T,
@@ -304,7 +305,12 @@ export function applyTraccarLiveSnapshotToAsset<T extends Record<string, unknown
     ...asset,
     ...(applyCoords ? { lat: nextLat, lng: nextLng } : {}),
     ...(applyTimestamp && snapshot.fixTime
-      ? { lastSeen: snapshot.fixTime, lastPosition: snapshot.fixTime, lastTrip: snapshot.fixTime }
+      ? {
+          lastSeen: snapshot.fixTime,
+          lastPosition: snapshot.fixTime,
+          // A parked vehicle still reports: only a driving fix moves Last Trip.
+          ...(snapshot.ignition === true || isMovingSpeedKph(snapshot.speedKph) ? { lastTrip: snapshot.fixTime } : {})
+        }
       : {}),
     ...(applyTimestamp && typeof nextSpeed === "number" ? { speed: nextSpeed, speedKph: nextSpeed } : {}),
     ...(applyTimestamp && nextMovement ? { movement: nextMovement } : {}),

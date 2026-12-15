@@ -203,6 +203,7 @@ import { listTrackeraxDevices, loadCameraViews, loadTrackeraxPositions, type Tra
 import { clipResponse, clipStore, collectCameraFiles, collectEventClips, loadGalleryEventIds, readVideoAccess, MAX_OPEN_REQUESTS, MAX_REQUEST_MS, RECOVERY_MS, readClipTicket, requestedClips, signClipTicket, takeTripStartSnaps, TRIP_SNAP_NAME, workOnClips, type Clip, type ClipWork, type TripState } from "./shared/trackerax/clips";
 import { openStreamaxLive, readLiveTicket, relayLiveMedia, signLiveTicket } from "./shared/trackerax/live";
 import { handleTrackeraxRequest } from "./shared/trackerax/handleRequest";
+import { LAST_DRIVE_SQL, resolveLastTrip } from "./shared/lastTrip";
 import { PLATFORM_FIELDS, STREAMAX_PLATFORM, isLinkedToStreamax, streamaxPositionPatch } from "./shared/trackerax/positions";
 import { isTrackeraxEnabled, readTrackeraxConfig } from "./shared/trackerax/secrets";
 import { readZaGpsIotSecrets } from "./shared/gpsiot/secrets";
@@ -3591,7 +3592,19 @@ async function refreshStreamaxPositions(env: Env) {
     try {
       const tenantEnv = envForStorageTenant(env, tenantId);
       let changed = false;
-      for (const asset of (await listEntitiesFromVps(tenantEnv, "assets", tenantId)) ?? []) {
+      const rows = (await listEntitiesFromVps(tenantEnv, "assets", tenantId)) ?? [];
+      // Units linked before Last Trip was saved get it once from their recorded positions.
+      const needsTrip = rows.filter((row) => isLinkedToStreamax(row) && !String(row.lastTrip ?? "").trim() && String(row.lastSeen ?? "").trim());
+      if (needsTrip.length) {
+        const drives = await readLastDriveTimes(tenantEnv, tenantId);
+        for (const row of needsTrip) {
+          const lastTrip = drives.get(normalizeId(row.id) || "");
+          if (!lastTrip) continue;
+          await upsertAssetMerged(tenantEnv, tenantId, { id: row.id, imei: row.imei, lastTrip });
+          changed = true;
+        }
+      }
+      for (const asset of rows) {
         const patch = streamaxPositionPatch(asset, devices);
         if (!patch) continue;
         await upsertAssetMerged(tenantEnv, tenantId, patch);
@@ -9309,6 +9322,16 @@ const getLatestTelemetrySnapshot = (eventRecord: any, createdAtFallback: string)
     movement
   };
 };
+
+/** Last recorded drive per asset id; empty when the history cannot be read. */
+async function readLastDriveTimes(env: Env, tenantId: string): Promise<Map<string, string>> {
+  try {
+    const rows = await env.VIVI_D1.prepare(LAST_DRIVE_SQL).bind(tenantId).all<{ assetId?: string; at?: string }>();
+    return new Map((rows.results ?? []).map((row) => [normalizeId(row.assetId) || "", String(row.at ?? "")]));
+  } catch {
+    return new Map();
+  }
+}
 
 /** One latest fix per asset. Avoids scanning hundreds of full telemetry blobs on the fleet list. */
 async function readLatestTelemetryForAssetList(env: Env, tenantId: string) {
@@ -15256,6 +15279,9 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
                 } catch {
                   // Fleet list still returns when the latest-fix query is unavailable.
                 }
+                const lastDrives = assets.some((asset) => !pickFirstString((asset as any)?.lastTrip))
+                  ? await readLastDriveTimes(env, tenantId)
+                  : new Map<string, string>();
                 const enrichedAssets = assets.map((asset) => {
                   const id = normalizeId((asset as any)?.id ?? (asset as any)?.registration ?? (asset as any)?.imei);
                   const imei = String((asset as any)?.imei ?? "").trim();
@@ -15269,7 +15295,8 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
                   const tripMs = tripAt ? Date.parse(tripAt) : NaN;
                   const snapMs = Date.parse(snap.at);
                   const positionStale = !Number.isFinite(seenMs) || (Number.isFinite(snapMs) && snapMs >= seenMs);
-                  const tripStale = !Number.isFinite(tripMs) || (Number.isFinite(snapMs) && snapMs >= tripMs);
+                  const nextTripAt = resolveLastTrip(tripAt, snap, id ? lastDrives.get(id) : undefined);
+                  const tripStale = nextTripAt !== String(tripAt ?? "").trim();
                   // Last Position must never lag behind Last Trip.
                   const positionBehindTrip =
                     Number.isFinite(tripMs) && (!Number.isFinite(seenMs) || tripMs > seenMs);
@@ -15278,7 +15305,6 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
                   const nextPositionAt =
                     newestTimestamp(positionStale || tripStale ? snap.at : "", positionBehindTrip ? tripAt : "", seenAt) ||
                     snap.at;
-                  const nextTripAt = tripStale ? snap.at : tripAt || nextPositionAt;
 
                   const existingLocation = pickFirstString(
                     (asset as any)?.lastLocation,
@@ -15292,7 +15318,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
                     ...(asset as any),
                     lastSeen: nextPositionAt,
                     lastPosition: nextPositionAt,
-                    lastTrip: newestTimestamp(nextTripAt, nextPositionAt) || nextPositionAt,
+                    lastTrip: nextTripAt,
                     ...(applyLiveFields && hasCoordinates
                       ? {
                           lat: snap.lat,
