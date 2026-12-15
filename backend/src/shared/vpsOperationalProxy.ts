@@ -1,3 +1,4 @@
+import { vpsFetch } from "./vpsFetch";
 /**
  * Proxy operational (non-credential) API traffic from the Cloudflare Worker
  * to the origin VPS (SQLite / Valkey / B2). Never write these rows to D1.
@@ -127,7 +128,7 @@ export async function proxyOperationalRequestToVps(
     init.body = await request.arrayBuffer();
   }
 
-  const upstream = await fetch(target, init);
+  const upstream = await vpsFetch(target, init);
   const outHeaders = new Headers();
   upstream.headers.forEach((value, key) => {
     if (HOP_BY_HOP.has(key.toLowerCase())) return;
@@ -143,7 +144,7 @@ export async function readHierarchyFromVps(env: VpsProxyEnv, region: string): Pr
   const headers = new Headers({ "x-vivi-region": region, "x-vivi-forwarded-by": "cloudflare-worker" });
   const apiKey = workerApiKey(env);
   if (apiKey) headers.set("x-api-key", apiKey);
-  const response = await fetch(`${origin}/operational/hierarchy`, { headers });
+  const response = await vpsFetch(`${origin}/operational/hierarchy`, { headers });
   const text = await response.text();
   if (!response.ok) throw new Error(`VPS hierarchy read failed (${response.status}): ${text.slice(0, 300)}`);
   let result: { hierarchy?: unknown } | null;
@@ -173,7 +174,7 @@ export async function writeHierarchyToVps(
   });
   const apiKey = workerApiKey(env);
   if (apiKey) headers.set("x-api-key", apiKey);
-  const response = await fetch(`${origin}/operational/hierarchy`, {
+  const response = await vpsFetch(`${origin}/operational/hierarchy`, {
     method: "PUT",
     headers,
     body: JSON.stringify({ hierarchy })
@@ -210,7 +211,7 @@ export async function listRealtimeStateKeysFromVps(
 ): Promise<string[]> {
   const origin = resolveVpsOrigin(env);
   if (!origin) throw new Error("VPS origin is not configured for realtime state.");
-  const response = await fetch(
+  const response = await vpsFetch(
     `${origin}/operational/realtime/state/keys?tenant=${encodeURIComponent(tenantId)}&prefix=${encodeURIComponent(prefix)}`,
     { headers: realtimeHeaders(env, tenantId) }
   );
@@ -239,7 +240,7 @@ export async function listRealtimePresenceFromVps(
   const origin = resolveVpsOrigin(env);
   if (!origin) throw new Error("VPS origin is not configured for realtime state.");
   const headers = realtimeHeaders(env, tenantId);
-  const response = await fetch(
+  const response = await vpsFetch(
     `${origin}/operational/realtime/presence?tenant=${encodeURIComponent(tenantId)}`,
     { headers }
   );
@@ -273,7 +274,7 @@ async function requestRealtimeState(
   } catch {
     throw new Error("Invalid realtime state key.");
   }
-  const response = await fetch(url, {
+  const response = await vpsFetch(url, {
     method,
     headers: (() => {
       const requestHeaders = new Headers(headers);
@@ -310,7 +311,7 @@ export async function notifyRealtimeOnVps(
 ): Promise<void> {
   const origin = resolveVpsOrigin(env);
   if (!origin) throw new Error("VPS origin is not configured for realtime notifications.");
-  const response = await fetch(`${origin}/operational/realtime/notify/${type}`, {
+  const response = await vpsFetch(`${origin}/operational/realtime/notify/${type}`, {
     method: "POST",
     headers: (() => {
       const headers = realtimeHeaders(env, tenantId);
@@ -355,7 +356,7 @@ async function vpsJson<T>(
   if (apiKey) headers.set("x-api-key", apiKey);
   headers.set("x-vivi-forwarded-by", "cloudflare-worker");
   try {
-    const resp = await fetch(`${origin}${path}`, { ...init, headers });
+    const resp = await vpsFetch(`${origin}${path}`, { ...init, headers });
     const text = await resp.text();
     let body: T | null = null;
     try {

@@ -20,11 +20,41 @@ export function resolveLastTrip(
   return candidates.reduce((best, value) => (ms(value) > ms(best) ? value : best), "");
 }
 
-/** Last recorded drive per asset id, for one site. */
-export const LAST_DRIVE_SQL = `SELECT asset_id AS assetId, MAX(created_at) AS at
-  FROM telemetry_events
-  WHERE tenant_id = ?1 AND IFNULL(asset_id, '') != '' AND json_valid(data)
-    AND (json_extract(data, '$.data.speed') > ${DRIVING_MIN_KPH}
-      OR json_extract(data, '$.data.movement') = 'moving'
-      OR json_extract(data, '$.data.ignition') = 1)
-  GROUP BY asset_id`;
+/** Vehicles looked up per run; the rest follow on later runs, once these are saved. */
+export const LAST_DRIVE_MAX_ASSETS = 10;
+
+/**
+ * Last recorded drive of a few vehicles. Reads at most the newest 500 records of each, through the
+ * (tenant, asset, time) index: reading a site's whole history blocks the database once it is large.
+ */
+export const lastDriveSql = (assetCount: number) => `SELECT a.id AS assetId, (
+    SELECT MAX(r.created_at) FROM (
+      SELECT created_at, data FROM telemetry_events
+      WHERE tenant_id = a.tenant_id AND asset_id = a.id
+      ORDER BY created_at DESC LIMIT 500
+    ) r
+    WHERE json_valid(r.data)
+      AND (json_extract(r.data, '$.data.speed') > ${DRIVING_MIN_KPH}
+        OR json_extract(r.data, '$.data.movement') = 'moving'
+        OR json_extract(r.data, '$.data.ignition') = 1)
+  ) AS at
+  FROM assets a
+  WHERE a.tenant_id = ? AND a.id IN (${Array(assetCount).fill("?").join(", ")})`;
+
+/**
+ * Newest telemetry record of every asset of one site. Steps from asset to asset in the index instead of
+ * reading every record, so the time grows with the fleet, not with its history.
+ */
+export const LATEST_TELEMETRY_SQL = `WITH RECURSIVE ids(a) AS (
+    SELECT MIN(asset_id) FROM telemetry_events WHERE tenant_id = ?1 AND asset_id > ''
+    UNION ALL
+    SELECT (SELECT MIN(asset_id) FROM telemetry_events WHERE tenant_id = ?1 AND asset_id > ids.a)
+    FROM ids WHERE ids.a IS NOT NULL
+  )
+  SELECT e.asset_id, e.imei, e.created_at, e.data
+  FROM ids JOIN telemetry_events e ON e.id = (
+    SELECT x.id FROM telemetry_events x
+    WHERE x.tenant_id = ?1 AND x.asset_id = ids.a
+    ORDER BY x.created_at DESC LIMIT 1
+  )
+  WHERE ids.a IS NOT NULL`;

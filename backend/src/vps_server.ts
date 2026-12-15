@@ -498,14 +498,13 @@ console.log(`Vivi service role: ${serviceRole.role}`);
 const MAX_IN_FLIGHT = Math.max(50, Number(process.env.VPS_MAX_IN_FLIGHT ?? 400) || 400);
 let inFlightRequests = 0;
 let eventLoopLagMs = 0;
-const lagSampleStarted = Date.now();
+// How late each one-second tick arrives is how long the process was blocked.
+let lastLagTickMs = Date.now();
 setInterval(() => {
-  const expected = Date.now();
-  setImmediate(() => {
-    eventLoopLagMs = Math.max(0, Date.now() - expected);
-  });
+  const now = Date.now();
+  eventLoopLagMs = Math.max(0, now - lastLagTickMs - 1000);
+  lastLagTickMs = now;
 }, 1000).unref?.();
-void lagSampleStarted;
 
 app.use((req, res, next) => {
   if (req.path === "/health/live" || req.path === "/health/ready" || req.path === "/metrics") {

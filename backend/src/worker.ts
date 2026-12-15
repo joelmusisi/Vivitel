@@ -203,7 +203,7 @@ import { listTrackeraxDevices, loadCameraViews, loadTrackeraxPositions, type Tra
 import { clipResponse, clipStore, collectCameraFiles, collectEventClips, loadGalleryEventIds, readVideoAccess, MAX_OPEN_REQUESTS, MAX_REQUEST_MS, RECOVERY_MS, readClipTicket, requestedClips, signClipTicket, takeTripStartSnaps, TRIP_SNAP_NAME, workOnClips, type Clip, type ClipWork, type TripState } from "./shared/trackerax/clips";
 import { openStreamaxLive, readLiveTicket, relayLiveMedia, signLiveTicket } from "./shared/trackerax/live";
 import { handleTrackeraxRequest } from "./shared/trackerax/handleRequest";
-import { LAST_DRIVE_SQL, resolveLastTrip } from "./shared/lastTrip";
+import { LAST_DRIVE_MAX_ASSETS, LATEST_TELEMETRY_SQL, lastDriveSql, resolveLastTrip } from "./shared/lastTrip";
 import { PLATFORM_FIELDS, STREAMAX_PLATFORM, isLinkedToStreamax, streamaxPositionPatch } from "./shared/trackerax/positions";
 import { isTrackeraxEnabled, readTrackeraxConfig } from "./shared/trackerax/secrets";
 import { readZaGpsIotSecrets } from "./shared/gpsiot/secrets";
@@ -3596,7 +3596,7 @@ async function refreshStreamaxPositions(env: Env) {
       // Units linked before Last Trip was saved get it once from their recorded positions.
       const needsTrip = rows.filter((row) => isLinkedToStreamax(row) && !String(row.lastTrip ?? "").trim() && String(row.lastSeen ?? "").trim());
       if (needsTrip.length) {
-        const drives = await readLastDriveTimes(tenantEnv, tenantId);
+        const drives = await readLastDriveTimes(tenantEnv, tenantId, needsTrip);
         for (const row of needsTrip) {
           const lastTrip = drives.get(normalizeId(row.id) || "");
           if (!lastTrip) continue;
@@ -9323,10 +9323,16 @@ const getLatestTelemetrySnapshot = (eventRecord: any, createdAtFallback: string)
   };
 };
 
-/** Last recorded drive per asset id; empty when the history cannot be read. */
-async function readLastDriveTimes(env: Env, tenantId: string): Promise<Map<string, string>> {
+/** Last recorded drive of vehicles that report but have no Last Trip saved; empty when history cannot be read. */
+async function readLastDriveTimes(env: Env, tenantId: string, assets: Record<string, unknown>[]): Promise<Map<string, string>> {
+  const ids = assets
+    .filter((row) => !String(row.lastTrip ?? "").trim() && String(row.lastSeen ?? row.lastPosition ?? "").trim())
+    .map((row) => String(row.id ?? "").trim())
+    .filter(Boolean)
+    .slice(0, LAST_DRIVE_MAX_ASSETS);
+  if (!ids.length) return new Map();
   try {
-    const rows = await env.VIVI_D1.prepare(LAST_DRIVE_SQL).bind(tenantId).all<{ assetId?: string; at?: string }>();
+    const rows = await env.VIVI_D1.prepare(lastDriveSql(ids.length)).bind(tenantId, ...ids).all<{ assetId?: string; at?: string }>();
     return new Map((rows.results ?? []).map((row) => [normalizeId(row.assetId) || "", String(row.at ?? "")]));
   } catch {
     return new Map();
@@ -9336,19 +9342,7 @@ async function readLastDriveTimes(env: Env, tenantId: string): Promise<Map<strin
 /** One latest fix per asset. Avoids scanning hundreds of full telemetry blobs on the fleet list. */
 async function readLatestTelemetryForAssetList(env: Env, tenantId: string) {
   await ensureD1Tables(env);
-  const rows = await env.VIVI_D1.prepare(
-    `SELECT e.asset_id, e.imei, e.created_at, e.data
-     FROM telemetry_events e
-     INNER JOIN (
-       SELECT asset_id, MAX(created_at) AS created_at
-       FROM telemetry_events
-       WHERE tenant_id = ?1 AND IFNULL(asset_id, '') != ''
-       GROUP BY asset_id
-     ) latest
-       ON e.tenant_id = ?1
-      AND e.asset_id = latest.asset_id
-      AND e.created_at = latest.created_at`
-  )
+  const rows = await env.VIVI_D1.prepare(LATEST_TELEMETRY_SQL)
     .bind(tenantId)
     .all();
 
@@ -15279,9 +15273,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
                 } catch {
                   // Fleet list still returns when the latest-fix query is unavailable.
                 }
-                const lastDrives = assets.some((asset) => !pickFirstString((asset as any)?.lastTrip))
-                  ? await readLastDriveTimes(env, tenantId)
-                  : new Map<string, string>();
+                const lastDrives = await readLastDriveTimes(env, tenantId, assets);
                 const enrichedAssets = assets.map((asset) => {
                   const id = normalizeId((asset as any)?.id ?? (asset as any)?.registration ?? (asset as any)?.imei);
                   const imei = String((asset as any)?.imei ?? "").trim();
