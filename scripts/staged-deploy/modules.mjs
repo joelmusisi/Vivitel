@@ -68,6 +68,8 @@ export function buildModules(options) {
       upload: "backend build/ to the VPS via deploy-vps-backend-safe.ps1 (live data/, .env.vps, teltonika/ kept; smoke test + automatic rollback)",
       gates: [
         { label: "deployment data-safety check", ...ps(path.join(repoRoot, "scripts", "Test-DeploymentDataSafety.ps1")), cwd: repoRoot },
+        // Git ignores package-lock.json, so a fresh worktree lacks it and the server install (npm ci) would fail.
+        { label: "backend package-lock.json present and current", command: "npm", args: ["ci", "--dry-run", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel", "error"], cwd: backend },
         { label: "backend typecheck", command: "npm", args: ["run", "typecheck"], cwd: backend },
         { label: "backend tests", command: "node", args: [vitest, "run", "--root", ".", "--testTimeout", TEST_TIMEOUT_MS], cwd: backend },
         { label: "staged-deploy tests", command: "node", args: ["--test", "scripts/staged-deploy/runner.test.mjs"], cwd: repoRoot },
