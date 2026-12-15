@@ -20,7 +20,12 @@ export const INACTIVE_NOTICE: MaintenanceNotice = { active: false, message: "", 
 
 const STORAGE_KEY = "vivi:maintenance-notice:v1";
 const POLL_MS = 30_000;
-const FETCH_TIMEOUT_MS = 4_000;
+/** Long enough for a page that is still loading: at 4 s the first request was cancelled and the notice never showed. */
+export const FETCH_TIMEOUT_MS = 15_000;
+/** No answer: ask again soon instead of waiting for the next poll. */
+const RETRY_MS = 5_000;
+
+export const nextNoticeCheckMs = (answered: boolean) => (answered ? POLL_MS : RETRY_MS);
 
 /** Normalises a server or cached payload; expired or malformed reads as inactive. */
 export function normalizeNotice(raw: unknown, now = Date.now()): MaintenanceNotice {
@@ -83,10 +88,18 @@ export function useMaintenanceNotice(): MaintenanceNotice {
 
   useEffect(() => {
     let cancelled = false;
+    let timer = 0;
+    let running = false;
     const refresh = async () => {
+      if (running) return;
+      window.clearTimeout(timer);
+      // A hidden tab stops asking; it asks again as soon as it is looked at.
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      running = true;
       const fetched = await fetchMaintenanceNotice();
+      running = false;
       if (cancelled) return;
+      timer = window.setTimeout(() => void refresh(), nextNoticeCheckMs(fetched != null));
       const next = resolveNotice(fetched, readLastKnown());
       if (fetched != null) writeLastKnown(next);
       setNotice((prev) =>
@@ -94,14 +107,13 @@ export function useMaintenanceNotice(): MaintenanceNotice {
       );
     };
     void refresh();
-    const timer = window.setInterval(() => void refresh(), POLL_MS);
     const onVisible = () => {
       if (document.visibilityState === "visible") void refresh();
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, []);

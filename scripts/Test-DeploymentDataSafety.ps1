@@ -106,6 +106,12 @@ if ($rootWrangler -match '(?im)^\s*\[\[(?:[A-Za-z0-9_-]+\.)*kv_namespaces\]\]\s*
 }
 
 $workspaceParent = Split-Path $root -Parent
+# In a git worktree the deploy scripts are further up, in the main workspace folder (same search as staged-deploy.mjs).
+while (-not (Test-Path -LiteralPath (Join-Path $workspaceParent "deploy-vps-backend-safe.ps1"))) {
+  $nextParent = Split-Path $workspaceParent -Parent
+  if (-not $nextParent) { $workspaceParent = Split-Path $root -Parent; break }
+  $workspaceParent = $nextParent
+}
 $pagesDeployPath = Join-Path $workspaceParent "deploy-pages.ps1"
 $vpsDeployPath = Join-Path $workspaceParent "deploy-vps-backend-safe.ps1"
 $deployRootPath = Join-Path $workspaceParent "deploy.ps1"

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_MAINTENANCE_MESSAGE, fetchMaintenanceNotice, normalizeNotice, resolveNotice } from "./maintenanceNotice";
+import { DEFAULT_MAINTENANCE_MESSAGE, FETCH_TIMEOUT_MS, fetchMaintenanceNotice, nextNoticeCheckMs, normalizeNotice, resolveNotice } from "./maintenanceNotice";
 
 const NOW = Date.parse("2026-11-04T10:00:00.000Z");
 const active = { active: true, message: "", expiresAt: "2026-11-04T11:00:00.000Z" };
@@ -41,5 +41,11 @@ describe("software-update notice", () => {
     await expect(fetchMaintenanceNotice(unknown)).resolves.toBeNull();
     const ok = (async () => new Response(JSON.stringify(active))) as unknown as typeof fetch;
     await expect(fetchMaintenanceNotice(ok)).resolves.toEqual(active);
+  });
+
+  it("waits for a slow first answer while the page loads, and asks again soon when there is none", () => {
+    expect(FETCH_TIMEOUT_MS).toBeGreaterThanOrEqual(10_000);
+    expect(nextNoticeCheckMs(false)).toBeLessThanOrEqual(5_000);
+    expect(nextNoticeCheckMs(true)).toBeLessThanOrEqual(30_000);
   });
 });
