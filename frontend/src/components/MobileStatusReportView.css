@@ -1,0 +1,30 @@
+.mobile-status { background: #fff; color: #0f172a; border: 1px solid #d1d5db; border-radius: 8px; overflow: hidden; }
+.mobile-status__head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 14px 16px; border-bottom: 1px solid #dbe3db; }
+.mobile-status__head h3 { margin: 0; font-size: 1.3rem; }
+.mobile-status__head p { margin: 4px 0 0; color: #475569; font-size: 0.88rem; }
+.mobile-status__warning { margin: 0; padding: 8px 16px; background: #fef3c7; color: #78350f; font-size: 0.85rem; }
+.mobile-status__body { display: grid; grid-template-columns: minmax(280px, 360px) 1fr; gap: 16px; padding: 16px; }
+.mobile-status__body h4 { margin: 0 0 8px; text-align: center; }
+.mobile-status__pie { display: block; width: 220px; max-width: 100%; margin: 0 auto 14px; }
+.mobile-status__pie path, .mobile-status__pie circle { cursor: pointer; transition: opacity 120ms; }
+.mobile-status__count { fill: #fff; font-size: 16px; font-weight: 700; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+.mobile-status__legend { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+.mobile-status__legend td { padding: 6px 8px; border-bottom: 1px solid #e5e7eb; vertical-align: middle; }
+.mobile-status__legend td:first-child { width: 24px; }
+.mobile-status__legend button { border: 0; background: none; padding: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.mobile-status__legend button:disabled { cursor: default; color: #64748b; }
+.mobile-status__legend button span { display: inline-block; width: 16px; height: 16px; margin-right: 4px; border: 1px solid #94a3b8; border-radius: 3px; line-height: 14px; text-align: center; }
+.mobile-status__swatch { display: block; width: 14px; height: 14px; border-radius: 3px; }
+.mobile-status__num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mobile-status__vehicle td { background: #f8fafc; font-size: 0.82rem; }
+.mobile-status__vehicle small { display: block; color: #64748b; }
+.mobile-status__total td { font-weight: 700; }
+.mobile-status__map { align-self: start; height: 460px; border: 1px solid #d1d5db; border-radius: 6px; overflow: hidden; }
+.mobile-status__map .leaflet-container { width: 100%; height: 100%; z-index: 0; }
+.mobile-status__label.leaflet-tooltip { padding: 1px 5px; border: 0; background: rgba(255, 255, 255, 0.9); color: #0f172a; font-size: 11px; font-weight: 600; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.3); }
+.mobile-status__label.leaflet-tooltip::before { display: none; }
+.mobile-status__empty { padding: 32px 16px; text-align: center; color: #475569; }
+.mobile-status__foot { padding: 10px 16px; border-top: 1px solid #dbe3db; color: #475569; font-size: 0.82rem; }
+@media (max-width: 860px) {
+  .mobile-status__body { grid-template-columns: 1fr; }
+}

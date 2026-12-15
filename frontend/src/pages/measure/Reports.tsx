@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import ExcelJS from "exceljs";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
@@ -90,7 +90,20 @@ import {
   normalizeSavedReportConfig,
   type SavedReportConfig
 } from "../../utils/reportSavedConfig";
+import {
+  isMobileStatusReportName,
+  loadMobileStatusReport,
+  MOBILE_STATUS_COLUMNS,
+  MOBILE_STATUS_META,
+  MOBILE_STATUS_ORDER,
+  mobileStatusPiePng,
+  mobileStatusTableRows,
+  type MobileStatusReport
+} from "../../utils/mobileStatusReport";
+import { readActiveUserEmail } from "../../utils/tenantContext";
 import "../../index.css";
+
+const MobileStatusReportView = lazy(() => import("../../components/MobileStatusReportView"));
 
 type FavoriteReport = {
   id: string;
@@ -546,7 +559,19 @@ type UtilisationDetailPreview = {
   dateRange: string;
 };
 
+type MobileStatusPreview = {
+  kind: "mobileStatus";
+  report: MobileStatusReport;
+  reportName: string;
+  organisation: string;
+  dealer: string;
+  database: string;
+  site: string;
+  dateRange: string;
+};
+
 type DetailReportPreview =
+  | MobileStatusPreview
   | ({ kind: "movement" } & MovementReportPreview)
   | TripDetailPreview
   | FuelDetailPreview
@@ -574,6 +599,7 @@ function countReportResultRows(rows: ReportExportRow[], detail: DetailReportPrev
   if (detail.kind === "utilisation") {
     return detail.tableRows.length;
   }
+  if (detail.kind === "mobileStatus") return detail.report.total;
   return rows.length;
 }
 
@@ -4318,6 +4344,9 @@ export default function Reports() {
     return { headers, body };
   };
 
+  const formatMobileStatusTime = (value: string, site: string) =>
+    formatTimestampForSite(value, site || selectedSite, siteTimeZones);
+
   const downloadReport = async (rows: ReportExportRow[], format: DownloadFormat, detailData?: DetailReportPreview | null) => {
     const baseName = sanitizeDownloadFileName(detailData?.reportName || selectedReportName || selectedCategory || "Report");
     const tableModel = buildTabularModel(rows);
@@ -4414,6 +4443,10 @@ export default function Reports() {
         sheetName = "Asset Utilisation";
         headers = [...detailData.columns];
         flatRows = [...detailData.tableRows];
+      } else if (detailData.kind === "mobileStatus") {
+        sheetName = "Mobile Status";
+        headers = [...MOBILE_STATUS_COLUMNS];
+        flatRows = mobileStatusTableRows(detailData.report, formatMobileStatusTime);
       }
 
       if (format === "csv" && detailData.kind === "movement" && detailData.layout === "dailyMovement") {
@@ -4474,8 +4507,43 @@ export default function Reports() {
         : [...flatRows, ...flatSummary];
       const pdf = new jsPDF({ orientation: "landscape" });
       applyDetailPdfHeader(pdf, buildDetailExportHeader(detailData.reportName, detailData.dateRange), logoDataUrl);
-      const pdfTableStart = (pdf as any).lastAutoTable?.finalY ? (pdf as any).lastAutoTable.finalY + 6 : 42;
+      let pdfTableStart = (pdf as any).lastAutoTable?.finalY ? (pdf as any).lastAutoTable.finalY + 6 : 42;
+      if (detailData.kind === "mobileStatus" && detailData.report.total > 0) {
+        const { counts, total } = detailData.report;
+        const pie = mobileStatusPiePng(counts);
+        if (pie) pdf.addImage(pie, "PNG", 14, pdfTableStart, 60, 60);
+        const shown = MOBILE_STATUS_ORDER.filter((key) => key !== "noPosition" || counts.noPosition > 0);
+        autoTable(pdf, {
+          startY: pdfTableStart + 6,
+          margin: { left: 86 },
+          tableWidth: 100,
+          theme: "grid",
+          head: [["", "Status", "Vehicles"]],
+          body: [...shown.map((key) => ["", MOBILE_STATUS_META[key].label, String(counts[key])]), ["", "Total", String(total)]],
+          headStyles: { fillColor: [216, 236, 226], textColor: [15, 23, 42] },
+          columnStyles: { 0: { cellWidth: 8 }, 2: { halign: "right" } },
+          didParseCell: (cell) => {
+            const key = cell.section === "body" && cell.column.index === 0 ? shown[cell.row.index] : undefined;
+            if (key) cell.cell.styles.fillColor = MOBILE_STATUS_META[key].color;
+          }
+        });
+        pdfTableStart += 66;
+      }
       applyPreviewPdfTable(pdf, headers, sectionedRows, pdfTableStart);
+      if (detailData.kind === "mobileStatus") {
+        const pages = pdf.getNumberOfPages();
+        const { report } = detailData;
+        const created = `Created ${formatMobileStatusTime(report.generatedAt, report.vehicles[0]?.site ?? "")}${readActiveUserEmail() ? ` by ${readActiveUserEmail()}` : ""}`;
+        for (let page = 1; page <= pages; page += 1) {
+          pdf.setPage(page);
+          pdf.setFontSize(8);
+          pdf.setFont("helvetica", "normal");
+          pdf.setTextColor(100, 116, 139);
+          const y = pdf.internal.pageSize.getHeight() - 6;
+          pdf.text(created, 14, y);
+          pdf.text(`Page ${page} of ${pages}`, pdf.internal.pageSize.getWidth() - 14, y, { align: "right" });
+        }
+      }
       pdf.save(`${baseName}.pdf`);
       return;
     }
@@ -7405,6 +7473,18 @@ export default function Reports() {
       };
 
       const buildDetailForRun = async (): Promise<DetailReportPreview | null> => {
+        if (isMobileStatusReportName(selectedReportName || "")) {
+          return {
+            kind: "mobileStatus",
+            report: await loadMobileStatusReport(await filterScopedAssets()),
+            reportName: selectedReportName,
+            organisation: selectedHierarchyMeta.organisation,
+            dealer: selectedHierarchyMeta.dealer,
+            database: selectedDatabase || "—",
+            site: selectedSites.length > 0 ? selectedSites.join(", ") : "All sites",
+            dateRange: formatMobileStatusTime(new Date().toISOString(), selectedSite)
+          };
+        }
         if (selectedCategory === "Fuel Reports") {
           return reportOutputMode !== "summary" ? buildFuelDetailPreview() : null;
         }
@@ -8571,7 +8651,19 @@ export default function Reports() {
             </div>
 
             <div ref={previewContentRef}>
-            {detailPreview ? (
+            {detailPreview?.kind === "mobileStatus" ? (
+              <Suspense fallback={<VTLoader />}>
+                <MobileStatusReportView
+                  report={detailPreview.report}
+                  title={detailPreview.reportName}
+                  hierarchyPath={[detailPreview.organisation, detailPreview.dealer, detailPreview.database, detailPreview.site]
+                    .filter((part) => part && part !== "—")
+                    .join(" - ")}
+                  createdBy={readActiveUserEmail()}
+                  formatTime={formatMobileStatusTime}
+                />
+              </Suspense>
+            ) : detailPreview ? (
               <div className="movement-preview-wrap">
                 <div className="movement-preview-sheet">
                   <div className="movement-preview-brand-row">

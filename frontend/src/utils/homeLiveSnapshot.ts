@@ -22,7 +22,7 @@ const imeiDigits = (value: unknown) => {
 };
 
 /** Index the live Traccar feed by device id, IMEI, and name for asset matching. */
-const buildLiveIndex = (rows: TraccarLiveRow[]) => {
+export const buildLiveIndex = (rows: TraccarLiveRow[]) => {
   const byDeviceId = new Map<string, TraccarLiveRow>();
   const byImei = new Map<string, TraccarLiveRow>();
   const byName = new Map<string, TraccarLiveRow>();
@@ -39,7 +39,7 @@ const buildLiveIndex = (rows: TraccarLiveRow[]) => {
   return { byDeviceId, byImei, byName };
 };
 
-const matchLiveRow = (
+export const matchLiveRow = (
   asset: Record<string, unknown>,
   index: ReturnType<typeof buildLiveIndex>
 ): TraccarLiveRow | undefined => {
@@ -60,7 +60,7 @@ const matchLiveRow = (
  * Without this, a moving asset whose stored `lastSeen` is older than the stale
  * window is wrongly classed as "idle" on the dashboard.
  */
-const enrichAssetWithLive = (
+export const enrichAssetWithLive = (
   asset: Record<string, unknown>,
   row: TraccarLiveRow | undefined
 ): Record<string, unknown> => {

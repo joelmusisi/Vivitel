@@ -113,6 +113,17 @@ export function readActiveUserId(): string {
   return "";
 }
 
+/** Signed-in user's email, or "" when it is not known. */
+export function readActiveUserEmail(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    const cached = JSON.parse(window.localStorage.getItem("vivi.auth.principal") ?? "null");
+    return String((cached?.principal ?? cached)?.email ?? "").trim();
+  } catch {
+    return "";
+  }
+}
+
 export function userStorageKey(
   base: string,
   tenantId = readActiveTenantId(),
