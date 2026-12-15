@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DatabaseSync } from "node:sqlite";
+import { createRequire } from "node:module";
 import { LATEST_TELEMETRY_SQL, lastDriveSql, resolveLastTrip } from "./lastTrip";
 import { toPositionalSql } from "./vpsWorkerStorage";
 import { streamaxPositionPatch } from "./trackerax/positions";
@@ -26,6 +26,9 @@ describe("Last Trip", () => {
     expect(streamaxPositionPatch(asset, at(0))).not.toHaveProperty("lastTrip");
   });
 });
+
+// Loaded at run time: the deploy check's test runner does not know this built-in module by import.
+const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
 
 describe("fleet list queries", () => {
   const db = new DatabaseSync(":memory:");
