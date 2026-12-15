@@ -9,6 +9,8 @@ import type { StoredTraccarPosition } from "./traccarTrips";
 export type TraccarPositionStore = {
   insert: (rows: StoredTraccarPosition[]) => number;
   readRange: (deviceId: number, fromMs: number, toMs: number) => StoredTraccarPosition[];
+  /** The newest position, and the newest one at driving speed, since a time. At most two rows. */
+  readLatest: (deviceId: number, sinceMs: number, drivingMinKnots: number) => StoredTraccarPosition[];
   coverage: (deviceIds: number[]) => Record<string, { firstMs: number | null; lastMs: number | null }>;
   stats: () => { devices: number; positions: number; lastFixMs: number | null };
   /** Archive whole UTC days older than keepDays to B2, then delete them. Returns archived day count. */
@@ -80,6 +82,10 @@ export function createTraccarPositionStore(Database: any, dbPath: string): Tracc
   const rangeStmt = db.prepare(
     "SELECT * FROM traccar_positions WHERE device_id = ? AND fix_ms >= ? AND fix_ms <= ? ORDER BY fix_ms"
   );
+  const newestStmt = db.prepare("SELECT * FROM traccar_positions WHERE device_id = ? AND fix_ms >= ? ORDER BY fix_ms DESC LIMIT 1");
+  const newestDriveStmt = db.prepare(
+    "SELECT * FROM traccar_positions WHERE device_id = ? AND fix_ms >= ? AND (ignition = 1 OR speed > ?) ORDER BY fix_ms DESC LIMIT 1"
+  );
   const firstStmt = db.prepare("SELECT MIN(fix_ms) AS first, MAX(fix_ms) AS last FROM traccar_positions WHERE device_id = ?");
 
   return {
@@ -106,6 +112,11 @@ export function createTraccarPositionStore(Database: any, dbPath: string): Tracc
     },
     readRange(deviceId, fromMs, toMs) {
       return (rangeStmt.all(deviceId, fromMs, toMs) as Row[]).map(rowToPosition);
+    },
+    readLatest(deviceId, sinceMs, drivingMinKnots) {
+      return [newestStmt.get(deviceId, sinceMs), newestDriveStmt.get(deviceId, sinceMs, drivingMinKnots)]
+        .filter(Boolean)
+        .map((row) => rowToPosition(row as Row));
     },
     coverage(deviceIds) {
       const out: Record<string, { firstMs: number | null; lastMs: number | null }> = {};

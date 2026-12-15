@@ -57,4 +57,4 @@ export const LATEST_TELEMETRY_SQL = `WITH RECURSIVE ids(a) AS (
     WHERE x.tenant_id = ?1 AND x.asset_id = ids.a
     ORDER BY x.created_at DESC LIMIT 1
   )
-  WHERE ids.a IS NOT NULL`;
+  WHERE ids.a IS NOT NULL AND e.tenant_id = ?1`;

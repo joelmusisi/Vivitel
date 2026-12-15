@@ -33,10 +33,10 @@ const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof
 describe("fleet list queries", () => {
   const db = new DatabaseSync(":memory:");
   db.exec(`CREATE TABLE assets (id TEXT, tenant_id TEXT);
-    CREATE TABLE telemetry_events (id TEXT PRIMARY KEY, tenant_id TEXT, asset_id TEXT, imei TEXT, created_at TEXT, data TEXT);
+    CREATE TABLE telemetry_events (id TEXT, tenant_id TEXT, asset_id TEXT, imei TEXT, created_at TEXT, data TEXT, PRIMARY KEY (id, tenant_id));
     INSERT INTO assets VALUES ('a', 't'), ('b', 't'), ('c', 't');`);
   const add = db.prepare("INSERT INTO telemetry_events VALUES (?, ?, ?, '', ?, ?)");
-  [["1", "t", "a", "2026-01-01", 50], ["2", "t", "a", "2026-01-02", 0], ["3", "t", "b", "2026-01-03", 0], ["4", "other", "a", "2026-01-09", 50]].forEach(
+  [["1", "t", "a", "2026-01-01", 50], ["2", "t", "a", "2026-01-02", 0], ["3", "t", "b", "2026-01-03", 0], ["4", "other", "a", "2026-01-09", 50], ["2", "other", "a", "2026-01-08", 50]].forEach(
     ([id, tenant, asset, at, speed]) => add.run(id, tenant, asset, at, JSON.stringify({ data: { speed } }))
   );
 

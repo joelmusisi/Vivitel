@@ -7,7 +7,7 @@ import { computeTraccarTrips, VIVITEL_TRIP_RULES, type StoredTraccarPosition, ty
 const MAX_RANGE_MS = 62 * 86_400_000;
 const MAX_DEVICES = 60;
 
-function keyMatches(expected: string, provided: string): boolean {
+export function hasForwardKey(expected: string, provided: string): boolean {
   if (!expected || !provided) return false;
   const a = Buffer.from(expected);
   const b = Buffer.from(provided);
@@ -46,10 +46,12 @@ export function registerTraccarHistoryRoutes(deps: {
   store: TraccarPositionStore;
   requireApiKey: (req: any, res: any) => boolean;
   forwardKey: string;
+  /** Told of every live position after it is stored. */
+  onPosition?: (position: StoredTraccarPosition) => void;
   /** Trip rules from the asset's device binding (arming / standing delay, ignition wiring). */
   resolveTripRules?: (tenant: string, deviceId: number, imei: string) => TripRules & { source?: string; bindingName?: string };
 }): void {
-  const { app, store, requireApiKey, forwardKey, resolveTripRules } = deps;
+  const { app, store, requireApiKey, forwardKey, resolveTripRules, onPosition } = deps;
   // Per-process ingest counters so a silent forwarding setup can be diagnosed from /status.
   const ingest = { accepted: 0, badKey: 0, badRequest: 0, failed: 0, lastAt: null as string | null, lastReject: null as null | { at: string; reason: string; userAgent: string } };
   const reject = (reason: string, req: any) => {
@@ -59,7 +61,7 @@ export function registerTraccarHistoryRoutes(deps: {
   // Traccar position forwarding (forward.type=url): one GET per position, key in the query.
   app.get("/ingest/traccar-position", (req, res) => {
     if (!forwardKey) return res.status(503).json({ error: "TRACCAR_FORWARD_KEY is not configured." });
-    if (!keyMatches(forwardKey, String(req.query.k ?? ""))) {
+    if (!hasForwardKey(forwardKey, String(req.query.k ?? ""))) {
       ingest.badKey += 1;
       reject("bad key", req);
       return res.status(401).json({ error: "Unauthorized" });
@@ -74,6 +76,7 @@ export function registerTraccarHistoryRoutes(deps: {
     }
     try {
       store.insert([position]);
+      onPosition?.(position);
       ingest.accepted += 1;
       ingest.lastAt = new Date().toISOString();
       return res.status(200).json({ ok: true });
