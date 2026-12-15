@@ -39,6 +39,8 @@ type DashboardModel = HomeLiveSection &
   HomeOperationsSection &
   HomeActivitySection & {
     alertsConfigured: boolean;
+    /** "from|to" of the range the trip/fuel/standing figures were computed for. */
+    metricsRange?: string;
     fuelSource: HomeFuelSource;
   };
 
@@ -395,6 +397,21 @@ const hasFleetPaint = (snapshot: Partial<DashboardModel> | null | undefined) =>
 const hasMetricsPaint = (snapshot: Partial<DashboardModel> | null | undefined) =>
   Array.isArray(snapshot?.distanceSeries);
 
+const rangeKeyOf = (fromDate: string, toDate: string) => `${fromDate}|${toDate}`;
+
+/** Figures that really belong to this range (older snapshots without a range tag are not trusted). */
+const hasMetricsFor = (snapshot: Partial<DashboardModel> | null | undefined, fromDate: string, toDate: string) =>
+  hasMetricsPaint(snapshot) && snapshot?.metricsRange === rangeKeyOf(fromDate, toDate);
+
+/**
+ * What may be saved under this range: everything when the figures are this range's, otherwise only the
+ * live counts. Saving the previous range's figures under a new range made "Last 30 Days" show 7-day totals.
+ */
+const cacheableForRange = (model: Partial<DashboardModel>, fromDate: string, toDate: string): Partial<DashboardModel> =>
+  hasMetricsFor(model, fromDate, toDate)
+    ? model
+    : { totalVehicles: model.totalVehicles, statusCounts: model.statusCounts, liveStale: model.liveStale };
+
 const readInstantHomeModel = (fromDate: string, toDate: string): Partial<DashboardModel> => {
   const scope = readHomeSiteScope();
   if (!scope.ready) return {};
@@ -403,7 +420,7 @@ const readInstantHomeModel = (fromDate: string, toDate: string): Partial<Dashboa
     toDate,
     scopedSites: scope.scopedSites
   });
-  if (cached && (hasFleetPaint(cached) || hasMetricsPaint(cached))) return cached;
+  if (cached && hasMetricsFor(cached, fromDate, toDate)) return cached;
   const latest = readLatestHomeDashboardModel<Partial<DashboardModel>>({ fromDate, toDate, scopedSites: scope.scopedSites });
   if (latest && (hasFleetPaint(latest) || hasMetricsPaint(latest))) return latest;
   return peekHomeLiveFromCache() ?? {};
@@ -435,11 +452,11 @@ export function Home() {
     const scope = readHomeSiteScope();
     if (!scope.ready) return false;
     // A stale snapshot is painted, but its numbers are still being refreshed.
-    return !hasMetricsPaint(readCachedHomeDashboardModel<Partial<DashboardModel>>({
+    return !hasMetricsFor(readCachedHomeDashboardModel<Partial<DashboardModel>>({
       fromDate: defaultRange.fromDate,
       toDate: defaultRange.toDate,
       scopedSites: scope.scopedSites
-    }));
+    }), defaultRange.fromDate, defaultRange.toDate);
   });
   const [error, setError] = useState("");
   const [incomplete, setIncomplete] = useState("");
@@ -502,7 +519,7 @@ export function Home() {
 
     const query = { fromDate, toDate, scopedSites: scope.scopedSites };
     const cachedModel = readCachedHomeDashboardModel<Partial<DashboardModel>>(query);
-    if (hasMetricsPaint(cachedModel) && cachedModel) {
+    if (cachedModel && hasMetricsFor(cachedModel, fromDate, toDate)) {
       setModel(cachedModel);
       setLoadingLive(false);
       setLoadingMetrics(false);
@@ -540,7 +557,7 @@ export function Home() {
         const next = { ...prev, ...live };
         writeCachedHomeDashboardModel(
           { fromDate, toDate, scopedSites: readHomeSiteScope().scopedSites },
-          next
+          cacheableForRange(next, fromDate, toDate)
         );
         return next;
       });
@@ -577,7 +594,8 @@ export function Home() {
           geofenceEvents: alertMetrics?.geofenceAlerts ?? 0,
           geofenceSeries: alertMetrics?.geofenceSeries ?? [],
           alerts: alertMetrics?.totalAlerts ?? 0,
-          alertsSeries: alertMetrics?.alertsSeries ?? []
+          alertsSeries: alertMetrics?.alertsSeries ?? [],
+          metricsRange: rangeKeyOf(fromDate, toDate)
         };
         writeCachedHomeDashboardModel(query, next);
         return next;
@@ -631,7 +649,7 @@ export function Home() {
       setModel(hasFleetPaint(snapshot) || hasMetricsPaint(snapshot) ? snapshot : {});
       setError("");
       setLoadingLive(false);
-      setLoadingMetrics(scope.ready && !hasMetricsPaint(snapshot));
+      setLoadingMetrics(scope.ready && !hasMetricsFor(snapshot, fromDate, toDate));
       void loadSections();
     };
     const onAuthChange = () => {
@@ -685,7 +703,7 @@ export function Home() {
           const next = { ...prev, ...live };
           writeCachedHomeDashboardModel(
             { fromDate: currentFrom, toDate: currentTo, scopedSites: readHomeSiteScope().scopedSites },
-            next
+            cacheableForRange(next, currentFrom, currentTo)
           );
           return next;
         });
@@ -715,7 +733,7 @@ export function Home() {
   }, [toDate]);
 
   return (
-    <main className="viv-dash">
+    <main className={`viv-dash${loadingMetrics && hasMetricsPaint(model) && !hasMetricsFor(model, fromDate, toDate) ? " viv-dash--stale" : ""}`}>
       <div className="viv-dash-head">
         <div className="viv-dash-title">
           <h1>Welcome back 👋</h1>

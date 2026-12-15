@@ -35500,3 +35500,21 @@ table td,
     gap: 6px;
   }
 }
+
+/* Desktop: the window itself never scrolls. The frame is exactly the window's height and each page scrolls
+   inside its own area under the top bar; pages that already scroll their own tables need no outer scrollbar.
+   Phone, sign-in and mobile-quick layouts keep their own scrolling. */
+.app-shell:not(.app-shell--phone):not(.app-shell--authless):not(.app-shell--mobile-quick):not(.app-shell--mobile-live) {
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
+}
+.desktop-scale-canvas .app-shell:not(.app-shell--phone):not(.app-shell--authless):not(.app-shell--mobile-quick):not(.app-shell--mobile-live) {
+  height: calc(100vh / var(--vivi-desktop-scale, 1));
+}
+.app-shell:not(.app-shell--phone):not(.app-shell--authless):not(.app-shell--mobile-quick):not(.app-shell--mobile-live) > .app-route-scope > * {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}

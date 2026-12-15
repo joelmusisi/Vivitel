@@ -659,3 +659,81 @@
 @keyframes viv-spin {
   to { transform: rotate(360deg); }
 }
+
+/* One screen on desktop: the rows share the window height, and long lists scroll inside their own panel. */
+@media (min-width: 1024px) and (min-height: 620px) {
+  .viv-dash {
+    height: 100%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 18px 30px;
+    overflow: hidden;
+  }
+  .viv-dash > * { flex: 0 0 auto; }
+  /* Each panel has its own title; the row headings only cost height. */
+  .viv-dash > .viv-section { display: none; }
+  .viv-dash > .viv-dash-head { margin-bottom: 0; }
+  .viv-dash > .viv-banner { margin: 0; padding: 6px 12px; }
+  .viv-dash .viv-kpi { padding: 10px 14px; }
+  .viv-dash .viv-kpi-top { margin-bottom: 4px; }
+  .viv-dash > .viv-grid-charts { flex: 1 1 0; min-height: 0; }
+  .viv-dash > .viv-grid-mid { flex: 1.2 1 0; min-height: 0; }
+  .viv-dash > .viv-grid > * { min-height: 0; overflow: hidden; padding: 12px 14px; display: flex; flex-direction: column; }
+  .viv-dash .viv-panel-head { margin-bottom: 8px; }
+  .viv-dash > .viv-grid > * > .viv-list { flex: 1 1 0; min-height: 0; overflow-y: auto; }
+  /* Charts take the panel's height instead of a fixed one. */
+  .viv-dash > .viv-grid > * > .viv-bars,
+  .viv-dash > .viv-grid > * > .viv-linechart,
+  .viv-dash > .viv-grid > * > .viv-area { flex: 1 1 0; height: auto; min-height: 48px; }
+  .viv-dash > .viv-grid > * > .viv-area { width: 100%; }
+  .viv-dash .viv-bars .viv-bar-col { height: 100%; min-height: 0; }
+  .viv-dash .viv-bars .viv-bar-track { height: auto; flex: 1 1 0; min-height: 0; }
+  .viv-dash .viv-map-empty { height: auto; min-height: 60px; flex: 1 1 0; }
+  .viv-dash .viv-donut-wrap { flex: 1 1 0; min-height: 0; }
+  .viv-dash .viv-donut-wrap .viv-donut { height: 100%; max-height: 132px; width: auto; aspect-ratio: 1; flex: 0 0 auto; }
+  /* Standing time: totals on top, chart left, vehicles right. */
+  .viv-dash .viv-standing {
+    flex: 1 1 0;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
+    gap: 10px;
+  }
+  .viv-dash .viv-standing-summary { grid-column: 1 / -1; }
+  .viv-dash .viv-standing > :not(.viv-standing-summary):not(.viv-standing-list) { grid-column: 1; }
+  .viv-dash .viv-standing > .viv-bars { align-self: stretch; height: 100%; min-height: 0; overflow: hidden; }
+  .viv-dash .viv-standing-stat { flex-direction: row; align-items: baseline; justify-content: space-between; padding: 5px 10px; }
+  .viv-dash .viv-standing > .viv-standing-list {
+    grid-column: 2;
+    grid-row: 2 / span 2;
+    margin: 0;
+    padding: 0 0 0 12px;
+    border-top: 0;
+    border-left: 1px solid var(--viv-border);
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .viv-dash > .viv-grid-stats > * { padding: 8px 12px; }
+  .viv-dash .viv-stat-value { font-size: 1.3rem; }
+  .viv-dash .viv-spark-wrap { height: 30px; }
+  .viv-dash .viv-stat-label { margin-bottom: 4px; }
+}
+
+@media (min-width: 1024px) and (min-height: 620px) and (max-height: 820px) {
+  .viv-dash { gap: 8px; padding-top: 8px; }
+  .viv-dash .viv-kpi { padding: 7px 12px; }
+  .viv-dash .viv-kpi-value { font-size: 1.35rem; }
+  .viv-dash .viv-kpi-icon { display: none; }
+  .viv-dash > .viv-grid > * { padding: 9px 12px; }
+  .viv-dash .viv-spark-wrap { height: 22px; }
+}
+
+/* Figures from the previous date range stay visible but greyed until the new range has loaded. */
+.viv-dash--stale .viv-kpis > :nth-child(n + 4),
+.viv-dash--stale .viv-grid {
+  opacity: 0.5;
+  transition: opacity 0.2s ease;
+}
