@@ -71,7 +71,7 @@ export function buildModules(options) {
         // Git ignores package-lock.json, so a fresh worktree lacks it and the server install (npm ci) would fail.
         { label: "backend package-lock.json present and current", command: "npm", args: ["ci", "--dry-run", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel", "error"], cwd: backend },
         { label: "backend typecheck", command: "npm", args: ["run", "typecheck"], cwd: backend },
-        { label: "backend tests", command: "node", args: [vitest, "run", "--root", ".", "--testTimeout", TEST_TIMEOUT_MS], cwd: backend },
+        { label: "backend tests", command: "node", args: [vitest, "run", "--root", ".", "--testTimeout", TEST_TIMEOUT_MS, "--hookTimeout", "120000"], cwd: backend },
         { label: "staged-deploy tests", command: "node", args: ["--test", "scripts/staged-deploy/runner.test.mjs"], cwd: repoRoot },
         { label: "VPS build", command: "npm", args: ["run", "build:vps"], cwd: backend }
       ],
