@@ -1,4 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { DEFAULT_SERVER, isServerId, type ServerId } from "../config";
+
+const SERVER_KEY = "vivi.mobile.server";
 
 const KEYS = {
   apiKey: "vivi.apiKey",
@@ -57,6 +60,15 @@ export async function setLastLoginEmail(email: string): Promise<void> {
 
 export async function getLastLoginEmail(): Promise<string> {
   return String((await AsyncStorage.getItem(KEYS.email)) ?? "").trim();
+}
+
+export async function getServer(): Promise<ServerId> {
+  const server = String((await AsyncStorage.getItem(SERVER_KEY)) ?? "").trim();
+  return isServerId(server) ? server : DEFAULT_SERVER;
+}
+
+export async function setServer(server: ServerId): Promise<void> {
+  await AsyncStorage.setItem(SERVER_KEY, server);
 }
 
 export async function clearSession(): Promise<void> {

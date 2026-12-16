@@ -1,9 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { login as apiLogin, refreshAuthMe, type AuthMeResponse } from "../api/auth";
+import { DEFAULT_SERVER, type ServerId } from "../config";
 import {
   clearSession,
   getApiKey,
   getLastLoginEmail,
+  getServer,
   getSiteName,
   getTenantId,
   setSiteName,
@@ -14,10 +16,11 @@ type AuthContextValue = {
   bootstrapping: boolean;
   signedIn: boolean;
   emailHint: string;
+  serverHint: ServerId;
   tenantId: string;
   allowedTenants: string[];
   siteName: string;
-  signIn: (email: string, password: string) => Promise<{ ok: true } | { ok: false; error: string }>;
+  signIn: (email: string, password: string, server: ServerId) => Promise<{ ok: true } | { ok: false; error: string }>;
   signOut: () => Promise<void>;
   refresh: () => Promise<void>;
   setActiveTenant: (tenantId: string) => Promise<void>;
@@ -30,6 +33,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [bootstrapping, setBootstrapping] = useState(true);
   const [signedIn, setSignedIn] = useState(false);
   const [emailHint, setEmailHint] = useState("");
+  const [serverHint, setServerHint] = useState<ServerId>(DEFAULT_SERVER);
   const [tenantId, setTenantIdState] = useState("");
   const [allowedTenants, setAllowedTenants] = useState<string[]>([]);
   const [siteName, setSiteNameState] = useState("");
@@ -60,17 +64,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     void (async () => {
       setEmailHint(await getLastLoginEmail());
+      setServerHint(await getServer());
       await refresh();
       setBootstrapping(false);
     })();
   }, [refresh]);
 
-  const signIn = useCallback(async (email: string, password: string) => {
-    const result = await apiLogin(email, password);
+  const signIn = useCallback(async (email: string, password: string, server: ServerId) => {
+    const result = await apiLogin(email, password, server);
     if (result.ok) {
       await refresh();
       setSignedIn(true);
       setEmailHint(email);
+      setServerHint(server);
     }
     return result;
   }, [refresh]);
@@ -115,6 +121,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       bootstrapping,
       signedIn,
       emailHint,
+      serverHint,
       tenantId,
       allowedTenants,
       siteName,
@@ -128,6 +135,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       bootstrapping,
       signedIn,
       emailHint,
+      serverHint,
       tenantId,
       allowedTenants,
       siteName,

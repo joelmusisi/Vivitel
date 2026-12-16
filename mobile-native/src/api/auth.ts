@@ -1,5 +1,6 @@
 import { apiFetch } from "./client";
-import { setApiKey, setLastLoginEmail, setTenantId } from "../storage/session";
+import type { ServerId } from "../config";
+import { setApiKey, setLastLoginEmail, setServer, setSiteName, setTenantId } from "../storage/session";
 
 export type AuthMeResponse = {
   tenantId?: string;
@@ -11,19 +12,22 @@ export type AuthMeResponse = {
   };
 };
 
-export async function login(email: string, password: string): Promise<{ ok: true } | { ok: false; error: string }> {
+export async function login(email: string, password: string, server: ServerId): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
     const body = await apiFetch<{ token?: string }>(
       "/auth/login",
       {
         method: "POST",
-        body: JSON.stringify({ email, password })
+        body: JSON.stringify({ email, password, region: server })
       },
-      { skipTenant: true }
+      { skipTenant: true, skipAuth: true }
     );
     const token = String(body?.token ?? "").trim();
     if (!token) return { ok: false, error: "Login did not return a token." };
+    await setTenantId("");
+    await setSiteName("");
     await setApiKey(token);
+    await setServer(server);
     await setLastLoginEmail(email);
     await refreshAuthMe();
     return { ok: true };

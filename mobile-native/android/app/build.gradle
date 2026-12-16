@@ -82,8 +82,8 @@ android {
         applicationId "com.vivitelmobile"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode 2
+        versionName "1.1"
     }
     signingConfigs {
         debug {
@@ -92,17 +92,37 @@ android {
             keyAlias 'androiddebugkey'
             keyPassword 'android'
         }
+        direct {
+            def keyFile = System.getenv("VIVI_DIRECT_KEYSTORE")
+            if (keyFile) {
+                storeFile file(keyFile)
+            }
+            storePassword System.getenv("VIVI_DIRECT_STORE_PASSWORD")
+            keyAlias System.getenv("VIVI_DIRECT_KEY_ALIAS")
+            keyPassword System.getenv("VIVI_DIRECT_KEY_PASSWORD")
+        }
     }
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
+            manifestPlaceholders = [usesCleartextTraffic: "true"]
         }
         release {
+            manifestPlaceholders = [usesCleartextTraffic: "false"]
             // Caution! In production, you need to generate your own keystore file.
             // see https://reactnative.dev/docs/signed-apk-android.
             signingConfig signingConfigs.debug
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
+        }
+        direct {
+            initWith release
+            applicationIdSuffix ".direct"
+            manifestPlaceholders = [usesCleartextTraffic: "false"]
+            minifyEnabled true
+            shrinkResources true
+            signingConfig signingConfigs.direct
+            matchingFallbacks = ["release"]
         }
     }
 }
