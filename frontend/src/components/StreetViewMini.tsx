@@ -57,7 +57,25 @@ function LeafletStreetView({ lat, lng }: { lat: number; lng: number }) {
   );
 }
 
-export default function StreetViewMini({ lat, lng, heading = 0, apiKey }: StreetViewMiniProps) {
+/** Phones and tablets: narrow screens, or any screen whose main input is touch (covers large tablets on their side). */
+const COMPACT_SCREEN_QUERY = "(max-width: 1024px), (pointer: coarse)";
+
+/** Street View corner panel. Hidden on phones and tablets, where it covers too much of the map. */
+export default function StreetViewMini(props: StreetViewMiniProps) {
+  const [compact, setCompact] = useState(() => window.matchMedia(COMPACT_SCREEN_QUERY).matches);
+
+  useEffect(() => {
+    const query = window.matchMedia(COMPACT_SCREEN_QUERY);
+    const update = () => setCompact(query.matches);
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
+
+  return compact ? null : <StreetViewPanel {...props} />;
+}
+
+function StreetViewPanel({ lat, lng, heading = 0, apiKey }: StreetViewMiniProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const panoRef = useRef<any>(null);
   const [status, setStatus] = useState<"idle" | "loading" | "ready" | "nopano" | "nokey">("idle");

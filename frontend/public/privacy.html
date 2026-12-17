@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Privacy Policy | VIVI Telematics</title>
+  <meta name="description" content="How VIVI Telematics and the VIVI Mobile app collect, use and protect personal data." />
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <!-- Static page so it loads without the app (Google Play and app-store reviewers link here). Served at /privacy. -->
+  <style>
+    :root { --bg: #ffffff; --fg: #1f2937; --muted: #6b7280; --line: #e5e7eb; --accent: #4d8a1f; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #111111; --fg: #e5e7eb; --muted: #9ca3af; --line: #2a2a2a; --accent: #89c84a; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
+    main { max-width: 760px; margin: 0 auto; padding: 32px 16px 64px; }
+    header { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+    header img { width: 40px; height: 40px; border-radius: 9px; }
+    h1 { font-size: 1.9rem; line-height: 1.2; margin: 0; }
+    h2 { font-size: 1.2rem; margin: 2rem 0 0.5rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+    .meta { color: var(--muted); margin: 0 0 1.5rem; }
+    a { color: var(--accent); }
+    table { width: 100%; border-collapse: collapse; margin: 0.75rem 0; font-size: 0.95rem; }
+    th, td { text-align: left; vertical-align: top; padding: 8px; border-bottom: 1px solid var(--line); }
+    th { font-weight: 600; }
+    .table-wrap { overflow-x: auto; }
+    footer { margin-top: 3rem; color: var(--muted); font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="/favicon.svg" alt="" />
+    <h1>Privacy Policy</h1>
+  </header>
+  <p class="meta">VIVI Telematics platform and the VIVI Mobile app · Effective 16 December 2026</p>
+
+  <p>
+    This policy explains what personal data VIVI Telematics ("VIVI", "we", "us") processes when you use the
+    VIVI Telematics web platform (for example <a href="https://us.vivitelematics.ca">us.vivitelematics.ca</a>)
+    and the VIVI Mobile app for Android and iOS (package <code>com.vivitel.telematics</code>), why we process it,
+    and the choices you have.
+  </p>
+
+  <h2>1. Who we are and our role</h2>
+  <p>
+    VIVI Telematics provides fleet tracking software to businesses ("fleet customers"). Accounts are created by
+    a fleet customer or its administrator, not by the public. For vehicle, trip and driver data, the fleet
+    customer decides what is collected and why. VIVI processes that data on the customer's behalf under its
+    agreement with them. For your account data and the operation of our apps, VIVI is responsible.
+  </p>
+  <p>Contact: <a href="mailto:care@vivitelematics.com?subject=Data%20management">care@vivitelematics.com</a> (subject "Data management").</p>
+
+  <h2>2. Data we process</h2>
+  <div class="table-wrap">
+  <table>
+    <tr><th>Data</th><th>Source</th><th>Purpose</th></tr>
+    <tr>
+      <td>Account details: name, email address, phone number (if provided), regional preferences, user ID, role, organisation and site assignments</td>
+      <td>Your administrator, and you when you sign in or edit your personal settings</td>
+      <td>Signing you in, showing the fleets you are allowed to see, account security</td>
+    </tr>
+    <tr>
+      <td>Sign-in session token, your last sign-in email and your selected organisation</td>
+      <td>Created when you sign in, stored on your device</td>
+      <td>Keeping you signed in. Removed from the device when you sign out</td>
+    </tr>
+    <tr>
+      <td>Vehicle and asset data: GPS position, speed, heading, ignition and device status, trips, alerts, and driver assignments</td>
+      <td>Telematics devices and cameras installed in the fleet customer's vehicles</td>
+      <td>Live map, asset lists, alerts and reports for the fleet customer. If you drive a tracked vehicle, this can relate to you</td>
+    </tr>
+    <tr>
+      <td>Push notification token (a random device identifier issued by Google Firebase / Apple) and the platform (Android or iOS)</td>
+      <td>VIVI Mobile, after you allow notifications</td>
+      <td>Sending you fleet alerts. Deleted from our servers when you sign out of the app</td>
+    </tr>
+    <tr>
+      <td>Technical data: IP address, request times, browser or app version, error logs</td>
+      <td>Your device when it connects to our servers</td>
+      <td>Security, abuse prevention and fixing faults</td>
+    </tr>
+  </table>
+  </div>
+  <p>
+    <strong>Your phone's location:</strong> VIVI Mobile does not request or collect your phone's location.
+    Positions on the map come from the vehicle trackers, not from your phone.
+  </p>
+  <p>
+    We do not use advertising, advertising IDs, or third-party analytics or tracking SDKs in VIVI Mobile.
+    We do not sell personal data and do not use it for advertising.
+  </p>
+
+  <h2>3. Legal basis</h2>
+  <p>
+    We process account and technical data to provide the service under our contract with the fleet customer
+    (performance of a contract and legitimate interests in operating a secure service). Fleet customers are
+    responsible for having a lawful basis, and for giving any required notice to their drivers and staff, for the
+    vehicle and driver data they collect. Push notifications are sent only after you give permission on your device.
+  </p>
+
+  <h2>4. Service providers</h2>
+  <p>We share data only with providers that help us run the service, under contracts that limit their use of it:</p>
+  <ul>
+    <li><strong>Cloudflare</strong>: hosting, network delivery and data storage for the platform and API.</li>
+    <li><strong>Google Firebase Cloud Messaging</strong> and <strong>Apple Push Notification service</strong>: delivering push notifications (they receive the push token and the alert text).</li>
+    <li><strong>Google Maps</strong>: map imagery. Your device requests map tiles directly from Google, which receives your IP address and the map area being viewed.</li>
+    <li>Our server hosting provider, for the tracking and video servers that receive device data.</li>
+  </ul>
+  <p>We may also disclose data if the law requires it, or to protect the rights and safety of users and the public.</p>
+
+  <h2>5. Security</h2>
+  <p>
+    All traffic between the apps and our servers is encrypted with HTTPS/TLS. Access is limited by user roles
+    and by organisation and site, and each fleet customer's data is kept separate from other customers'.
+  </p>
+
+  <h2>6. Retention</h2>
+  <p>
+    Account data is kept while the account is active and is deleted or anonymised after the account is closed,
+    unless we must keep it longer by law. Vehicle, trip and video data is kept for the period set by the fleet
+    customer's agreement and settings. Push tokens are deleted when you sign out or when the token stops working.
+    Technical logs are kept for a limited time for security purposes.
+  </p>
+
+  <h2>7. Your rights and choices</h2>
+  <ul>
+    <li><strong>Notifications:</strong> you can turn off VIVI Mobile notifications at any time in your phone's settings, or sign out.</li>
+    <li><strong>Access, correction and deletion:</strong> you can ask for a copy of your data, a correction, or deletion of your account and its data.
+      Email <a href="mailto:care@vivitelematics.com?subject=Data%20management">care@vivitelematics.com</a> with the subject "Data management" and the email address of your account.
+      Because accounts belong to a fleet customer, we may need to confirm the request with your administrator. We will reply within 30 days.</li>
+    <li>Depending on where you live (for example the EU/UK GDPR, South Africa's POPIA, or Canadian and US state privacy laws), you may also have the right
+      to object to or restrict processing, to data portability, and to complain to your local data protection authority.</li>
+  </ul>
+
+  <h2>8. Children</h2>
+  <p>The VIVI platform and VIVI Mobile are business tools for adults and are not directed at children under 16. We do not knowingly collect children's data.</p>
+
+  <h2>9. International transfers</h2>
+  <p>
+    Our providers may process data in countries other than yours. Where this happens, we rely on appropriate
+    safeguards such as standard contractual clauses.
+  </p>
+
+  <h2>10. Changes</h2>
+  <p>We will post any changes on this page and update the effective date. We will tell users through the app or by email about significant changes.</p>
+
+  <footer>© VIVI Telematics · <a href="https://us.vivitelematics.ca">us.vivitelematics.ca</a></footer>
+</main>
+</body>
+</html>
