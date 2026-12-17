@@ -3673,6 +3673,84 @@ export async function deleteHierarchyItem(type: "dealer" | "organisation" | "dat
   });
 }
 
+export type HierarchyMovePlace = {
+  dealerId: string;
+  dealerName: string;
+  orgId: string;
+  orgName: string;
+  dbId?: string;
+  dbName?: string;
+};
+
+export type HierarchyMoveUsers = {
+  usersMoved: number;
+  usersAdded: number;
+  usersRemovedFromSource: number;
+  groupPlaces: number;
+  rows: number;
+};
+
+export type HierarchyMovePreview = {
+  plan: {
+    kind: "site" | "database";
+    itemId: string;
+    itemName: string;
+    from: HierarchyMovePlace;
+    to: HierarchyMovePlace;
+    fromTenants: string[];
+    toTenants: string[];
+    sites: Array<{ id: string; name: string }>;
+  };
+  counts: Record<string, number>;
+  total: number;
+  users: HierarchyMoveUsers;
+};
+
+export type HierarchyMoveResult = {
+  ok: boolean;
+  error?: string;
+  code?: string;
+  pending?: boolean;
+  moveId?: string;
+  kind?: "site" | "database";
+  itemId?: string;
+  from?: HierarchyMovePlace;
+  to?: HierarchyMovePlace;
+  tenantId?: string;
+  counts?: Record<string, number>;
+  total?: number;
+  users?: HierarchyMoveUsers;
+  hierarchy?: HierarchyRoot;
+};
+
+/** What a site/database move would carry, without changing anything. */
+export async function previewHierarchyMove(
+  type: "site" | "database",
+  id: string,
+  targetId: string
+): Promise<{ ok: boolean; error?: string; code?: string; preview?: HierarchyMovePreview }> {
+  const result = await fetchHierarchyMutation("/b2/hierarchy/move", {
+    method: "POST",
+    body: JSON.stringify({ type, id, targetId, dryRun: true })
+  });
+  return result ?? { ok: false, error: "No answer from the server." };
+}
+
+/** Move a site to another database, or a database to another organisation, with everything attached. */
+export async function applyHierarchyMove(type: "site" | "database", id: string, targetId: string): Promise<HierarchyMoveResult> {
+  const result = await fetchHierarchyMutation("/b2/hierarchy/move", {
+    method: "POST",
+    body: JSON.stringify({ type, id, targetId, dryRun: false })
+  });
+  return result ?? { ok: false, error: "No answer from the server." };
+}
+
+/** A move's log entry; finishes the user rights of a move whose answer was lost. */
+export async function readHierarchyMove(moveId: string): Promise<{ ok: boolean; error?: string; move?: { status: string } }> {
+  const result = await fetchHierarchyMutation(`/b2/hierarchy/move?id=${encodeURIComponent(moveId)}`, { method: "GET" });
+  return result ?? { ok: false, error: "No answer from the server." };
+}
+
 export async function deleteAssetFromApi(
   tenantId: string,
   criteria: { id?: string; imei?: string; registration?: string }

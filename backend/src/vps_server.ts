@@ -960,7 +960,7 @@ function startQueclinkTcpIngest() {
 
 registerRootRoute({ app });
 
-registerOperationalHierarchyRoutes({ app, db, requireApiKey });
+registerOperationalHierarchyRoutes({ app, db, requireApiKey, cacheDel: valkeyDel });
 registerOperationalRealtimeRoutes({ app, db, requireApiKey });
 const requireConfiguredWorkerApiKey = (req: any, res: any): boolean => {
   if (!API_KEY.trim()) {

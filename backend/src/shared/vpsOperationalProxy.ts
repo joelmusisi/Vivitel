@@ -191,6 +191,44 @@ export async function writeHierarchyToVps(
   if (!result?.stored) throw new Error("VPS hierarchy store did not confirm the write.");
 }
 
+/**
+ * Site/database move calls on the VPS store: POST /operational/hierarchy/move (preview or apply),
+ * GET /operational/hierarchy/move?id= (log row) and POST .../move/status. A large move can take a while,
+ * so applies wait up to 5 minutes.
+ */
+export async function scopeMoveVpsRequest(
+  env: VpsProxyEnv,
+  region: string,
+  request: { method: "GET" | "POST"; path: "" | "/status"; query?: string; body?: Record<string, unknown>; timeoutMs?: number }
+): Promise<{ status: number; body: any }> {
+  const origin = resolveVpsOrigin(env);
+  if (!origin) throw new Error("VPS origin is not configured for hierarchy storage.");
+  const headers = new Headers({
+    "content-type": "application/json",
+    "x-vivi-region": region,
+    "x-vivi-forwarded-by": "cloudflare-worker"
+  });
+  const apiKey = workerApiKey(env);
+  if (apiKey) headers.set("x-api-key", apiKey);
+  const response = await vpsFetch(
+    `${origin}/operational/hierarchy/move${request.path}${request.query ? `?${request.query}` : ""}`,
+    {
+      method: request.method,
+      headers,
+      ...(request.body ? { body: JSON.stringify(request.body) } : {})
+    },
+    { timeoutMs: request.timeoutMs ?? 300_000 }
+  );
+  const text = await response.text();
+  let parsed: any = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = { ok: false, error: text.slice(0, 300) || `VPS move call failed (${response.status})` };
+  }
+  return { status: response.status, body: parsed };
+}
+
 export async function readRealtimeStateFromVps(
   env: VpsProxyEnv,
   tenantId: string,

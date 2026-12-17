@@ -11,6 +11,7 @@ import {
   type HierarchyRoot
 } from "../../utils/api";
 import { loadSharedAdminRows, saveSharedAdminRows, type SharedAdminRow } from "../../utils/sharedRecords";
+import DatabaseAdminTree from "./DatabaseAdminTree";
 import "../../index.css";
 
 type AdminRow = { id: string; cells: string[]; status?: string };
@@ -191,6 +192,7 @@ export default function OperationsAdmin() {
   const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
   const hierarchyRef = useRef<HierarchyRoot | null>(null);
+  const [hierarchy, setHierarchy] = useState<HierarchyRoot | null>(null);
   const hierarchyLoadToken = useRef(0);
   const [rowsByPath, setRowsByPath] = useState<Record<string, AdminRow[]>>(() =>
     Object.fromEntries(Object.entries(pageConfigs).map(([pathKey, config]) => [pathKey, [...config.rows]]))
@@ -202,6 +204,8 @@ export default function OperationsAdmin() {
       const hierarchy = await getHierarchy();
       if (token !== hierarchyLoadToken.current) return;
       hierarchyRef.current = hierarchy;
+      // An unavailable answer keeps the tree on screen instead of blanking it.
+      if (!hierarchy.unavailable) setHierarchy(hierarchy);
       setRowsByPath((current) => ({
         ...current,
         "/Control/operations/dealer-administration": buildDealerRows(hierarchy),
@@ -426,6 +430,27 @@ export default function OperationsAdmin() {
         </div>
       </div>
 
+      {location.pathname === "/Control/operations/database-administration" ? (
+        <DatabaseAdminTree
+          hierarchy={hierarchy}
+          search={search}
+          onSearch={setSearch}
+          onReload={reloadHierarchyRows}
+          onOpen={(row) => {
+            setFormDraft(buildDraftFromRow(row));
+            setEditingRowId(row.id);
+            setModalMode("view");
+            setModalOpen(true);
+          }}
+          onEdit={(row) => {
+            setFormDraft(buildDraftFromRow(row));
+            setEditingRowId(row.id);
+            setSaveError("");
+            setModalMode("edit");
+            setModalOpen(true);
+          }}
+        />
+      ) : (
       <section className="admin-panel">
         <div className="admin-panel-header">
           <div>
@@ -520,6 +545,7 @@ export default function OperationsAdmin() {
           )}
         </div>
       </section>
+      )}
 
       {modalOpen && (
         <div className="admin-modal-backdrop" role="dialog" aria-modal="true">
