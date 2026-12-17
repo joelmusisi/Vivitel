@@ -4,11 +4,11 @@ import { deepLinkForScreen, linking } from "../src/navigation/linking";
 jest.mock("@react-native-firebase/messaging", () => ({}));
 jest.mock("../src/api/client", () => ({ apiFetch: jest.fn(), ApiError: class extends Error {} }));
 
-/** Name of the tab a path resolves to (Main > tab). */
+/** Name of the tab a path resolves to (Main > MainTabs > tab). */
 function tabFor(path: string): string | undefined {
   const state = getStateFromPath(path, linking.config as any);
   const main = state?.routes[0];
-  return main?.name === "Main" ? main.state?.routes[0]?.name : main?.name;
+  return main?.name === "Main" ? main.state?.routes[0]?.state?.routes[0]?.name : main?.name;
 }
 
 describe("deep link routing", () => {
@@ -20,7 +20,8 @@ describe("deep link routing", () => {
     ["/map", "Map"],
     ["/assets", "Assets"],
     ["/home", "Home"],
-    ["/profile", "Profile"]
+    ["/profile", "Profile"],
+    ["/alerts", "Alerts"]
   ])("%s opens the %s tab", (path, tab) => {
     expect(tabFor(path)).toBe(tab);
   });

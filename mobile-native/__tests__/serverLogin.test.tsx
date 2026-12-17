@@ -1,5 +1,6 @@
 import React from "react";
 import ReactTestRenderer from "react-test-renderer";
+import { SafeAreaProvider } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { login } from "../src/api/auth";
 import { getServer, getSiteName, getTenantId, clearSession, setApiKey, setSiteName, setTenantId } from "../src/storage/session";
@@ -61,7 +62,11 @@ it("submits the server selected on the login screen", async () => {
   });
   let renderer: ReactTestRenderer.ReactTestRenderer;
   await ReactTestRenderer.act(() => {
-    renderer = ReactTestRenderer.create(<LoginScreen />);
+    renderer = ReactTestRenderer.create(
+      <SafeAreaProvider initialMetrics={{ frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top: 24, right: 0, bottom: 16, left: 0 } }}>
+        <LoginScreen />
+      </SafeAreaProvider>
+    );
   });
   const root = renderer!.root;
   await ReactTestRenderer.act(() => {

@@ -1,10 +1,8 @@
 import React from "react";
-import { ActivityIndicator, Linking, StyleSheet, View } from "react-native";
-import { NavigationContainer, DarkTheme, type LinkingOptions } from "@react-navigation/native";
+import { ActivityIndicator, Image, Linking, StyleSheet, View } from "react-native";
+import { NavigationContainer, DefaultTheme, type LinkingOptions } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
-import { Ionicons } from "@react-native-vector-icons/ionicons/static";
-import { MaterialDesignIcons } from "@react-native-vector-icons/material-design-icons/static";
 import { useAuth } from "../context/AuthContext";
 import LoginScreen from "../screens/LoginScreen";
 import HomeScreen from "../screens/HomeScreen";
@@ -13,33 +11,24 @@ import AssetsScreen from "../screens/AssetsScreen";
 import AlertsScreen from "../screens/AlertsScreen";
 import ProfileScreen from "../screens/ProfileScreen";
 import PersonalSettingsScreen from "../screens/PersonalSettingsScreen";
-import FloatingTabBar from "./FloatingTabBar";
+import ScreenHeader from "../components/ScreenHeader";
+import TabBar from "./TabBar";
+import { initialNotificationLink, onNotificationLink } from "../notifications/push";
+import { colors, isIOS } from "../theme/platform";
+import { linking as linkingConfig } from "./linking";
 import type { MainStackParamList, MainTabParamList, RootStackParamList } from "./types";
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
 const MainStack = createNativeStackNavigator<MainStackParamList>();
 const Tabs = createBottomTabNavigator<MainTabParamList>();
 
-type TabName = "Home" | "Map" | "Assets" | "Profile";
-
-/** SF-Symbol-style Ionicons on iOS, Material Design icons on Android. */
-const TAB_ICONS: Record<TabName, { ios: [string, string]; android: [string, string] }> = {
-  Home: { ios: ["home", "home-outline"], android: ["view-dashboard", "view-dashboard-outline"] },
-  Map: { ios: ["map", "map-outline"], android: ["map-marker-radius", "map-marker-radius-outline"] },
-  Assets: { ios: ["car", "car-outline"], android: ["truck", "truck-outline"] },
-  Profile: { ios: ["person-circle", "person-circle-outline"], android: ["account-circle", "account-circle-outline"] }
+const theme = {
+  ...DefaultTheme,
+  colors: { ...DefaultTheme.colors, primary: colors.accent, background: colors.page, card: colors.surface, text: colors.text }
 };
 
-function TabIcon({ route, focused, color, size }: { route: TabName; focused: boolean; color: string; size: number }) {
-  const icons = TAB_ICONS[route];
-  if (isIOS) {
-    return <Ionicons name={(focused ? icons.ios[0] : icons.ios[1]) as any} size={size} color={color} />;
-  }
-  return <MaterialDesignIcons name={(focused ? icons.android[0] : icons.android[1]) as any} size={size} color={color} />;
-}
-
 /** Deep links from the OS plus taps on push notifications. */
-const linking: LinkingOptions<{}> = {
+const linking: LinkingOptions<RootStackParamList> = {
   ...linkingConfig,
   async getInitialURL() {
     return (await Linking.getInitialURL()) ?? (await initialNotificationLink());
@@ -57,17 +46,16 @@ const linking: LinkingOptions<{}> = {
 function MainTabs() {
   return (
     <Tabs.Navigator
-      tabBar={(props) => <FloatingTabBar {...props} />}
+      tabBar={(props) => <TabBar {...props} />}
       screenOptions={{
-        headerStyle: { backgroundColor: "#0b1220" },
-        headerTintColor: "#f8fafc"
+        header: ({ options, route }) => <ScreenHeader title={options.title ?? route.name} />
       }}
     >
       <Tabs.Screen name="Home" component={HomeScreen} options={{ title: "Overview" }} />
       <Tabs.Screen
         name="Map"
         component={LiveTrackingScreen}
-        options={{ title: "Live map", headerShown: false }}
+        options={{ title: "Map", headerShown: false }}
       />
       <Tabs.Screen name="Assets" component={AssetsScreen} />
       <Tabs.Screen name="Alerts" component={AlertsScreen} />
@@ -80,10 +68,10 @@ function MainStackNavigator() {
   return (
     <MainStack.Navigator
       screenOptions={{
-        headerStyle: { backgroundColor: "#0b1220" },
-        headerTintColor: "#f8fafc",
-        headerTitleStyle: { fontWeight: "700" },
-        contentStyle: { backgroundColor: "#0b1220" }
+        header: ({ options, route, navigation }) => (
+          <ScreenHeader title={options.title ?? route.name} onBack={navigation.goBack} />
+        ),
+        contentStyle: { backgroundColor: colors.page }
       }}
     >
       <MainStack.Screen name="MainTabs" component={MainTabs} options={{ headerShown: false }} />
@@ -102,13 +90,14 @@ export default function RootNavigator() {
   if (bootstrapping) {
     return (
       <View style={styles.boot}>
-        <ActivityIndicator size="large" color={colors.accent} />
+        <Image source={require("../assets/logo-white.png")} style={styles.bootLogo} resizeMode="contain" />
+        <ActivityIndicator size="large" color={colors.lime} />
       </View>
     );
   }
 
   return (
-    <NavigationContainer theme={DarkTheme} linking={linking}>
+    <NavigationContainer theme={theme} linking={linking}>
       <Stack.Navigator screenOptions={{ headerShown: false, animation: isIOS ? "default" : "fade_from_bottom" }}>
         {signedIn ? (
           <Stack.Screen name="Main" component={MainStackNavigator} />
@@ -123,8 +112,10 @@ export default function RootNavigator() {
 const styles = StyleSheet.create({
   boot: {
     flex: 1,
-    backgroundColor: colors.bg,
+    backgroundColor: colors.header,
+    gap: 28,
     alignItems: "center",
     justifyContent: "center"
-  }
+  },
+  bootLogo: { width: 190, height: 101 }
 });

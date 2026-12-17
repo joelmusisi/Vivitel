@@ -1,14 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  ActivityIndicator,
-  FlatList,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View
-} from "react-native";
+import { FlatList, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, ActivityIndicator } from "react-native";
+import { useIsFocused } from "@react-navigation/native";
 import MapView, { Marker, type Region } from "react-native-maps";
 import TraccarTileMap from "../components/TraccarTileMap";
 import {
@@ -17,14 +9,17 @@ import {
   type MapLayerId
 } from "../config/mapLayers";
 import {
-  fetchLiveMapMarkers,
+  fetchSiteFleet,
   regionForMarkers,
+  toLiveMapMarkers,
   type LiveMapMarker
 } from "../api/liveTracking";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { assetDotStatusColor, assetDotStatusLabel, type AssetDotStatus } from "../utils/assetStatus";
-import { FLOATING_TAB_BAR_HEIGHT } from "../navigation/FloatingTabBar";
+import { EmptyState, Icon, Notice } from "../components/ui";
+import { colors, floatElevation, GUTTER, pressedStyle, pressFeedback, radius } from "../theme/platform";
 import { useAuth } from "../context/AuthContext";
+import { cameraTargetAfterLoad } from "../utils/mapSelection";
 
 const REFRESH_MS = 30_000;
 /** Counters in the top status bar, in display order. */
@@ -39,14 +34,21 @@ export default function LiveTrackingScreen() {
   const [error, setError] = useState("");
   const [degraded, setDegraded] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Read inside `load` (a stable callback) without re-creating the refresh timer.
+  const selectedIdRef = useRef<string | null>(null);
+  const fittedRef = useRef(false);
+  const userMovedRef = useRef(false);
+  const selectAsset = useCallback((id: string | null) => {
+    selectedIdRef.current = id;
+    setSelectedId(id);
+  }, []);
   const [showList, setShowList] = useState(false);
   const [mapLayer, setMapLayer] = useState<MapLayerId>(DEFAULT_MAP_LAYER);
   // Tapping a counter in the top bar shows only the assets in that state.
   const [statusFilter, setStatusFilter] = useState<AssetDotStatus | null>(null);
   const insets = useSafeAreaInsets();
-  const topInset = Math.max(insets.top, Platform.OS === "ios" ? 44 : 12);
-  // The bottom navigation floats over the map: keep the map controls clear of it.
-  const bottomClear = Math.max(insets.bottom, 10) + FLOATING_TAB_BAR_HEIGHT;
+  const top = insets.top + 10;
+  const focused = useIsFocused();
 
   const statusCounts = useMemo(() => {
     const counts: Record<AssetDotStatus, number> = { online: 0, warning: 0, stale: 0, offline: 0 };
@@ -58,32 +60,56 @@ export default function LiveTrackingScreen() {
     [markers, statusFilter]
   );
 
+  const latestRequest = useRef(0);
+
   const load = useCallback(async (isRefresh = false) => {
+    const request = ++latestRequest.current;
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
     setError("");
     try {
-      const result = await fetchLiveMapMarkers(siteName);
+      const fleet = await fetchSiteFleet(siteName);
+      // The site was changed while this was loading: these are the previous site's vehicles.
+      if (request !== latestRequest.current) return;
+      const result = { markers: toLiveMapMarkers(fleet.vehicles), degraded: fleet.degraded };
       setMarkers(result.markers);
       setDegraded(result.degraded);
-      if (result.markers.length > 0) {
-        const region = regionForMarkers(result.markers);
-        mapRef.current?.animateToRegion(region, 450);
+      const target = cameraTargetAfterLoad(result.markers, selectedIdRef.current, {
+        fitted: fittedRef.current,
+        userMoved: userMovedRef.current
+      });
+      if (target?.kind === "fit") {
+        mapRef.current?.animateToRegion(regionForMarkers(result.markers), 450);
+        fittedRef.current = true;
+      } else if (target?.kind === "follow") {
+        // Keep the user's zoom; just track the selected vehicle's new position.
+        mapRef.current?.animateCamera(
+          { center: { latitude: target.marker.lat, longitude: target.marker.lng } },
+          { duration: 350 }
+        );
       }
     } catch (err: unknown) {
+      if (request !== latestRequest.current) return;
       const message = err instanceof Error ? err.message : "Could not load live positions.";
       setError(message);
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (request === latestRequest.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [siteName]);
 
   useEffect(() => {
+    // A different site or organisation is a different fleet: fit it from scratch.
+    fittedRef.current = false;
+    userMovedRef.current = false;
+    selectAsset(null);
+    setMarkers([]);
     void load();
     const timer = setInterval(() => void load(true), REFRESH_MS);
     return () => clearInterval(timer);
-  }, [load, tenantId]);
+  }, [load, selectAsset, tenantId]);
 
   const selected = useMemo(
     () => markers.find((marker) => marker.id === selectedId) ?? null,
@@ -91,7 +117,7 @@ export default function LiveTrackingScreen() {
   );
 
   const focusMarker = (marker: LiveMapMarker) => {
-    setSelectedId(marker.id);
+    selectAsset(marker.id);
     mapRef.current?.animateToRegion(
       {
         latitude: marker.lat,
@@ -103,7 +129,7 @@ export default function LiveTrackingScreen() {
     );
   };
 
-  const initialRegion = useMemo<Region>(() => regionForMarkers(markers), [markers]);
+  const initialRegion = useMemo<Region>(() => regionForMarkers([]), []);
 
   return (
     <View style={styles.root}>
@@ -115,6 +141,13 @@ export default function LiveTrackingScreen() {
         showsUserLocation={false}
         showsCompass
         loadingEnabled
+        onPress={(event) => {
+          // Tapping empty map clears the selection; marker taps also bubble here on iOS.
+          if (event.nativeEvent.action !== "marker-press") selectAsset(null);
+        }}
+        onRegionChangeComplete={(_region, details) => {
+          if (details?.isGesture) userMovedRef.current = true;
+        }}
       >
         {visibleMarkers.map((marker) => (
           <Marker
@@ -123,13 +156,16 @@ export default function LiveTrackingScreen() {
             title={marker.label}
             description={marker.subtitle}
             pinColor={assetDotStatusColor(marker.status)}
-            onPress={() => setSelectedId(marker.id)}
+            onPress={() => selectAsset(marker.id)}
           />
         ))}
       </TraccarTileMap>
 
-      <View style={[styles.topRow, { top: topInset }]}>
-        <View style={styles.statusBar}>
+      {/* Map pictures are light, so the status bar needs dark icons here only. */}
+      {focused ? <StatusBar barStyle="dark-content" /> : null}
+
+      <View pointerEvents="box-none" style={[styles.top, { top }]}>
+        <View style={[styles.statusBar, floatElevation]}>
           {STATUS_ORDER.map((status) => {
             const active = statusFilter === status;
             return (
@@ -141,257 +177,208 @@ export default function LiveTrackingScreen() {
                 accessibilityState={{ selected: active }}
                 accessibilityLabel={`${assetDotStatusLabel(status)}: ${statusCounts[status]}`}
               >
-                <View style={[styles.statusCount, { backgroundColor: assetDotStatusColor(status) }]}>
-                  <Text style={styles.statusCountText}>{statusCounts[status]}</Text>
+                <View style={styles.statusTop}>
+                  <View style={[styles.dot, { backgroundColor: assetDotStatusColor(status) }]} />
+                  <Text style={styles.statusCount}>{statusCounts[status]}</Text>
                 </View>
-                <Text numberOfLines={1} style={styles.statusLabel}>{assetDotStatusLabel(status)}</Text>
+                <Text numberOfLines={1} maxFontSizeMultiplier={1.2} style={styles.statusLabel}>{assetDotStatusLabel(status)}</Text>
               </Pressable>
             );
           })}
         </View>
-        <Pressable
-          style={styles.refreshButton}
-          onPress={() => void load(true)}
-          disabled={refreshing}
-          accessibilityRole="button"
-          accessibilityLabel="Refresh live positions"
-        >
-          {refreshing ? (
-            <ActivityIndicator color="#1d6fd8" size="small" />
-          ) : (
-            <Text style={styles.refreshText}>↻</Text>
-          )}
-        </Pressable>
-      </View>
-      {degraded ? (
-        <View style={[styles.degraded, { top: topInset + 118 }]}>
-          <Text style={styles.degradedText}>Telemetry degraded</Text>
-        </View>
-      ) : null}
 
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={[styles.layerBar, { top: topInset + 72 }]}
-        contentContainerStyle={styles.layerBarContent}
-      >
-        {MAP_LAYERS.map((layer) => {
-          const active = layer.id === mapLayer;
-          return (
-            <Pressable
-              key={layer.id}
-              style={[styles.layerChip, active && styles.layerChipActive]}
-              onPress={() => setMapLayer(layer.id)}
-            >
-              <Text style={[styles.layerChipText, active && styles.layerChipTextActive]}>{layer.label}</Text>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.layerBar} contentContainerStyle={styles.layerBarContent}>
+          {MAP_LAYERS.map((layer) => {
+            const active = layer.id === mapLayer;
+            return (
+              <Pressable
+                key={layer.id}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                style={({ pressed }) => [styles.layerChip, active && styles.layerChipActive, pressedStyle(pressed)]}
+                onPress={() => setMapLayer(layer.id)}
+              >
+                <Text style={[styles.layerChipText, active && styles.layerChipTextActive]}>{layer.label}</Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+
+        {error ? <Notice kind="error" style={styles.notice}>{error}</Notice> : null}
+        {degraded && !error ? <Notice kind="warning" style={styles.notice}>Some live tracker data may be delayed.</Notice> : null}
+      </View>
 
       {loading && markers.length === 0 ? (
-        <View style={styles.loadingOverlay}>
-          <ActivityIndicator color="#38bdf8" size="large" />
-          <Text style={styles.loadingText}>Loading live positions…</Text>
+        <View pointerEvents="none" style={styles.loadingOverlay}>
+          <View style={[styles.loadingCard, floatElevation]}>
+            <ActivityIndicator color={colors.accent} />
+            <Text style={styles.loadingText}>Loading live positions…</Text>
+          </View>
         </View>
       ) : null}
 
-      {error ? (
-        <View style={[styles.banner, { top: topInset + 118 }]}>
-          <Text style={styles.bannerText}>{error}</Text>
+      {/* Bottom stack: round controls on the right, then either the list or the selected vehicle. */}
+      <View pointerEvents="box-none" style={[styles.bottom, showList && styles.bottomList]}>
+        <View pointerEvents="box-none" style={styles.controls}>
+          <Pressable
+            style={[styles.roundButton, floatElevation]}
+            onPress={() => void load(true)}
+            disabled={refreshing}
+            accessibilityRole="button"
+            accessibilityLabel="Refresh live positions"
+          >
+            {refreshing ? <ActivityIndicator color={colors.accent} size="small" /> : <Icon name="refresh" size={24} color={colors.accent} />}
+          </Pressable>
+          <Pressable
+            style={[styles.listToggle, floatElevation]}
+            onPress={() => setShowList((value) => !value)}
+            accessibilityRole="button"
+            accessibilityState={{ expanded: showList }}
+          >
+            <Icon name={showList ? "chevron-down" : "format-list-bulleted"} size={20} color={colors.onDark} />
+            <Text style={styles.listToggleText}>{showList ? "Hide list" : `List (${visibleMarkers.length})`}</Text>
+          </Pressable>
         </View>
-      ) : null}
 
-      {selected ? (
-        <View style={[styles.detailCard, { bottom: bottomClear + 56 }]}>
-          <Text style={styles.detailTitle}>{selected.label}</Text>
-          <Text style={styles.detailSub}>{selected.subtitle}</Text>
-          {selected.address ? <Text style={styles.detailMeta}>{selected.address}</Text> : null}
-          {selected.fixTime ? <Text style={styles.detailMeta}>Updated {selected.fixTime}</Text> : null}
-        </View>
-      ) : null}
-
-      <Pressable style={[styles.listToggle, { bottom: bottomClear + 6 }]} onPress={() => setShowList((value) => !value)}>
-        <Text style={styles.listToggleText}>{showList ? "Hide list" : `List (${visibleMarkers.length})`}</Text>
-      </Pressable>
-
-      {showList ? (
-        <View style={[styles.listPanel, { bottom: bottomClear }]}>
-          <FlatList
-            data={visibleMarkers}
-            keyExtractor={(item) => item.id}
-            keyboardShouldPersistTaps="handled"
-            renderItem={({ item }) => (
-              <Pressable style={styles.listRow} onPress={() => focusMarker(item)}>
-                <View style={[styles.statusDot, { backgroundColor: assetDotStatusColor(item.status) }]} />
-                <View style={styles.listTextWrap}>
-                  <Text style={styles.listTitle}>{item.label}</Text>
-                  <Text style={styles.listSub}>{item.subtitle}</Text>
-                </View>
+        {showList ? (
+          <View style={[styles.listPanel, floatElevation]}>
+            <FlatList
+              data={visibleMarkers}
+              keyExtractor={(item) => item.id}
+              keyboardShouldPersistTaps="handled"
+              renderItem={({ item }) => (
+                <Pressable
+                  {...pressFeedback}
+                  style={({ pressed }) => [styles.listRow, pressedStyle(pressed)]}
+                  onPress={() => {
+                    setShowList(false);
+                    focusMarker(item);
+                  }}
+                >
+                  <View style={[styles.dot, { backgroundColor: assetDotStatusColor(item.status) }]} />
+                  <View style={styles.flex}>
+                    <Text numberOfLines={1} style={styles.listTitle}>{item.label}</Text>
+                    <Text numberOfLines={1} style={styles.listSub}>{item.subtitle}</Text>
+                  </View>
+                  <Icon name="crosshairs-gps" size={20} color={colors.textFaint} />
+                </Pressable>
+              )}
+              ListEmptyComponent={
+                loading ? undefined : <EmptyState icon="map-marker-off-outline" title="No vehicles to show" text="No assets with a live GPS position." />
+              }
+            />
+          </View>
+        ) : selected ? (
+          <View style={[styles.detailCard, floatElevation]}>
+            <View style={styles.detailHead}>
+              <View style={[styles.dot, { backgroundColor: assetDotStatusColor(selected.status) }]} />
+              <Text numberOfLines={1} style={styles.detailTitle}>{selected.label}</Text>
+              <Pressable accessibilityRole="button" accessibilityLabel="Close vehicle details" hitSlop={12} onPress={() => selectAsset(null)}>
+                <Icon name="close" size={22} />
               </Pressable>
-            )}
-            ListEmptyComponent={
-              !loading ? <Text style={styles.listEmpty}>No assets with a live GPS fix.</Text> : undefined
-            }
-          />
-        </View>
-      ) : null}
+            </View>
+            <Text style={styles.detailSub}>{selected.subtitle}</Text>
+            {selected.address ? (
+              <View style={styles.detailLine}>
+                <Icon name="map-marker-outline" size={16} />
+                <Text style={styles.detailMeta}>{selected.address}</Text>
+              </View>
+            ) : null}
+            {selected.fixTime ? (
+              <View style={styles.detailLine}>
+                <Icon name="clock-outline" size={16} />
+                <Text style={styles.detailMeta}>Updated {fixTimeLabel(selected.fixTime)}</Text>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+      </View>
     </View>
   );
 }
 
+/** "16 Dec, 21:05" in the phone's own time zone; unreadable values are shown as sent. */
+function fixTimeLabel(raw: string): string {
+  const at = new Date(raw);
+  return Number.isNaN(at.getTime())
+    ? raw
+    : at.toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: "#0b1220" },
+  root: { flex: 1, backgroundColor: colors.page },
+  flex: { flex: 1, minWidth: 0 },
   map: { ...StyleSheet.absoluteFill },
-  topRow: {
-    position: "absolute",
-    left: 12,
-    right: 12,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8
-  },
-  statusBar: {
-    flex: 1,
-    flexDirection: "row",
-    backgroundColor: "rgba(232, 246, 252, 0.92)",
-    borderRadius: 20,
-    paddingHorizontal: 6,
-    paddingVertical: 6,
-    borderWidth: 1,
-    borderColor: "rgba(255, 255, 255, 0.9)",
-    shadowColor: "#0f172a",
-    shadowOpacity: 0.15,
-    shadowRadius: 10,
-    shadowOffset: { width: 0, height: 3 },
-    elevation: 6
-  },
-  statusItem: {
-    flex: 1,
-    alignItems: "center",
-    paddingVertical: 4,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: "transparent"
-  },
-  statusItemActive: { backgroundColor: "rgba(125, 211, 252, 0.35)", borderColor: "rgba(56, 189, 248, 0.55)" },
-  statusCount: {
-    minWidth: 26,
-    height: 26,
-    borderRadius: 13,
-    paddingHorizontal: 5,
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: 2,
-    borderColor: "rgba(255, 255, 255, 0.85)"
-  },
-  statusCountText: { color: "#0b1220", fontWeight: "800", fontSize: 12 },
-  statusLabel: { color: "#111827", fontSize: 11, fontWeight: "600", marginTop: 3 },
-  refreshButton: {
-    width: 44,
-    height: 44,
-    borderRadius: 14,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: "rgba(232, 246, 252, 0.95)",
-    borderWidth: 1,
-    borderColor: "rgba(255, 255, 255, 0.9)",
-    elevation: 6
-  },
-  refreshText: { color: "#1d6fd8", fontSize: 22, fontWeight: "800", lineHeight: 26 },
-  degraded: {
-    position: "absolute",
-    alignSelf: "center",
-    backgroundColor: "rgba(245, 158, 11, 0.95)",
-    borderRadius: 999,
-    paddingHorizontal: 12,
-    paddingVertical: 5
-  },
-  degradedText: { color: "#111827", fontSize: 12, fontWeight: "700" },
-  layerBar: {
-    position: "absolute",
-    left: 16,
-    right: 16,
-    maxHeight: 44
-  },
-  layerBarContent: { gap: 8, paddingRight: 8 },
+  dot: { width: 10, height: 10, borderRadius: 5 },
+  top: { position: "absolute", left: 0, right: 0 },
+  statusBar: { flexDirection: "row", marginHorizontal: GUTTER, backgroundColor: colors.surface, borderRadius: radius.card, padding: 5 },
+  statusItem: { flex: 1, minHeight: 48, alignItems: "center", justifyContent: "center", borderRadius: 14 },
+  statusItemActive: { backgroundColor: colors.accentSoft },
+  statusTop: { flexDirection: "row", alignItems: "center", gap: 6 },
+  statusCount: { color: colors.text, fontSize: 17, fontWeight: "800", fontVariant: ["tabular-nums"] },
+  statusLabel: { color: colors.textMuted, fontSize: 12, fontWeight: "600", marginTop: 1 },
+  layerBar: { flexGrow: 0, marginTop: 10 },
+  layerBarContent: { gap: 8, paddingHorizontal: GUTTER, paddingBottom: 4 },
   layerChip: {
-    backgroundColor: "rgba(232, 246, 252, 0.92)",
-    borderRadius: 999,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    backgroundColor: colors.surface,
+    borderRadius: radius.pill,
     borderWidth: 1,
-    borderColor: "rgba(255, 255, 255, 0.9)"
+    borderColor: colors.border,
+    paddingHorizontal: 14,
+    paddingVertical: 8
   },
-  layerChipActive: {
-    backgroundColor: "#1d6fd8",
-    borderColor: "#1d6fd8"
-  },
-  layerChipText: { color: "#111827", fontWeight: "600", fontSize: 12 },
-  layerChipTextActive: { color: "#ffffff" },
-  loadingOverlay: {
-    ...StyleSheet.absoluteFill,
+  layerChipActive: { backgroundColor: colors.accent, borderColor: colors.accent },
+  layerChipText: { color: colors.text, fontWeight: "600", fontSize: 13 },
+  layerChipTextActive: { color: colors.onDark },
+  notice: { marginHorizontal: GUTTER, marginTop: 8, marginBottom: 0 },
+  loadingOverlay: { ...StyleSheet.absoluteFill, alignItems: "center", justifyContent: "center" },
+  loadingCard: {
+    flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: "rgba(11, 18, 32, 0.55)"
+    gap: 12,
+    backgroundColor: colors.surface,
+    borderRadius: radius.card,
+    paddingHorizontal: 18,
+    paddingVertical: 14
   },
-  loadingText: { color: "#cbd5e1", marginTop: 12 },
-  banner: {
-    position: "absolute",
-    left: 16,
-    right: 16,
-    backgroundColor: "rgba(127, 29, 29, 0.92)",
-    borderRadius: 10,
-    padding: 10
-  },
-  bannerText: { color: "#fecaca" },
-  detailCard: {
-    position: "absolute",
-    left: 16,
-    right: 16,
-    backgroundColor: "rgba(17, 24, 39, 0.95)",
-    borderRadius: 14,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: "#1f2937"
-  },
-  detailTitle: { color: "#f8fafc", fontWeight: "700", fontSize: 16 },
-  detailSub: { color: "#cbd5e1", marginTop: 4 },
-  detailMeta: { color: "#64748b", marginTop: 4, fontSize: 12 },
+  loadingText: { color: colors.text, fontWeight: "600" },
+  bottom: { position: "absolute", left: 0, right: 0, bottom: 0, gap: 12, paddingBottom: 14, maxHeight: "55%" },
+  bottomList: { paddingBottom: 0 },
+  controls: { flexDirection: "row", justifyContent: "flex-end", alignItems: "center", gap: 10, paddingHorizontal: GUTTER },
+  roundButton: { width: 48, height: 48, borderRadius: 24, alignItems: "center", justifyContent: "center", backgroundColor: colors.surface },
   listToggle: {
-    position: "absolute",
-    right: 16,
-    backgroundColor: "#111827",
-    borderRadius: 999,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderWidth: 1,
-    borderColor: "#334155"
+    height: 48,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: colors.accent,
+    borderRadius: 24,
+    paddingHorizontal: 18
   },
-  listToggleText: { color: "#38bdf8", fontWeight: "700" },
+  listToggleText: { color: colors.onDark, fontSize: 15, fontWeight: "700" },
   listPanel: {
-    position: "absolute",
-    left: 0,
-    right: 0,
-    maxHeight: "42%",
-    backgroundColor: "#111827",
-    borderTopLeftRadius: 18,
-    borderTopRightRadius: 18,
-    borderWidth: 1,
-    borderColor: "#1f2937",
-    paddingTop: 8
+    flexShrink: 1,
+    backgroundColor: colors.surface,
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    paddingTop: 8,
+    overflow: "hidden"
   },
   listRow: {
     flexDirection: "row",
     alignItems: "center",
-    paddingHorizontal: 16,
+    gap: 12,
+    paddingHorizontal: GUTTER,
     paddingVertical: 12,
     borderBottomWidth: 1,
-    borderBottomColor: "#1f2937"
+    borderBottomColor: colors.border
   },
-  statusDot: { width: 10, height: 10, borderRadius: 5, marginRight: 12 },
-  listTextWrap: { flex: 1 },
-  listTitle: { color: "#f8fafc", fontWeight: "600" },
-  listSub: { color: "#94a3b8", marginTop: 2, fontSize: 12 },
-  listEmpty: { color: "#94a3b8", textAlign: "center", padding: 20 }
+  listTitle: { color: colors.text, fontSize: 15, fontWeight: "600" },
+  listSub: { color: colors.textMuted, marginTop: 2, fontSize: 13 },
+  detailCard: { marginHorizontal: GUTTER, backgroundColor: colors.surface, borderRadius: radius.card, padding: 16 },
+  detailHead: { flexDirection: "row", alignItems: "center", gap: 10 },
+  detailTitle: { flex: 1, color: colors.text, fontWeight: "700", fontSize: 17 },
+  detailSub: { color: colors.textMuted, marginTop: 6, fontSize: 14 },
+  detailLine: { flexDirection: "row", gap: 6, marginTop: 8 },
+  detailMeta: { flex: 1, color: colors.textMuted, fontSize: 13, lineHeight: 18 }
 });

@@ -3,6 +3,13 @@ export const API_BASE_URL = "https://api.vivitelematics.ca";
 
 export const APP_NAME = "VIVI Telematics";
 
+/** Served by the web frontend (frontend/public/privacy.html); also the Play Console privacy policy URL. */
+export const PRIVACY_POLICY_URL = "https://us.vivitelematics.ca/privacy";
+
+/** Web host whose paths open the app (Android App Links / iOS Universal Links), plus the app's own scheme. */
+export const DEEP_LINK_HOST = "us.vivitelematics.ca";
+export const DEEP_LINK_SCHEME = "vivimobile";
+
 export const SERVERS = [
   { id: "us", label: "US" },
   { id: "za", label: "ZA" },

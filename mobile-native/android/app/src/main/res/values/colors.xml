@@ -1,8 +1,8 @@
 <resources>
     <!-- VIVI accent, used to tint push notifications on Android. -->
-    <color name="notification_accent">#38BDF8</color>
+    <color name="notification_accent">#3A8210</color>
     <!-- Window background behind the JS UI, so launch never flashes white. -->
-    <color name="vivi_bg">#0B1220</color>
-    <!-- Adaptive launcher icon background (same dark as frontend/public/favicon.svg). -->
-    <color name="ic_launcher_background">#111111</color>
+    <color name="vivi_bg">#2B3646</color>
+    <!-- Adaptive launcher icon background. -->
+    <color name="ic_launcher_background">#FFFFFF</color>
 </resources>

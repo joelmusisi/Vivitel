@@ -37,6 +37,15 @@ export async function login(email: string, password: string, server: ServerId): 
   }
 }
 
+/** Asks the server to email reset instructions. It never says whether the account exists. */
+export async function requestPasswordReset(email: string): Promise<void> {
+  await apiFetch(
+    "/auth/forgot-password",
+    { method: "POST", body: JSON.stringify({ email }) },
+    { skipTenant: true, skipAuth: true }
+  );
+}
+
 export async function refreshAuthMe(tenantIdOverride?: string): Promise<AuthMeResponse | null> {
   try {
     let body = await apiFetch<AuthMeResponse>(

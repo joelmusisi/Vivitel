@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { login as apiLogin, refreshAuthMe, type AuthMeResponse } from "../api/auth";
+import { registerForPush, unregisterFromPush } from "../notifications/push";
 import { DEFAULT_SERVER, type ServerId } from "../config";
 import {
   clearSession,
@@ -24,7 +25,8 @@ type AuthContextValue = {
   signOut: () => Promise<void>;
   refresh: () => Promise<void>;
   setActiveTenant: (tenantId: string) => Promise<void>;
-  setActiveSite: (siteName: string) => Promise<void>;
+  /** Selects a site, switching to the database it lives in when that is a different one. */
+  setActiveSite: (siteName: string, siteTenantId?: string) => Promise<void>;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -127,11 +129,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [allowedTenants]
   );
 
-  const setActiveSite = useCallback(async (nextSiteName: string) => {
-    const next = String(nextSiteName ?? "").trim();
-    await setSiteName(next);
-    setSiteNameState(next);
-  }, []);
+  const setActiveSite = useCallback(
+    async (nextSiteName: string, siteTenantId?: string) => {
+      const next = String(nextSiteName ?? "").trim();
+      const nextTenant = String(siteTenantId ?? "").trim();
+      if (nextTenant && nextTenant !== tenantId) {
+        // The server refuses databases this user may not open, so check before switching.
+        const me = await refreshAuthMe(nextTenant);
+        if (!me) throw new Error("Could not open that site. You may not have access to it.");
+        await setTenantId(nextTenant);
+        setTenantIdState(nextTenant);
+      }
+      await setSiteName(next);
+      setSiteNameState(next);
+    },
+    [tenantId]
+  );
 
   const value = useMemo(
     () => ({

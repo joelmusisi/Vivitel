@@ -9,9 +9,9 @@ Steps marked **(you)** happen in your Google accounts; nothing here uploads or s
       **`https://us.vivitelematics.ca/privacy`** once the frontend is deployed, and linked from the website
       footer and the app's Profile screen. Open the URL after deploying and give it to Play Console.
       Have someone responsible for legal read it first, especially retention and the countries you operate in.
-- [ ] **Google Maps key (needed for the live map).** On Android, `react-native-maps` uses the Google Maps SDK, which
-      crashes without a key. The build now always adds the manifest entry: local builds get a placeholder so
-      nothing crashes, and `bundleRelease` stops until you provide a real key:
+- [ ] **Google Maps key (optional).** The live map draws the same tiles as Traccar, which need no key. Android's
+      map component still checks for one, so the build adds a placeholder. Test the Live map on a phone; if it
+      stays blank, add a real key:
       1. In Google Cloud Console (the Firebase project works), enable **Maps SDK for Android** and create an API key.
          Restrict it to Android apps, `com.vivitel.telematics`, with the SHA-1 of the upload key and of the Play app
          signing key. Mobile Maps SDK map loads are free of charge.
@@ -21,12 +21,10 @@ Steps marked **(you)** happen in your Google accounts; nothing here uploads or s
       put `google-services.json` in `mobile-native/android/app/` and rebuild (see README → Push).
       Without it the app works but receives no fleet alerts.
 
-## 1. Upload key and build (you, on a machine with Android Studio)
+## 1. Upload key and build
 
-This machine has JDK 17 but no Android SDK, so the `.aab` hasn't been built yet.
-
-1. Install Android Studio. In SDK Manager, add Android SDK Platform 37, Build-Tools 37.0.0 and
-   NDK 27.1.12297006. Then set `ANDROID_HOME` (usually `%LOCALAPPDATA%\Android\Sdk`).
+1. The Android SDK is at `D:\Android\Sdk` (Platform 37, Build-Tools 37.0.0, NDK 27.1.12297006).
+   Set `ANDROID_HOME` to it. On another machine, install the same components with Android Studio.
 2. `cd mobile-native && npm install`
 3. Create the upload key once (it's git-ignored and must never be committed):
    ```bash
@@ -46,8 +44,8 @@ This machine has JDK 17 but no Android SDK, so the `.aab` hasn't been built yet.
    ```bash
    cd android && ./gradlew bundleRelease
    ```
-   The output is `android/app/build/outputs/bundle/release/app-release.aab`. If the Maps key or
-   upload key is missing, the build stops and says which one. For each later upload,
+   The output is `android/app/build/outputs/bundle/release/app-release.aab`. If the upload key
+   is missing, the build stops and says so. For each later upload,
    raise the version: `./gradlew bundleRelease -PviviVersionCode=2 -PviviVersionName=1.0.1`.
 7. Install a release build on a phone before uploading it. Release builds use R8 minification and
    resource shrinking, so check sign-in, Live map, Assets and push. One way: `npx react-native run-android --mode release`.
@@ -69,12 +67,11 @@ plus `shrinkResources`, an adaptive icon, and release signing from `keystore.pro
 
 ### Store listing (Grow users → Store presence → Main store listing)
 - [ ] App name: `VIVI Mobile` (30 chars max)
-- [ ] Short description (80 chars max), e.g. *Live fleet tracking, asset status and alerts for VIVI Telematics customers.*
-- [ ] Full description (4000 chars max). Say clearly that it needs an existing VIVI Telematics account.
+- [ ] Short and full description: paste from `store/listing.md`.
 - [ ] App icon 512×512 PNG: `mobile-native/store/play-icon-512.png`
 - [ ] Feature graphic 1024×500: `mobile-native/store/feature-graphic-1024x500.png`
 - [ ] Phone screenshots: at least 2 (up to 8), 16:9 or 9:16, 320–3840 px per side. Take them from the release
-      build on a phone (Overview, Live map, Assets, Profile), using a demo account with no real customer data.
+      build on a phone (Overview, Live map, Assets, Alerts, Profile), using a demo account with no real customer data.
 - [ ] Category: *Business* (or *Maps & Navigation*). Contact email `care@vivitelematics.com`.
       Website `https://us.vivitelematics.ca`.
 
@@ -104,6 +101,7 @@ advertising. Firebase Cloud Messaging is a service provider, which Play doesn't 
 |---|---|---|---|
 | Personal info → Name, Email address, User IDs | Yes | Account management, App functionality | Login and profile from the VIVI account |
 | Location → Approximate / Precise | Yes, if you treat fleet vehicle GPS as the user's location (drivers using the app) | App functionality | Comes from the vehicle trackers, not from the phone. Answering "Yes" is the safe choice |
+| Personal info → Phone number | Yes, optional | Account management | Only if the user adds it in Profile → Personal settings |
 | Device or other IDs | Yes | App functionality (push) | FCM registration token sent to `/api/mobile/push-tokens` |
 | App activity / App info and performance | No | | Unless you add analytics or crash reporting later |
 | Messages, photos, contacts, financial, health | No | | |
@@ -122,5 +120,9 @@ advertising. Firebase Cloud Messaging is a service provider, which Play doesn't 
 - [ ] After 14 days: *Dashboard → Apply for production* and answer the questionnaire about the test.
 - [ ] Promote to Production with a staged rollout (e.g. 20%) and watch Android vitals.
 
-## 5. Each later release
+## 5. The direct-download app
+The APK on vivitel-mobile-install.pages.dev is a separate app (`com.vivitelmobile.direct`). It won't update into the
+Play version. Once the Play app is in production, point that page at the Play listing and ask users to switch.
+
+## 6. Each later release
 Increase `-PviviVersionCode`, build with `bundleRelease`, upload to internal testing, then promote.

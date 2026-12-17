@@ -1,5 +1,6 @@
 import { apiFetch } from "./client";
 import { fetchAssets, type FleetAsset } from "./fleet";
+import { assetsAtSite } from "../utils/siteScope";
 import { assetDotStatusLabel, resolveAssetDotStatus, type AssetDotStatus } from "../utils/assetStatus";
 
 export type TraccarLivePosition = {
@@ -66,7 +67,7 @@ const enrichAssetWithLive = (asset: FleetAsset, row: TraccarLiveRow | undefined)
   const fixTime = String(row.position.fixTime ?? row.position.deviceTime ?? row.lastUpdate ?? "").trim();
   const fixMs = fixTime ? Date.parse(fixTime) : Number.NaN;
   const movement =
-    typeof speedKph === "number" ? (speedKph >= 5 ? "moving" : "stationary") : undefined;
+    typeof speedKph === "number" ? (speedKph > 5 ? "moving" : "stationary") : undefined;
 
   return {
     ...asset,
@@ -79,7 +80,7 @@ const enrichAssetWithLive = (asset: FleetAsset, row: TraccarLiveRow | undefined)
   };
 };
 
-const assetLabel = (asset: FleetAsset): string =>
+export const assetLabel = (asset: FleetAsset): string =>
   String(asset.registration ?? "").trim() ||
   String(asset.assetDescription ?? "").trim() ||
   String(asset.assetId ?? asset.id ?? "").trim() ||
@@ -95,28 +96,48 @@ export async function fetchTraccarLive(): Promise<{ rows: TraccarLiveRow[]; degr
   };
 }
 
-export async function fetchLiveMapMarkers(
-  siteName = ""
-): Promise<{ markers: LiveMapMarker[]; degraded: boolean }> {
-  const [allAssets, liveResult] = await Promise.all([fetchAssets(), fetchTraccarLive()]);
-  const normalizedSite = norm(siteName);
-  const assets = normalizedSite
-    ? allAssets.filter((asset) => norm(asset.site) === normalizedSite)
-    : allAssets;
-  const liveIndex = buildLiveIndex(liveResult.rows);
+export type SiteVehicle = {
+  asset: FleetAsset;
+  /** Asset with its newest live position merged in. */
+  enriched: Record<string, unknown>;
+  live?: TraccarLiveRow;
+  status: AssetDotStatus;
+};
+
+export type SiteFleet = { vehicles: SiteVehicle[]; liveRows: TraccarLiveRow[]; degraded: boolean };
+
+/**
+ * The selected site's vehicles with their live status. Overview, Map, Assets and Alerts all use this,
+ * so they always agree on which vehicles are at a site and what each one is doing.
+ */
+export async function fetchSiteFleet(siteName: string): Promise<SiteFleet> {
+  const [allAssets, live] = await Promise.all([
+    fetchAssets(),
+    // Without the live feed, the stored last position still classifies the fleet.
+    fetchTraccarLive().catch(() => ({ rows: [] as TraccarLiveRow[], degraded: true }))
+  ]);
+  const index = buildLiveIndex(live.rows);
+  const vehicles = assetsAtSite(allAssets, siteName).map((asset) => {
+    const row = matchLiveRow(asset, index);
+    const enriched = enrichAssetWithLive(asset, row);
+    return { asset, enriched, live: row, status: resolveAssetDotStatus(enriched) };
+  });
+  return { vehicles, liveRows: live.rows, degraded: live.degraded };
+}
+
+export function toLiveMapMarkers(vehicles: SiteVehicle[]): LiveMapMarker[] {
   const markers: LiveMapMarker[] = [];
 
-  for (const asset of assets) {
-    const enriched = enrichAssetWithLive(asset, matchLiveRow(asset, liveIndex));
+  for (const { asset, enriched, live, status } of vehicles) {
+    // Number(null) is 0, which would put a vehicle without a position in the sea off Africa.
+    if (enriched.lat == null || enriched.lng == null) continue;
     const lat = Number(enriched.lat);
     const lng = Number(enriched.lng);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) continue;
 
-    const status = resolveAssetDotStatus(enriched);
     const speedKph = Number(enriched.speedKph);
     const fixTime = String(enriched.lastSeen ?? "").trim();
-    const liveRow = matchLiveRow(asset, liveIndex);
-    const address = String(liveRow?.position?.address ?? "").trim();
+    const address = String(live?.position?.address ?? "").trim();
     const parts = [assetDotStatusLabel(status)];
     if (Number.isFinite(speedKph)) parts.push(`${Math.round(speedKph)} km/h`);
     if (String(asset.site ?? "").trim()) parts.unshift(String(asset.site).trim());
@@ -135,7 +156,7 @@ export async function fetchLiveMapMarkers(
     });
   }
 
-  return { markers, degraded: liveResult.degraded };
+  return markers;
 }
 
 export function regionForMarkers(

@@ -24,15 +24,17 @@ if (keystorePropertiesFile.exists()) {
 
 // Google Maps SDK key. react-native-maps draws the live map with the Google Maps SDK on Android, which
 // crashes on start without a com.google.android.geo.API_KEY entry. Set VIVI_MAPS_API_KEY, or
-// viviMapsApiKey in android/gradle.properties or ~/.gradle/gradle.properties. Without one, local builds
-// get a placeholder (so the map opens instead of crashing) and bundleRelease stops.
+// viviMapsApiKey in android/gradle.properties or ~/.gradle/gradle.properties. Without one, builds
+// get a placeholder so the map opens instead of crashing.
 def viviMapsApiKey = System.getenv("VIVI_MAPS_API_KEY") ?: findProperty("viviMapsApiKey") ?: ""
 
-// Play bundles must have a real Maps key and the upload key; fail early instead of shipping a broken bundle.
+// Play bundles must be signed with the upload key; fail early instead of building one Play rejects.
 gradle.taskGraph.whenReady { graph ->
-    if (!graph.allTasks.any { it.name.startsWith("bundleRelease") }) return
+    if (!graph.allTasks.any { it.name == "bundleRelease" }) return
     def missing = []
-    if (!viviMapsApiKey) missing << "VIVI_MAPS_API_KEY (or viviMapsApiKey)"
+    // The live map draws the same keyless tiles as Traccar, so a Maps key is optional. The SDK still checks it
+    // when the map opens: test the Live map on a phone before releasing without one.
+    if (!viviMapsApiKey) logger.warn("No viviMapsApiKey set: building with the placeholder Maps key.")
     if (!keystoreProperties["storeFile"]) missing << "upload key (android/keystore.properties or VIVI_UPLOAD_*)"
     if (missing) throw new GradleException("bundleRelease needs: " + missing.join(", ") + ". See mobile-native/PLAY_STORE_CHECKLIST.md.")
 }
@@ -123,8 +125,9 @@ android {
         applicationId "com.vivitel.telematics"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 2
-        versionName "1.1"
+        versionCode viviVersionCode
+        versionName viviVersionName
+        manifestPlaceholders = [mapsApiKey: viviMapsApiKey ?: "MAPS_API_KEY_NOT_SET"]
     }
     signingConfigs {
         debug {
@@ -132,6 +135,14 @@ android {
             storePassword 'android'
             keyAlias 'androiddebugkey'
             keyPassword 'android'
+        }
+        if (keystoreProperties["storeFile"]) {
+            release {
+                storeFile rootProject.file(keystoreProperties["storeFile"])
+                storePassword keystoreProperties["storePassword"]
+                keyAlias keystoreProperties["keyAlias"]
+                keyPassword keystoreProperties["keyPassword"]
+            }
         }
         direct {
             def keyFile = System.getenv("VIVI_DIRECT_KEYSTORE")
@@ -150,9 +161,9 @@ android {
         }
         release {
             manifestPlaceholders = [usesCleartextTraffic: "false"]
-            // Caution! In production, you need to generate your own keystore file.
-            // see https://reactnative.dev/docs/signed-apk-android.
-            signingConfig signingConfigs.debug
+            // Signed with the Play upload key when it is configured; otherwise the debug key, which
+            // Google Play rejects (and bundleRelease refuses to build).
+            signingConfig keystoreProperties["storeFile"] ? signingConfigs.release : signingConfigs.debug
             minifyEnabled enableProguardInReleaseBuilds
             shrinkResources enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"

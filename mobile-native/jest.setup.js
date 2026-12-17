@@ -19,11 +19,3 @@ jest.mock('@react-native-firebase/messaging', () => {
     setBackgroundMessageHandler: jest.fn(),
   };
 });
-
-jest.mock('react-native-maps', () => {
-  const React = require('react');
-  const { View } = require('react-native');
-  const MapView = React.forwardRef((props, ref) => React.createElement(View, props));
-  const Stub = props => React.createElement(View, props);
-  return { __esModule: true, default: MapView, Marker: Stub, UrlTile: Stub, PROVIDER_DEFAULT: undefined };
-});

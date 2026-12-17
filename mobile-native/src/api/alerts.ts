@@ -1,6 +1,6 @@
 import { apiFetch } from "./client";
-import { fetchAssets, type FleetAsset } from "./fleet";
-import { fetchTraccarLive, type TraccarLiveRow } from "./liveTracking";
+import type { FleetAsset } from "./fleet";
+import { assetLabel, fetchSiteFleet } from "./liveTracking";
 
 type TraccarEvent = {
   id?: string | number;
@@ -23,17 +23,6 @@ export type AlertDayGroup = {
   dayLabel: string;
   alerts: FleetAlert[];
 };
-
-const normalize = (value: unknown) => String(value ?? "").trim().toLowerCase();
-
-function assetLabel(asset: FleetAsset): string {
-  return (
-    String(asset.registration ?? "").trim() ||
-    String(asset.assetDescription ?? "").trim() ||
-    String(asset.assetId ?? asset.id ?? "").trim() ||
-    "Unknown asset"
-  );
-}
 
 function toEventLabel(event: TraccarEvent): string {
   const rawType = String(event.type ?? "").trim();
@@ -64,25 +53,6 @@ function unwrapEvents(body: unknown): TraccarEvent[] {
   return [];
 }
 
-function matchAsset(
-  row: TraccarLiveRow,
-  assets: FleetAsset[],
-  byDeviceId: Map<string, FleetAsset>
-): FleetAsset | undefined {
-  const deviceId = String(row.deviceId ?? "").trim();
-  const direct = byDeviceId.get(deviceId);
-  if (direct) return direct;
-  const imei = normalize(row.imei);
-  if (imei) {
-    const byImei = assets.find((asset) => normalize(asset.imei) === imei);
-    if (byImei) return byImei;
-  }
-  const name = normalize(row.name);
-  return assets.find(
-    (asset) => name && [asset.registration, asset.assetDescription].some((value) => normalize(value) === name)
-  );
-}
-
 const localIsoDay = (date: Date) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 
@@ -98,27 +68,15 @@ export async function fetchRecentAlertGroups(
   days = 7,
   siteName = ""
 ): Promise<{ hasDevices: boolean; degraded: boolean; groups: AlertDayGroup[] }> {
-  const [allAssets, liveResult] = await Promise.all([fetchAssets(), fetchTraccarLive()]);
-  const normalizedSite = normalize(siteName);
-  const assets = normalizedSite
-    ? allAssets.filter((asset) => normalize(asset.site) === normalizedSite)
-    : allAssets;
-  const assetByDeviceId = new Map<string, FleetAsset>();
-  for (const asset of assets) {
-    for (const id of [asset.traccarDeviceId, asset.deviceId]) {
-      const key = String(id ?? "").trim();
-      if (key) assetByDeviceId.set(key, asset);
-    }
-  }
-
+  const fleet = await fetchSiteFleet(siteName);
   const deviceAssets = new Map<string, FleetAsset>();
-  for (const row of liveResult.rows) {
-    const asset = matchAsset(row, assets, assetByDeviceId);
-    if (asset && row.deviceId != null) deviceAssets.set(String(row.deviceId), asset);
+  for (const { asset, live } of fleet.vehicles) {
+    const deviceId = String(live?.deviceId ?? asset.traccarDeviceId ?? "").trim();
+    if (deviceId) deviceAssets.set(deviceId, asset);
   }
   const deviceIds = [...deviceAssets.keys()];
   if (deviceIds.length === 0) {
-    return { hasDevices: false, degraded: liveResult.degraded, groups: [] };
+    return { hasDevices: false, degraded: fleet.degraded, groups: [] };
   }
 
   const to = new Date();
@@ -160,5 +118,5 @@ export async function fetchRecentAlertGroups(
       dayLabel: dayLabel(dayKey),
       alerts: alerts.sort((a, b) => b.atMs - a.atMs)
     }));
-  return { hasDevices: true, degraded: liveResult.degraded, groups };
+  return { hasDevices: true, degraded: fleet.degraded, groups };
 }

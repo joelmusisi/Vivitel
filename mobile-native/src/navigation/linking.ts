@@ -1,5 +1,6 @@
 import type { LinkingOptions } from "@react-navigation/native";
 import { DEEP_LINK_HOST, DEEP_LINK_SCHEME } from "../config";
+import type { RootStackParamList } from "./types";
 
 /**
  * Deep links into VIVI Mobile.
@@ -10,16 +11,21 @@ import { DEEP_LINK_HOST, DEEP_LINK_SCHEME } from "../config";
  *   paths are claimed by the OS (AndroidManifest.xml intent filters and the hosted
  *   apple-app-site-association file); every other web path keeps opening in the browser.
  */
-export const linking: LinkingOptions<{}> = {
+export const linking: LinkingOptions<RootStackParamList> = {
   prefixes: [`${DEEP_LINK_SCHEME}://`, `https://${DEEP_LINK_HOST}`],
   config: {
     screens: {
       Main: {
         screens: {
-          Home: { path: "home", alias: ["mobile"] },
-          Map: { path: "map", alias: ["Track/tracking/live"] },
-          Assets: { path: "assets", alias: ["Track/fleet/assets"] },
-          Profile: { path: "profile", alias: ["mobile/profile"] }
+          MainTabs: {
+            screens: {
+              Home: { path: "home", alias: ["mobile"] },
+              Map: { path: "map", alias: ["Track/tracking/live"] },
+              Assets: { path: "assets", alias: ["Track/fleet/assets"] },
+              Alerts: "alerts",
+              Profile: { path: "profile", alias: ["mobile/profile"] }
+            }
+          }
         }
       },
       Login: "login"
@@ -30,6 +36,6 @@ export const linking: LinkingOptions<{}> = {
 /** Path for a push payload's `screen` field (e.g. "map") — reuses the linking table. */
 export function deepLinkForScreen(screen: string): string | null {
   const key = String(screen ?? "").trim().toLowerCase();
-  const known = ["home", "map", "assets", "profile"];
+  const known = ["home", "map", "assets", "alerts", "profile"];
   return known.includes(key) ? `${DEEP_LINK_SCHEME}://${key}` : null;
 }

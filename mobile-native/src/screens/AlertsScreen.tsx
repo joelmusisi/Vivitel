@@ -1,111 +1,70 @@
-import React, { useCallback, useEffect, useState } from "react";
-import {
-  ActivityIndicator,
-  RefreshControl,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View
-} from "react-native";
-import { fetchRecentAlertGroups, type AlertDayGroup } from "../api/alerts";
-import { useAuth } from "../context/AuthContext";
+import React from "react";
+import { RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
+import { fetchRecentAlertGroups, type FleetAlert } from "../api/alerts";
+import { EmptyState, IconTile, Loading, Notice, type IconName } from "../components/ui";
+import { useSiteData } from "../hooks/useSiteData";
+import { cardElevation, colors, GUTTER, radius } from "../theme/platform";
 
 const timeLabel = (atMs: number) =>
-  new Date(atMs).toLocaleString(undefined, {
-    day: "numeric",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit"
-  });
+  new Date(atMs).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 
-const severityColor = {
-  info: "#38bdf8",
-  warning: "#f59e0b",
-  critical: "#ef4444"
-} as const;
+const SEVERITY: Record<FleetAlert["severity"], { icon: IconName; color: string; tint: string }> = {
+  info: { icon: "information-outline", color: colors.info, tint: colors.infoSoft },
+  warning: { icon: "alert-outline", color: colors.warning, tint: colors.warningSoft },
+  critical: { icon: "alert-octagon-outline", color: colors.danger, tint: colors.dangerSoft }
+};
+
+const fetchLastWeek = (siteName: string) => fetchRecentAlertGroups(7, siteName);
 
 export default function AlertsScreen() {
-  const { siteName, tenantId } = useAuth();
-  const [groups, setGroups] = useState<AlertDayGroup[]>([]);
-  const [hasDevices, setHasDevices] = useState(true);
-  const [degraded, setDegraded] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState("");
-
-  const load = useCallback(async (isRefresh = false) => {
-    if (isRefresh) setRefreshing(true);
-    else setLoading(true);
-    setError("");
-    try {
-      const result = await fetchRecentAlertGroups(7, siteName);
-      setGroups(result.groups);
-      setHasDevices(result.hasDevices);
-      setDegraded(result.degraded);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Could not load vehicle alerts.");
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, [siteName]);
-
-  useEffect(() => {
-    void load();
-    const timer = setInterval(() => void load(true), 60000);
-    return () => clearInterval(timer);
-  }, [load, tenantId]);
-
+  const { data, loading, refreshing, error, reload } = useSiteData(fetchLastWeek, "Could not load vehicle alerts.", 60_000);
+  const groups = data?.groups ?? [];
   const total = groups.reduce((sum, group) => sum + group.alerts.length, 0);
+
+  const firstLoad = loading && !data;
 
   return (
     <ScrollView
       style={styles.root}
       contentContainerStyle={styles.content}
       refreshControl={
-        <RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} tintColor="#38bdf8" />
+        <RefreshControl refreshing={refreshing} onRefresh={() => void reload()} tintColor={colors.accent} colors={[colors.accent]} />
       }
     >
-      <Text style={styles.title}>Alerts</Text>
       <Text style={styles.subtitle}>
-        {siteName || "All sites"} · last 7 days · {loading ? "…" : `${total} event${total === 1 ? "" : "s"}`}
+        Last 7 days{!data ? "" : ` · ${total} event${total === 1 ? "" : "s"}`}
       </Text>
 
-      {loading && groups.length === 0 ? (
-        <View style={styles.center}>
-          <ActivityIndicator color="#38bdf8" />
-          <Text style={styles.muted}>Loading vehicle alerts…</Text>
-        </View>
-      ) : null}
-      {error ? <Text style={styles.error}>{error}</Text> : null}
-      {degraded ? <Text style={styles.notice}>Some live tracker data may be delayed.</Text> : null}
+      {firstLoad ? <Loading label="Loading vehicle alerts…" /> : null}
+      {error ? <Notice kind="error">{error}</Notice> : null}
+      {data?.degraded ? <Notice kind="warning">Some live tracker data may be delayed.</Notice> : null}
 
-      {!loading && !error && !hasDevices ? (
-        <View style={styles.emptyCard}>
-          <Text style={styles.emptyTitle}>No live vehicles found</Text>
-          <Text style={styles.muted}>There are no connected trackers for this site to check.</Text>
-        </View>
-      ) : null}
-      {!loading && !error && hasDevices && groups.length === 0 ? (
-        <View style={styles.emptyCard}>
-          <Text style={styles.emptyTitle}>All clear</Text>
-          <Text style={styles.muted}>No vehicle events were recorded in the last 7 days.</Text>
-        </View>
+      {data && !error && groups.length === 0 ? (
+        data.hasDevices ? (
+          <EmptyState icon="bell-check-outline" title="All clear" text="No vehicle events were recorded in the last 7 days." />
+        ) : (
+          <EmptyState icon="access-point-off" title="No live vehicles" text="There are no connected trackers for this site." />
+        )
       ) : null}
 
       {groups.map((group) => (
         <View key={group.dayKey} style={styles.group}>
-          <Text style={styles.day}>{group.dayLabel}</Text>
-          {group.alerts.map((alert) => (
-            <View key={alert.id} style={styles.card}>
-              <View style={[styles.dot, { backgroundColor: severityColor[alert.severity] }]} />
-              <View style={styles.alertBody}>
-                <Text style={styles.alertTitle}>{alert.label}</Text>
-                <Text style={styles.alertMeta}>{alert.asset}</Text>
-                <Text style={styles.alertMeta}>{timeLabel(alert.atMs)}</Text>
-              </View>
-            </View>
-          ))}
+          <Text accessibilityRole="header" style={styles.day}>{group.dayLabel}</Text>
+          <View style={[styles.card, cardElevation]}>
+            {group.alerts.map((alert, index) => {
+              const look = SEVERITY[alert.severity];
+              return (
+                <View key={alert.id} style={[styles.row, index > 0 && styles.divider]}>
+                  <IconTile name={look.icon} color={look.color} tint={look.tint} />
+                  <View style={styles.rowText}>
+                    <Text numberOfLines={2} style={styles.rowTitle}>{alert.label}</Text>
+                    <Text numberOfLines={1} style={styles.rowSub}>{alert.asset}</Text>
+                  </View>
+                  <Text style={styles.time}>{timeLabel(alert.atMs)}</Text>
+                </View>
+              );
+            })}
+          </View>
         </View>
       ))}
     </ScrollView>
@@ -113,43 +72,16 @@ export default function AlertsScreen() {
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: "#0b1220" },
-  content: { padding: 20, paddingBottom: 36 },
-  title: { color: "#f8fafc", fontSize: 24, fontWeight: "700" },
-  subtitle: { color: "#94a3b8", marginTop: 4, marginBottom: 18 },
-  center: { alignItems: "center", gap: 10, padding: 28 },
-  muted: { color: "#94a3b8", lineHeight: 20 },
-  error: { color: "#f87171", marginBottom: 14 },
-  notice: {
-    color: "#fbbf24",
-    backgroundColor: "#422006",
-    borderRadius: 10,
-    padding: 12,
-    marginBottom: 14
-  },
-  emptyCard: {
-    backgroundColor: "#111827",
-    borderWidth: 1,
-    borderColor: "#1f2937",
-    borderRadius: 14,
-    padding: 18,
-    gap: 6
-  },
-  emptyTitle: { color: "#f8fafc", fontWeight: "700", fontSize: 16 },
+  root: { flex: 1, backgroundColor: colors.page },
+  content: { padding: GUTTER, paddingBottom: 28 },
+  subtitle: { color: colors.textMuted, fontSize: 14, marginBottom: 14 },
   group: { marginBottom: 20 },
-  day: { color: "#94a3b8", fontSize: 13, fontWeight: "700", marginBottom: 8 },
-  card: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    backgroundColor: "#111827",
-    borderRadius: 12,
-    padding: 14,
-    marginBottom: 8,
-    borderWidth: 1,
-    borderColor: "#1f2937"
-  },
-  dot: { width: 10, height: 10, borderRadius: 5, marginTop: 5, marginRight: 12 },
-  alertBody: { flex: 1 },
-  alertTitle: { color: "#f8fafc", fontWeight: "600" },
-  alertMeta: { color: "#94a3b8", marginTop: 4, fontSize: 12 }
+  day: { color: colors.text, fontSize: 15, fontWeight: "700", marginBottom: 8 },
+  card: { backgroundColor: colors.surface, borderRadius: radius.card },
+  row: { flexDirection: "row", alignItems: "center", gap: 12, padding: 14 },
+  divider: { borderTopWidth: 1, borderTopColor: colors.border },
+  rowText: { flex: 1, minWidth: 0 },
+  rowTitle: { color: colors.text, fontSize: 15, fontWeight: "600" },
+  rowSub: { color: colors.textMuted, fontSize: 13, marginTop: 2 },
+  time: { color: colors.textMuted, fontSize: 13, fontVariant: ["tabular-nums"] }
 });

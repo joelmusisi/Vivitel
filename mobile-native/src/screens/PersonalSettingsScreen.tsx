@@ -1,14 +1,9 @@
 import React, { useCallback, useEffect, useState } from "react";
-import {
-  ActivityIndicator,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View
-} from "react-native";
+import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { fetchUserProfile, updateUserProfile, type UserProfile } from "../api/profile";
+import { Button, Card, Field, FieldLabel, Loading, Notice, SectionTitle } from "../components/ui";
+import { colors, GUTTER, radius } from "../theme/platform";
 
 type SettingsDraft = {
   firstName: string;
@@ -47,6 +42,7 @@ function draftFromProfile(profile: UserProfile): SettingsDraft {
 }
 
 export default function PersonalSettingsScreen() {
+  const insets = useSafeAreaInsets();
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [draft, setDraft] = useState(emptyDraft);
   const [loading, setLoading] = useState(true);
@@ -151,13 +147,11 @@ export default function PersonalSettingsScreen() {
     } = {}
   ) => (
     <View style={styles.field} key={label}>
-      <Text style={styles.label}>{label}</Text>
-      <TextInput
-        style={styles.input}
+      <FieldLabel>{label}</FieldLabel>
+      <Field
+        accessibilityLabel={label}
         value={value}
         onChangeText={onChangeText}
-        placeholder={label}
-        placeholderTextColor="#64748b"
         autoCapitalize={options.autoCapitalize ?? "sentences"}
         keyboardType={options.keyboardType ?? "default"}
         secureTextEntry={options.secureTextEntry}
@@ -167,29 +161,32 @@ export default function PersonalSettingsScreen() {
 
   if (loading) {
     return (
-      <View style={styles.center}>
-        <ActivityIndicator color="#38bdf8" />
-        <Text style={styles.muted}>Loading settings…</Text>
+      <View style={styles.root}>
+        <Loading label="Loading settings…" />
       </View>
     );
   }
 
   return (
-    <ScrollView style={styles.root} contentContainerStyle={styles.content}>
-      {error ? <Text style={styles.error}>{error}</Text> : null}
-      {message ? <Text style={styles.success}>{message}</Text> : null}
+    <KeyboardAvoidingView style={styles.root} behavior="padding">
+    <ScrollView
+      contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 28 }]}
+      keyboardShouldPersistTaps="handled"
+    >
+      {error ? <Notice kind="error">{error}</Notice> : null}
+      {message ? <Notice kind="success">{message}</Notice> : null}
 
-      <View style={styles.card}>
-        <Text style={styles.sectionTitle}>Personal details</Text>
+      <Card>
+        <SectionTitle>Personal details</SectionTitle>
         <Text style={styles.email}>{profile?.email || "Email unavailable"}</Text>
         {textField("First name", draft.firstName, (firstName) => patch({ firstName }))}
         {textField("Last name", draft.lastName, (lastName) => patch({ lastName }))}
         {textField("Phone", draft.phone, (phone) => patch({ phone }), { keyboardType: "phone-pad" })}
         {textField("Country", draft.country, (country) => patch({ country }))}
-      </View>
+      </Card>
 
-      <View style={styles.card}>
-        <Text style={styles.sectionTitle}>Regional preferences</Text>
+      <Card>
+        <SectionTitle>Regional preferences</SectionTitle>
         {textField("Language code", draft.language, (language) => patch({ language }), {
           autoCapitalize: "none"
         })}
@@ -199,12 +196,14 @@ export default function PersonalSettingsScreen() {
         {textField("Regional format", draft.format, (format) => patch({ format }), {
           autoCapitalize: "none"
         })}
-        <Text style={styles.label}>Measurement units</Text>
+        <FieldLabel>Measurement units</FieldLabel>
         <View style={styles.choiceRow}>
           {(["metric", "imperial"] as const).map((units) => (
             <Pressable
               key={units}
               style={[styles.choice, draft.measurementUnits === units && styles.choiceActive]}
+              accessibilityRole="radio"
+              accessibilityState={{ checked: draft.measurementUnits === units }}
               onPress={() => patch({ measurementUnits: units })}
             >
               <Text style={[styles.choiceText, draft.measurementUnits === units && styles.choiceTextActive]}>
@@ -213,14 +212,12 @@ export default function PersonalSettingsScreen() {
             </Pressable>
           ))}
         </View>
-        <Pressable style={styles.button} onPress={() => void save()} disabled={saving}>
-          {saving ? <ActivityIndicator color="#0f172a" /> : <Text style={styles.buttonText}>Save settings</Text>}
-        </Pressable>
-      </View>
+        <Button title="Save settings" busy={saving} onPress={() => void save()} />
+      </Card>
 
       {profile?.canChangePassword ? (
-        <View style={styles.card}>
-          <Text style={styles.sectionTitle}>Change password</Text>
+        <Card>
+          <SectionTitle>Change password</SectionTitle>
           {textField("Current password", currentPassword, setCurrentPassword, {
             autoCapitalize: "none",
             secureTextEntry: true
@@ -233,85 +230,22 @@ export default function PersonalSettingsScreen() {
             autoCapitalize: "none",
             secureTextEntry: true
           })}
-          <Pressable
-            style={[styles.button, styles.secondaryButton]}
-            onPress={() => void savePassword()}
-            disabled={passwordSaving}
-          >
-            {passwordSaving ? (
-              <ActivityIndicator color="#38bdf8" />
-            ) : (
-              <Text style={[styles.buttonText, styles.secondaryButtonText]}>Update password</Text>
-            )}
-          </Pressable>
-        </View>
+          <Button title="Update password" variant="secondary" busy={passwordSaving} onPress={() => void savePassword()} />
+        </Card>
       ) : null}
     </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: "#0b1220" },
-  content: { padding: 18, paddingBottom: 36 },
-  center: {
-    flex: 1,
-    backgroundColor: "#0b1220",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 10
-  },
-  muted: { color: "#94a3b8" },
-  error: { color: "#f87171", marginBottom: 12 },
-  success: {
-    color: "#86efac",
-    backgroundColor: "#052e16",
-    borderRadius: 10,
-    padding: 12,
-    marginBottom: 12
-  },
-  card: {
-    backgroundColor: "#111827",
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: "#1f2937",
-    padding: 16,
-    marginBottom: 14
-  },
-  sectionTitle: { color: "#f8fafc", fontSize: 17, fontWeight: "700", marginBottom: 8 },
-  email: { color: "#94a3b8", marginBottom: 16 },
-  field: { marginBottom: 12 },
-  label: { color: "#cbd5e1", fontSize: 13, fontWeight: "600", marginBottom: 6 },
-  input: {
-    color: "#f8fafc",
-    backgroundColor: "#0b1220",
-    borderWidth: 1,
-    borderColor: "#334155",
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 11
-  },
-  choiceRow: { flexDirection: "row", gap: 8, marginTop: 2, marginBottom: 14 },
-  choice: {
-    flex: 1,
-    alignItems: "center",
-    borderWidth: 1,
-    borderColor: "#334155",
-    borderRadius: 10,
-    paddingVertical: 11
-  },
-  choiceActive: { borderColor: "#38bdf8", backgroundColor: "#082f49" },
-  choiceText: { color: "#94a3b8", fontWeight: "600" },
-  choiceTextActive: { color: "#7dd3fc" },
-  button: {
-    alignItems: "center",
-    justifyContent: "center",
-    minHeight: 46,
-    backgroundColor: "#38bdf8",
-    borderRadius: 10,
-    paddingHorizontal: 14,
-    marginTop: 2
-  },
-  buttonText: { color: "#0f172a", fontWeight: "700" },
-  secondaryButton: { backgroundColor: "transparent", borderWidth: 1, borderColor: "#334155" },
-  secondaryButtonText: { color: "#38bdf8" }
+  root: { flex: 1, backgroundColor: colors.page },
+  content: { padding: GUTTER },
+  email: { color: colors.textMuted, marginTop: -6, marginBottom: 16 },
+  field: { marginBottom: 14 },
+  choiceRow: { flexDirection: "row", backgroundColor: colors.field, borderRadius: radius.field, padding: 4, marginBottom: 18 },
+  choice: { flex: 1, minHeight: 42, alignItems: "center", justifyContent: "center", borderRadius: 11 },
+  choiceActive: { backgroundColor: colors.accent },
+  choiceText: { color: colors.textMuted, fontWeight: "600" },
+  choiceTextActive: { color: colors.onDark }
 });

@@ -1,148 +1,135 @@
-import React, { useCallback, useEffect, useState } from "react";
-import {
-  ActivityIndicator,
-  Pressable,
-  RefreshControl,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View
-} from "react-native";
-import { fetchAssets, summarizeFleetStatus, type HomeStatusCounts } from "../api/fleet";
-import { useAuth } from "../context/AuthContext";
+import React from "react";
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useNavigation } from "@react-navigation/native";
+import type { BottomTabNavigationProp } from "@react-navigation/bottom-tabs";
+import { fetchSiteFleet } from "../api/liveTracking";
+import { Card, Icon, IconTile, Loading, Notice, SectionTitle, type IconName } from "../components/ui";
+import { useSiteData } from "../hooks/useSiteData";
+import type { MainTabParamList } from "../navigation/types";
+import { cardElevation, colors, GUTTER, pressedStyle, pressFeedback, radius } from "../theme/platform";
+import { FLEET_STATUS, fleetStatusOf } from "../utils/assetStatus";
 
-const EMPTY_COUNTS: HomeStatusCounts = { moving: 0, stopped: 0, idle: 0, offline: 0 };
+const STATUS_KEYS = ["moving", "stopped", "idle", "offline"] as const;
 
-const SLICES: Array<{ key: keyof HomeStatusCounts; label: string; color: string }> = [
-  { key: "moving", label: "Moving", color: "#22c55e" },
-  { key: "stopped", label: "Stopped", color: "#ef4444" },
-  { key: "idle", label: "Idle", color: "#f59e0b" },
-  { key: "offline", label: "Offline", color: "#64748b" }
+const SHORTCUTS: Array<{ tab: "Map" | "Assets" | "Alerts"; icon: IconName; title: string; text: string }> = [
+  { tab: "Map", icon: "map-marker-radius", title: "Live map", text: "See where your vehicles are" },
+  { tab: "Assets", icon: "truck", title: "Assets", text: "Search vehicles and equipment" },
+  { tab: "Alerts", icon: "bell", title: "Alerts", text: "Events from the last 7 days" }
 ];
 
 const todayLabel = () =>
-  new Date().toLocaleDateString("en-GB", {
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-    year: "numeric"
-  });
+  new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 
 export default function HomeScreen() {
-  const { siteName, tenantId } = useAuth();
-  const [counts, setCounts] = useState<HomeStatusCounts>(EMPTY_COUNTS);
-  const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState("");
-
-  const load = useCallback(async (isRefresh = false) => {
-    if (isRefresh) setRefreshing(true);
-    else setLoading(true);
-    setError("");
-    try {
-      const allAssets = await fetchAssets();
-      const assets = siteName
-        ? allAssets.filter((asset) => String(asset.site ?? "").trim().toLowerCase() === siteName.toLowerCase())
-        : allAssets;
-      const summary = summarizeFleetStatus(assets);
-      setCounts(summary.counts);
-      setTotal(summary.total);
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : "Could not load fleet status.";
-      setError(message);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, [siteName]);
-
-  useEffect(() => {
-    void load();
-    const timer = setInterval(() => void load(true), 60000);
-    return () => clearInterval(timer);
-  }, [load, tenantId]);
+  const navigation = useNavigation<BottomTabNavigationProp<MainTabParamList>>();
+  const { data, loading, refreshing, error, reload } = useSiteData(fetchSiteFleet, "Could not load fleet status.", 60_000);
+  const vehicles = data?.vehicles ?? [];
+  const total = vehicles.length;
+  const counts = { moving: 0, stopped: 0, idle: 0, offline: 0 };
+  for (const vehicle of vehicles) counts[fleetStatusOf(vehicle.status)] += 1;
 
   return (
     <ScrollView
       style={styles.root}
       contentContainerStyle={styles.content}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} tintColor="#38bdf8" colors={["#38bdf8"]} progressBackgroundColor="#111827" />}
+      refreshControl={
+        <RefreshControl refreshing={refreshing} onRefresh={() => void reload()} tintColor={colors.accent} colors={[colors.accent]} />
+      }
     >
       <Text style={styles.date}>{todayLabel()}</Text>
-      <Text style={styles.title}>{siteName || "Fleet overview"}</Text>
+      {error ? <Notice kind="error">{error}</Notice> : null}
 
-      {loading && total === 0 ? (
-        <View style={styles.center}>
-          <ActivityIndicator color="#38bdf8" />
-          <Text style={styles.muted}>Loading fleet status…</Text>
-        </View>
-      ) : null}
+      {data?.degraded && !error ? <Notice kind="warning">Live positions are delayed. Showing the last known status.</Notice> : null}
 
-      {error ? <Text style={styles.error}>{error}</Text> : null}
-
-      <View style={[styles.card, cardElevation]}>
-        <Text style={styles.cardTitle}>Vehicles</Text>
-        <Text style={styles.total}>{total}</Text>
-        <View style={styles.rows}>
-          {SLICES.map((slice) => {
-            const value = counts[slice.key];
-            const pct = total === 0 ? 0 : Math.round((value / total) * 100);
-            return (
-              <View key={slice.key} style={styles.row}>
-                <View style={[styles.dot, { backgroundColor: slice.color }]} />
-                <Text style={styles.rowLabel}>{slice.label}</Text>
-                <Text style={styles.rowValue}>
-                  {value} ({pct}%)
-                </Text>
+      {!data ? (
+        loading ? <Loading label="Loading fleet status…" /> : null
+      ) : (
+        <>
+          <Card>
+            <View style={styles.totalRow}>
+              <View>
+                <Text style={styles.total}>{total}</Text>
+                <Text style={styles.totalLabel}>{total === 1 ? "Vehicle" : "Vehicles"}</Text>
               </View>
-            );
-          })}
-        </View>
-      </View>
+              <IconTile name="truck-outline" />
+            </View>
+            <View style={styles.bar}>
+              {STATUS_KEYS.map((key) =>
+                counts[key] > 0 ? <View key={key} style={{ flex: counts[key], backgroundColor: FLEET_STATUS[key].color }} /> : null
+              )}
+            </View>
+          </Card>
 
-      <Pressable
-        {...pressFeedback}
-        style={({ pressed }) => [styles.refreshButton, pressedStyle(pressed)]}
-        onPress={() => void load(true)}
-      >
-        <Text style={styles.refreshText}>Refresh now</Text>
-      </Pressable>
+          <View style={styles.grid}>
+            {STATUS_KEYS.map((key) => {
+              const status = FLEET_STATUS[key];
+              const percent = total === 0 ? 0 : Math.round((counts[key] / total) * 100);
+              return (
+                <View
+                  key={key}
+                  accessible
+                  accessibilityLabel={`${status.label}: ${counts[key]}, ${percent} percent`}
+                  style={[styles.stat, cardElevation]}
+                >
+                  <View style={styles.statHead}>
+                    <View style={[styles.dot, { backgroundColor: status.color }]} />
+                    <Text style={styles.statLabel}>{status.label}</Text>
+                  </View>
+                  <View style={styles.statValues}>
+                    <Text style={styles.statValue}>{counts[key]}</Text>
+                    <Text style={styles.statPercent}>{percent}%</Text>
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+        </>
+      )}
+
+      <SectionTitle>Quick access</SectionTitle>
+      <View style={[styles.shortcuts, cardElevation]}>
+        {SHORTCUTS.map((item, index) => (
+          <Pressable
+            key={item.tab}
+            accessibilityRole="button"
+            accessibilityLabel={item.title}
+            {...pressFeedback}
+            style={({ pressed }) => [styles.shortcut, index > 0 && styles.divider, pressedStyle(pressed)]}
+            onPress={() => navigation.navigate(item.tab)}
+          >
+            <IconTile name={item.icon} />
+            <View style={styles.flex}>
+              <Text style={styles.shortcutTitle}>{item.title}</Text>
+              <Text style={styles.shortcutText}>{item.text}</Text>
+            </View>
+            <Icon name="chevron-right" color={colors.textFaint} />
+          </Pressable>
+        ))}
+      </View>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: "#0b1220" },
-  content: { padding: 20, paddingBottom: 32 },
-  date: { color: "#64748b", marginBottom: 4 },
-  title: { color: "#f8fafc", fontSize: 24, fontWeight: "700", marginBottom: 20 },
-  center: { alignItems: "center", gap: 10, marginVertical: 24 },
-  muted: { color: "#94a3b8" },
-  error: { color: "#f87171", marginBottom: 12 },
-  card: {
-    backgroundColor: "#111827",
-    borderRadius: 16,
-    padding: 20,
-    borderWidth: 1,
-    borderColor: "#1f2937"
-  },
-  cardTitle: { color: "#94a3b8", fontSize: 13, fontWeight: "600", marginBottom: 8 },
-  total: { color: "#f8fafc", fontSize: 40, fontWeight: "700", marginBottom: 16 },
-  rows: { gap: 10 },
-  row: { flexDirection: "row", alignItems: "center" },
-  dot: { width: 10, height: 10, borderRadius: 5, marginRight: 10 },
-  rowLabel: { color: "#e2e8f0", flex: 1 },
-  rowValue: { color: "#cbd5e1", fontWeight: "600" },
-  refreshButton: {
-    marginTop: 16,
-    alignSelf: "flex-start",
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: "#334155",
-    overflow: "hidden"
-  },
-  refreshText: { color: "#38bdf8", fontWeight: "600" }
+  root: { flex: 1, backgroundColor: colors.page },
+  content: { padding: GUTTER, paddingBottom: 28 },
+  flex: { flex: 1, minWidth: 0 },
+  date: { color: colors.textMuted, fontSize: 14, marginBottom: 12 },
+  totalRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  total: { color: colors.text, fontSize: 40, lineHeight: 46, fontWeight: "800", fontVariant: ["tabular-nums"] },
+  totalLabel: { color: colors.textMuted, fontSize: 14 },
+  bar: { flexDirection: "row", gap: 2, height: 10, borderRadius: 5, overflow: "hidden", backgroundColor: colors.field, marginTop: 14 },
+  grid: { flexDirection: "row", flexWrap: "wrap", gap: 12, marginBottom: 22 },
+  stat: { flexGrow: 1, flexBasis: "45%", backgroundColor: colors.surface, borderRadius: radius.card, padding: 14 },
+  statHead: { flexDirection: "row", alignItems: "center", gap: 8 },
+  dot: { width: 10, height: 10, borderRadius: 5 },
+  statLabel: { color: colors.textMuted, fontSize: 14, fontWeight: "600" },
+  statValues: { flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", marginTop: 8 },
+  statValue: { color: colors.text, fontSize: 26, fontWeight: "800", fontVariant: ["tabular-nums"] },
+  statPercent: { color: colors.textMuted, fontSize: 14, fontVariant: ["tabular-nums"] },
+  shortcuts: { backgroundColor: colors.surface, borderRadius: radius.card },
+  shortcut: { flexDirection: "row", alignItems: "center", gap: 14, padding: 14 },
+  divider: { borderTopWidth: 1, borderTopColor: colors.border },
+  shortcutTitle: { color: colors.text, fontSize: 16, fontWeight: "600" },
+  shortcutText: { color: colors.textMuted, fontSize: 13, marginTop: 2 }
 });
