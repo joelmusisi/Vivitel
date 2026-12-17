@@ -38,7 +38,10 @@ is signed.
 The public Android download page is <https://vivitel-mobile-install.pages.dev/>.
 It links to the signed ARM64 installer hosted in Backblaze B2 for 64-bit Android
 phones. Rebuild that installer with
-`gradlew.bat assembleDirect -PreactNativeArchitectures=arm64-v8a`.
+`gradlew.bat assembleDirect -PreactNativeArchitectures=arm64-v8a -PviviVersionCode=<n> -PviviVersionName=<x.y.z>`.
+Raise the version code every time (1 was the November 2026 app, 2 is version 1.1.0); Android refuses an
+update with a lower one. The build keeps the app ID `com.vivitelmobile.direct` (set in `android/app/build.gradle`)
+so it updates the installed app instead of adding a second one.
 
 On the Windows account where the direct signing key was created, the encrypted
 password can be loaded for a build without displaying it:

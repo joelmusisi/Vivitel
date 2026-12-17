@@ -170,13 +170,22 @@ android {
         }
         direct {
             initWith release
-            applicationIdSuffix ".direct"
+            // The download-link app keeps its original ID (see androidComponents below) so it installs as an
+            // update over the copies people already have.
             manifestPlaceholders = [usesCleartextTraffic: "false"]
             minifyEnabled true
             shrinkResources true
             signingConfig signingConfigs.direct
             matchingFallbacks = ["release"]
         }
+    }
+}
+
+// The direct (download link) app has been com.vivitelmobile.direct since its first release; keep it, or Android
+// installs a second app instead of updating the existing one. The Play app stays com.vivitel.telematics.
+androidComponents {
+    onVariants(selector().withBuildType("direct")) { variant ->
+        variant.applicationId.set("com.vivitelmobile.direct")
     }
 }
 
