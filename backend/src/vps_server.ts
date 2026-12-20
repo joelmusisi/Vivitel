@@ -1003,7 +1003,7 @@ if (Database) {
   registerTraccarHistoryRoutes({
     app,
     store: traccarPositions,
-    onPosition: (position) => assetPositions.add([position]),
+    onPositions: (positions) => assetPositions.add(positions),
     requireApiKey: requireConfiguredWorkerApiKey,
     forwardKey: String(process.env.TRACCAR_FORWARD_KEY ?? "").trim(),
     resolveTripRules: createDeviceTripRulesResolver({

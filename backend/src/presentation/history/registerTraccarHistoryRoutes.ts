@@ -46,12 +46,12 @@ export function registerTraccarHistoryRoutes(deps: {
   store: TraccarPositionStore;
   requireApiKey: (req: any, res: any) => boolean;
   forwardKey: string;
-  /** Told of every live position after it is stored. */
-  onPosition?: (position: StoredTraccarPosition) => void;
+  /** Told of every position after it is stored, from Traccar's own posts and from the API's batches. */
+  onPositions?: (positions: StoredTraccarPosition[]) => void;
   /** Trip rules from the asset's device binding (arming / standing delay, ignition wiring). */
   resolveTripRules?: (tenant: string, deviceId: number, imei: string) => TripRules & { source?: string; bindingName?: string };
 }): void {
-  const { app, store, requireApiKey, forwardKey, resolveTripRules, onPosition } = deps;
+  const { app, store, requireApiKey, forwardKey, resolveTripRules, onPositions } = deps;
   // Per-process ingest counters so a silent forwarding setup can be diagnosed from /status.
   const ingest = { accepted: 0, badKey: 0, badRequest: 0, failed: 0, lastAt: null as string | null, lastReject: null as null | { at: string; reason: string; userAgent: string } };
   const reject = (reason: string, req: any) => {
@@ -76,7 +76,7 @@ export function registerTraccarHistoryRoutes(deps: {
     }
     try {
       store.insert([position]);
-      onPosition?.(position);
+      onPositions?.([position]);
       ingest.accepted += 1;
       ingest.lastAt = new Date().toISOString();
       return res.status(200).json({ ok: true });
@@ -111,6 +111,8 @@ export function registerTraccarHistoryRoutes(deps: {
     }
     try {
       const added = store.insert(parsed);
+      // Most positions arrive here, passed on by the API; vehicle records must follow them too.
+      onPositions?.(parsed);
       return res.json({ ok: true, received: points.length, added });
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: String(err?.message ?? err) });
