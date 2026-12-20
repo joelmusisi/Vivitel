@@ -4,6 +4,7 @@ import {
   applyActiveOnlyFuelParametersForSave,
   isActiveOnlyFuelNotificationDescription,
   isFuelTankComputationNotificationDescription,
+  isViviCameraAlarmNotification,
   normalizeNotificationLibraryRow,
   notificationRows,
   notificationUsesFuelTankComputation,
@@ -11,10 +12,9 @@ import {
 } from "./notificationLibrary";
 
 describe("active-only fuel library events", () => {
-  it("numbers every library row from 1 with no gaps", () => {
-    expect(notificationRows.map((row) => row.eventId)).toEqual(
-      notificationRows.map((_, index) => String(index + 1))
-    );
+  it("numbers every library row from 1 with no gaps, apart from the video events", () => {
+    const rows = notificationRows.filter((row) => !isViviCameraAlarmNotification(row.description));
+    expect(rows.map((row) => row.eventId)).toEqual(rows.map((_, index) => String(index + 1)));
   });
 
   it("includes the four default fuel events", () => {

@@ -21,7 +21,7 @@ const FUEL_REPORT_ALIASES: Record<string, string> = {
 export const FUEL_REPORT_NAMES = [
   "Comparative Fuel Report",
   "Daily Engine Hours Fuel Report",
-  "Daily Fuel Notification Consumption Report",
+  "Daily Fuel Event Consumption Report",
   "Detailed Engine Hours Fuel Report",
   "Detailed Measured Fuel Report",
   "Fuel Drop Report",
@@ -47,7 +47,7 @@ export const resolveFuelReportKind = (
   if (name === "Fuel Drop Report") return "drops";
   if (name === "Fuel Start Stop") return "start-stop";
   if (name === "Comparative Fuel Report") return "comparative";
-  if (name === "Daily Fuel Notification Consumption Report") return "fuel-notifications";
+  if (name === "Daily Fuel Event Consumption Report") return "fuel-notifications";
   if (name === "Fuel Operational Dashboard") return "dashboard";
   if (name === "Daily Engine Hours Fuel Report") return "engine-hours-daily";
   if (name === "Detailed Engine Hours Fuel Report") return "engine-hours-detail";

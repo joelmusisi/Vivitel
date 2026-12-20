@@ -1,5 +1,5 @@
 /**
- * Vivi organisation hierarchy categorisation (Mix-style patterns on Vivi data).
+ * Vivi organisation hierarchy categorisation (Vivi patterns).
  *
  * Maps existing dealer → organisation → database → site IDs into a category tree
  * with optional site-family grouping when site labels look like "Family/Site"
@@ -138,7 +138,7 @@ function sortNodes(nodes: ViviCategoryNode[]) {
 
 /**
  * Build category tree from Vivi hierarchy dealers.
- * UI labels swap dealer↔organisation; tree levels follow Mix-style nesting
+ * UI labels swap dealer↔organisation; tree levels follow Vivi nesting
  * under the operator-facing organisation root.
  */
 export function buildViviCategoryTree(

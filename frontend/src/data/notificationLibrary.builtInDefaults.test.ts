@@ -52,6 +52,8 @@ describe("Fuel drop and Fuel raise defaults", () => {
     const catalog = ensureSiteTraccarDefaultNotifications([]).items;
     const hit = resolveTraccarNotificationEvent(catalog, "fuelIncrease");
     expect(hit && catalog[Number(hit.id) - 1]?.description).toBe("Fuel raise");
+    const current = resolveTraccarNotificationEvent(catalog, "deviceFuelIncrease");
+    expect(current && catalog[Number(current.id) - 1]?.description).toBe("Fuel raise");
   });
 });
 

@@ -25,6 +25,15 @@ export function kphToKnots(kph: number): number {
   return kph / KPH_PER_KNOT;
 }
 
+/**
+ * The limit written to Traccar. Trackers send whole km/h, which Traccar keeps in rounded knots: at exactly
+ * 20 km/h it stored 10.79914 against a limit of 10.79913607 and raised an overspeed. The margin
+ * (0.002 km/h) makes "at the limit" not "over the limit".
+ */
+export function speedLimitKnots(kph: number): number {
+  return kph > 0 ? Math.ceil((kphToKnots(kph) + 0.001) * 10_000) / 10_000 : 0;
+}
+
 export function knotsToKph(knots: number): number {
   return knots * KPH_PER_KNOT;
 }

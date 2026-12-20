@@ -20,7 +20,7 @@ export const defaultReportOutputMode = (reportName: string): ReportOutputMode =>
     || normalized === "Summary Measured Fuel Report"
     || normalized === "Fuel Operational Dashboard"
     || normalized === "Daily Engine Hours Fuel Report"
-    || normalized === "Daily Fuel Notification Consumption Report"
+    || normalized === "Daily Fuel Event Consumption Report"
   ) {
     return "summary";
   }

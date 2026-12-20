@@ -1,0 +1,20 @@
+[Unit]
+Description=Vivitel daily database backup
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=20h
+StartLimitBurst=4
+
+[Service]
+Type=oneshot
+User=node
+Group=node
+EnvironmentFile=/opt/Vivitel/backend/.env.vps
+ExecStart=/opt/vivitel-backup/backup.sh
+TimeoutStartSec=1h
+Nice=10
+IOSchedulingClass=idle
+# A failed run (network, Backblaze) is tried again, up to 4 times in a day.
+Restart=on-failure
+RestartSec=30min
+

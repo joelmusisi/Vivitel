@@ -203,3 +203,20 @@ export const resolveViviFieldsFromTraccarDevice = (
     deviceModel: isDeviceSku ? traccarModel : String(device.category ?? "").trim()
   };
 };
+
+/**
+ * Traccar's Model column holds the Organisation. Returns `{ model: "" }` when the asset has no
+ * Organisation and the device's current Model is a device type (tracker SKU, or the asset's own
+ * device / model), so a value written by older syncs is cleared instead of kept.
+ */
+export const clearMisplacedTraccarModel = (
+  hierarchyFields: TraccarDeviceHierarchyFields,
+  currentModel: unknown,
+  assetDeviceTypes: unknown[]
+): { model?: string } => {
+  if (String(hierarchyFields.model ?? "").trim()) return {};
+  const model = String(currentModel ?? "").trim();
+  if (!model) return {};
+  const types = assetDeviceTypes.map((value) => String(value ?? "").trim().toLowerCase()).filter(Boolean);
+  return looksLikeTrackerDeviceModel(model) || types.includes(model.toLowerCase()) ? { model: "" } : {};
+};

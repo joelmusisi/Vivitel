@@ -55,6 +55,11 @@ import {
 import { isFuelComputeNotification } from "./traccarAttributeMapper";
 import { loadNotificationLibraryItems, readActiveSiteName } from "./notificationLibraryStore";
 import { bindingMatchesSite } from "./scopeIsolation";
+import {
+  buildTraccarDeviceHierarchyFields,
+  looksLikeTrackerDeviceModel,
+  resolveViviHierarchyFromAsset
+} from "./traccarViviNaming";
 import { saveScopedToApi, loadScopedFromApi } from "./scopeStorage";
 import { isDatabaseTenant, readActiveTenantId } from "./tenantContext";
 import { loadLocationGeofences, saveLocationGeofence } from "./locationGeofences";
@@ -461,8 +466,13 @@ async function collectConfigGroupTraccarResourceIds(
     if (normalize(String(libraryItem.availability ?? "")) !== "available") continue;
 
     // One notification + one computed attribute per library row — never link every historical copy.
+    // A saved id that now belongs to another event would link the wrong one to the vehicle.
+    const isOtherEvent = (items: Array<{ id?: number | string; description?: string; attributes?: Record<string, unknown> }>, id: number) => {
+      const item = items.find((candidate) => Number(candidate.id ?? 0) === id);
+      return Boolean(item) && !traccarItemMatchesLibraryRow(item, libraryItem, tenantId ?? undefined);
+    };
     const cachedNotificationId = Number(libraryItem.traccarNotificationId ?? 0);
-    if (Number.isFinite(cachedNotificationId) && cachedNotificationId > 0) {
+    if (Number.isFinite(cachedNotificationId) && cachedNotificationId > 0 && !isOtherEvent(notifications, cachedNotificationId)) {
       notificationIds.add(Math.trunc(cachedNotificationId));
     } else if (!knownFromSync) {
       const match = notifications.find((item) =>
@@ -475,7 +485,7 @@ async function collectConfigGroupTraccarResourceIds(
     }
 
     const cachedAttributeId = Number(libraryItem.traccarComputedAttributeId ?? 0);
-    if (Number.isFinite(cachedAttributeId) && cachedAttributeId > 0) {
+    if (Number.isFinite(cachedAttributeId) && cachedAttributeId > 0 && !isOtherEvent(computedAttributes, cachedAttributeId)) {
       attributeIds.add(Math.trunc(cachedAttributeId));
     } else if (!knownFromSync) {
       const match = computedAttributes.find((item) =>
@@ -536,6 +546,33 @@ function buildCompileAssetKey(asset: Record<string, unknown>) {
   if (registration) return `reg:${registration}`;
   const assetId = String(asset.assetId ?? asset.id ?? "").trim();
   return assetId ? `id:${assetId}` : "";
+}
+
+/**
+ * Fields a compile writes on the VIVI (Traccar) device. Model, Contact and Phone carry the asset's
+ * Organisation, Dealer and Database (see traccarViviNaming), never the device type. When the asset
+ * has no Organisation, a Model that holds a device type (written by older compiles) is cleared.
+ */
+export function traccarHierarchyFieldsForCompile(
+  asset: Record<string, unknown>,
+  device: unknown,
+  deviceType: string
+): { model?: string; contact?: string; phone?: string } {
+  const hierarchy = buildTraccarDeviceHierarchyFields(resolveViviHierarchyFromAsset(asset as any));
+  const fields: { model?: string; contact?: string; phone?: string } = {};
+  if (hierarchy.model) fields.model = hierarchy.model;
+  if (hierarchy.contact) fields.contact = hierarchy.contact;
+  if (hierarchy.phone) fields.phone = hierarchy.phone;
+  if (!fields.model) {
+    const currentModel = String((device as { model?: unknown } | null | undefined)?.model ?? "").trim();
+    const assetDevice = [deviceType, asset?.mobileDevice, asset?.model]
+      .map((value) => String(value ?? "").trim().toLowerCase())
+      .filter(Boolean);
+    if (currentModel && (looksLikeTrackerDeviceModel(currentModel) || assetDevice.includes(currentModel.toLowerCase()))) {
+      fields.model = "";
+    }
+  }
+  return fields;
 }
 
 function buildCompileAssetLabel(asset: Record<string, unknown>) {
@@ -1565,7 +1602,7 @@ export async function syncDeviceBindingForConfigGroup(
 
         const update = await updateTraccarDevice(deviceId, {
           ...device,
-          model: String(binding.deviceType ?? device?.model ?? "").trim() || device?.model,
+          ...traccarHierarchyFieldsForCompile(asset ?? {}, device, String(binding.deviceType ?? "")),
           attributes: mergedAttrs
         });
         if (update.ok) {
@@ -2012,7 +2049,7 @@ async function compileStandaloneCamerasToCmsv6(
       standaloneAssets: bucket.assets,
       libraryItems: items
     });
-    if (bucket.bindingRef && !binding) result.errors.push(`Notification binding "${bucket.bindingRef}" not found for site "${site}".`);
+    if (bucket.bindingRef && !binding) result.errors.push(`Event binding "${bucket.bindingRef}" not found for site "${site}".`);
     if (result.unmapped.length) {
       // Not an error: these alerts have no CMSV6 alarm type and stay in VIVI only.
       console.info(`[cmsv6] Alerts without a CMSV6 alarm type (VIVI only): ${result.unmapped.join(", ")}`);
@@ -2173,7 +2210,7 @@ async function syncConfigurationGroupTrackingAssets(
     notificationBinding = resolveBindingByRef(bindings, notificationRef, site);
     if (!notificationBinding) {
       const hint = formatBindingsHintForSite(bindings, notificationRef, site);
-      errors.push(`Notification binding "${notificationRef}" not found for site "${site}".${hint}`);
+      errors.push(`Event binding "${notificationRef}" not found for site "${site}".${hint}`);
     } else {
       notificationBinding = await ensureBindingSiteAnchored(notificationBinding, site);
       const monitored = Array.isArray(notificationBinding.monitoredEvents) ? notificationBinding.monitoredEvents : [];
@@ -2351,7 +2388,7 @@ async function syncConfigurationGroupTrackingAssets(
 
   if (notificationBinding && monitoredLibraryItems.length > 0 && resourceIds.notificationIds.length === 0) {
     errors.push(
-      `Notification binding "${notificationBinding.name}" synced events but no VIVI notification IDs were found to link to assets.`
+      `Event binding "${notificationBinding.name}" synced events but no VIVI notification IDs were found to link to assets.`
     );
   }
 

@@ -2835,7 +2835,7 @@ export default function TripTimeline() {
   };
 
   const buildTachoCsv = () => {
-    const header = "Notification Name,Start time,End time,Site";
+    const header = "Event Name,Start time,End time,Site";
     if (!baseStart) return header;
     const windowStart = baseStart.getTime();
     const windowEnd = windowStart + 24 * 60 * 60 * 1000;
@@ -3214,7 +3214,7 @@ export default function TripTimeline() {
       trips: trips.map((trip) => ({ start: trip.start, end: trip.end, driver: normalizeDriverName(trip.driver), segments: trip.segments })),
       events: notificationEvents.map((event) => ({
         at: event.at,
-        name: notifications.find((n) => n.id === event.id)?.name ?? "Notification",
+        name: notifications.find((n) => n.id === event.id)?.name ?? "Event",
         value: event.eventValue,
         location: event.location,
         durationMinutes: event.durationMinutes
@@ -3662,8 +3662,8 @@ export default function TripTimeline() {
             <button
               className="tt-icon-btn tt-icon-btn--count"
               type="button"
-              aria-label="Notifications"
-              title="Notifications"
+              aria-label="Events"
+              title="Events"
               onClick={() => setShowNotifications(true)}
             >
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
@@ -4485,10 +4485,10 @@ export default function TripTimeline() {
               background: 'transparent',
               padding: '0 0 0 0',
             }}>
-              Select Notifications
+              Select Events
             </div>
             <input
-              placeholder="Filter notifications"
+              placeholder="Filter events"
               style={{ width: '100%', marginBottom: 12, padding: 8, borderRadius: 8, border: '1px solid #e5e7eb' }}
               value={notificationFilter}
               onChange={e => setNotificationFilter(e.target.value)}
@@ -4512,7 +4512,7 @@ export default function TripTimeline() {
                           }}
                           style={{ marginRight: 6 }}
                         />
-                        Notification name
+                        Event name
                       </label>
                     </th>
                   </tr>
@@ -4543,7 +4543,7 @@ export default function TripTimeline() {
             </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 12 }}>
               <button onClick={() => setShowNotifications(false)} style={{ padding: '8px 18px', borderRadius: 8, border: '1px solid #e5e7eb', background: '#f3f4f6', fontWeight: 600 }}>Cancel</button>
-              <button onClick={() => setShowNotifications(false)} style={{ padding: '8px 18px', borderRadius: 8, border: 'none', background: '#22c55e', color: '#fff', fontWeight: 700 }}>Select Notifications</button>
+              <button onClick={() => setShowNotifications(false)} style={{ padding: '8px 18px', borderRadius: 8, border: 'none', background: '#22c55e', color: '#fff', fontWeight: 700 }}>Select Events</button>
             </div>
           </div>
         </div>
@@ -4560,7 +4560,7 @@ export default function TripTimeline() {
             <button
               type="button"
               className="tt-title-btn"
-              aria-label="Expand all notification groups"
+              aria-label="Expand all event groups"
               title="Expand all groups"
               onClick={() => setCollapsedRowGroups(new Set())}
             >
@@ -4569,7 +4569,7 @@ export default function TripTimeline() {
             <button
               type="button"
               className="tt-title-btn"
-              aria-label="Collapse all notification groups"
+              aria-label="Collapse all event groups"
               title="Collapse all groups"
               onClick={() => setCollapsedRowGroups(new Set(groupedTimelineRows.map((item) => item.group)))}
             >

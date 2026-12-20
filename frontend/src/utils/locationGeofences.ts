@@ -10,7 +10,7 @@ import {
   updateTraccarGeofence
 } from "./api";
 import { isLocationLibraryTemplateBinding } from "./bindingRecordUtils";
-import { kphToKnots, parseSpeedKph } from "./locationOverspeed";
+import { speedLimitKnots, parseSpeedKph } from "./locationOverspeed";
 import { isGpsIotServer } from "./regionServers";
 import { loadScopedFromApi, saveScopedToApi } from "./scopeStorage";
 import { readActiveSiteName, readActiveTenantId } from "./tenantContext";
@@ -395,7 +395,7 @@ export async function saveLocationGeofence(
   if (!area) throw new Error("Draw the geofence before saving.");
   // Traccar geofence speedLimit is in knots; the library speed is km/h ("80", "80 KPH").
   const speedKph = parseSpeedKph(options?.speedLimitKph) || parseSpeedKph(normalized.speed);
-  const speedLimitKnots = speedKph > 0 ? kphToKnots(speedKph) : undefined;
+  const limitKnots = speedLimitKnots(speedKph);
 
   if (isGpsIotServer()) {
     if (!shape) throw new Error("Draw the geofence before saving.");
@@ -445,7 +445,7 @@ export async function saveLocationGeofence(
           viviSite: ctxSite,
           viviLocationType: normalized.type,
           viviSpeed: normalized.speed ?? "",
-          speedLimit: speedLimitKnots ?? 0,
+          speedLimit: limitKnots,
           viviAvailability: normalized.availability ?? "Available",
           viviExternalReference: String(normalized.externalReference ?? "").trim() || normalized.gpsIotGeoId,
           color: normalized.color ?? "#0ea5e9"
@@ -489,7 +489,7 @@ export async function saveLocationGeofence(
         viviSite: ctxSite,
         viviLocationType: normalized.type,
         viviSpeed: normalized.speed ?? "",
-        speedLimit: speedLimitKnots ?? 0,
+        speedLimit: limitKnots,
         viviAvailability: normalized.availability ?? "Available",
         viviExternalReference: String(normalized.externalReference ?? "").trim() || result.geoId,
         color: normalized.color ?? "#0ea5e9"
@@ -509,7 +509,7 @@ export async function saveLocationGeofence(
     viviSite: normalized.site ?? "",
     viviLocationType: normalized.type,
     viviSpeed: normalized.speed ?? "",
-    speedLimit: speedLimitKnots ?? 0,
+    speedLimit: limitKnots,
     viviAvailability: normalized.availability ?? "Available",
     viviExternalReference: normalized.externalReference ?? "",
     color: normalized.color ?? "#0ea5e9",

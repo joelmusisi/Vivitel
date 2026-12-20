@@ -56,10 +56,10 @@ export const ControlNav: NavItem[] = [
     ]
   },
   {
-    title: "Alerts",
+    title: "Events & Notifications",
     items: [
-      { label: "Location Alerts", path: "/Control/notifications/satellite-assisted-notifications" },
-      { label: "Device Alerts", path: "/Control/notifications/device-Alerts" }
+      { label: "Server Side Events", path: "/Control/notifications/satellite-assisted-notifications" },
+      { label: "Notifications", path: "/Control/notifications/device-Alerts" }
     ]
   },
   {
@@ -80,7 +80,7 @@ export const AnalyzeNav: NavItem[] = [
       { label: "Reports", path: "/Analyze/insights/reports" },
       { label: "Vivi Insight Agility", path: "/Analyze/insights/Vivi-insight-agility" },
       { label: "Subscriptions", path: "/Analyze/insights/subscriptions" },
-      { label: "Notification Analyser", path: "/Analyze/insights/Notification-analyser" },
+      { label: "Event Analyser", path: "/Analyze/insights/Notification-analyser" },
       { label: "Location Analyser", path: "/Analyze/insights/location-analyser" }
     ]
   }

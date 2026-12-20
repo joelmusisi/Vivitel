@@ -9,13 +9,13 @@ export type DeviceAlertMessageToken = {
 export const DEVICE_ALERT_MESSAGE_TOKENS: DeviceAlertMessageToken[] = [
   { key: "assetDescription", label: "Asset description", tableLabel: "Asset description" },
   { key: "assetSmsNumber", label: "Asset SMS number", tableLabel: "Asset SMS number" },
-  { key: "eventDateTime", label: "Notification Date and Time", tableLabel: "Notification Date and Time" },
+  { key: "eventDateTime", label: "Event Date and Time", tableLabel: "Event Date and Time" },
   { key: "driverId", label: "Driver ID", tableLabel: "Driver ID" },
   { key: "driverName", label: "Driver name", tableLabel: "Driver name" },
   { key: "driverMobile", label: "Driver mobile number", tableLabel: "Driver mobile number" },
-  { key: "eventDescription", label: "Notification Description", tableLabel: "Notification Description" },
-  { key: "eventId", label: "Notification Name", tableLabel: "Notification Name" },
-  { key: "eventValue", label: "Notification value", tableLabel: "Notification value" },
+  { key: "eventDescription", label: "Event Description", tableLabel: "Event Description" },
+  { key: "eventId", label: "Event Name", tableLabel: "Event Name" },
+  { key: "eventValue", label: "Event value", tableLabel: "Event value" },
   { key: "locationName", label: "Location name", tableLabel: "Location name" },
   { key: "gpsLongitude", label: "GPS Longitude", tableLabel: "Longitude" },
   { key: "gpsLatitude", label: "GPS Latitude", tableLabel: "Latitude" },
@@ -52,10 +52,11 @@ const formatLongitude = (value?: number) => {
 export const tokenPlaceholder = (label: string) => `{${label}}`;
 
 const TOKEN_LABEL_ALIASES: Record<string, string[]> = {
-  eventDescription: ["Notification description", "Event description"],
-  eventId: ["Notification ID", "Event ID"],
-  eventDateTime: ["Date/time of Event", "Date/time of event"],
-  eventValue: ["Event value", "Violation value"]
+  // Labels used before the "Notification" → "Event" rename stay valid in saved messages.
+  eventDescription: ["Notification Description", "Notification description", "Event description"],
+  eventId: ["Notification Name", "Notification ID", "Event ID"],
+  eventDateTime: ["Notification Date and Time", "Date/time of Event", "Date/time of event"],
+  eventValue: ["Notification value", "Event value", "Violation value"]
 };
 
 const tokenLabelsFor = (token: DeviceAlertMessageToken) => [

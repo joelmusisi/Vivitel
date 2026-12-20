@@ -1,0 +1,9 @@
+[Unit]
+Description=Run the Vivitel database backup every day
+
+[Timer]
+OnCalendar=*-*-* 01:30:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

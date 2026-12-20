@@ -71,7 +71,7 @@ export default function TripClipPlayer(props: {
           <button type="button" className="tt-clip-x" aria-label="Close" onClick={onClose}>×</button>
         </div>
         <div className="tt-clip-panes" style={{ ["--tt-clip-cols" as string]: String(Math.max(1, Math.min(panes.length, 3))) }}>
-          {panes.length === 0 && <div className="tt-clip-pane is-empty"><span className="tt-clip-message">No video or photo was saved for this notification.</span></div>}
+          {panes.length === 0 && <div className="tt-clip-pane is-empty"><span className="tt-clip-message">No video or photo was saved for this event.</span></div>}
           {panes.map((pane, index) => {
             const label = clipChannelName(pane.channel, index);
             const video = pane.video;

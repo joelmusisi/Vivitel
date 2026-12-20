@@ -7,6 +7,7 @@
  *   node scripts/staged-deploy.mjs --execute --from worker-api
  *   node scripts/staged-deploy.mjs --execute --only frontend
  *   node scripts/staged-deploy.mjs --set-notice    # show the software-update notice now
+ *   (add --best-effort so a deploy goes on when the notice cannot be switched)
  *   node scripts/staged-deploy.mjs --clear-notice  # hide it (e.g. after fixing a failed run)
  *
  * Needs VIVI_VPS_API_KEY in the environment to switch the notice (never logged or passed on the
@@ -16,7 +17,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { buildModules } from "./staged-deploy/modules.mjs";
+import { buildModules, VPS_SSH_SERVER } from "./staged-deploy/modules.mjs";
 import { formatPlan, runStagedDeploy, selectModules, validateModules } from "./staged-deploy/runner.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -33,6 +34,7 @@ const parseArgs = (argv) => {
     else if (arg === "--notice-minutes") out.noticeMinutes = Number(next());
     else if (arg === "--set-notice") out.setNotice = true;
     else if (arg === "--clear-notice") out.clearNotice = true;
+    else if (arg === "--best-effort") out.bestEffort = true;
     else if (arg === "--vps-origin") out.vpsOrigin = next();
     else if (arg === "--api-origin") out.apiOrigin = next();
     else if (arg === "--workspace") out.workspace = next();
@@ -73,10 +75,11 @@ const httpGet = async (url) => {
 // The deploy-*.ps1 scripts call Windows tar.exe/ssh.exe. Launched from Git Bash, PATH would pick
 // GNU tar first, which reads "C:\..." as a remote host; put System32 first on Windows.
 const childEnv = () => {
-  if (process.platform !== "win32") return process.env;
+  const base = { ...process.env, VIVI_STAGED_DEPLOY: "1" };
+  if (process.platform !== "win32") return base;
   const system32 = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32");
   const key = Object.keys(process.env).find((name) => name.toLowerCase() === "path") ?? "Path";
-  return { ...process.env, [key]: [system32, path.join(system32, "OpenSSH"), process.env[key] ?? ""].join(path.delimiter) };
+  return { ...base, [key]: [system32, path.join(system32, "OpenSSH"), process.env[key] ?? ""].join(path.delimiter) };
 };
 
 const runCommand = (step) =>
@@ -97,7 +100,7 @@ const runCommand = (step) =>
  * identity as deploy-vps-backend-safe.ps1): the key is read from the server's .env.vps there and
  * never leaves the server.
  */
-const SSH_SERVER = "root@69.169.102.29";
+const SSH_SERVER = VPS_SSH_SERVER;
 const SSH_IDENTITY = path.join(process.env.USERPROFILE ?? process.env.HOME ?? "", ".ssh", "interserver_ed25519");
 
 export const remoteNoticeCommand = (body) => {
@@ -154,10 +157,16 @@ async function main() {
   const notice = createNoticeClient(vpsOrigin, args.noticeMinutes);
 
   if (args.setNotice || args.clearNotice) {
+    // A single deploy inside a staged run leaves the notice to that run, which clears it at the very end.
+    if (args.bestEffort && process.env.VIVI_STAGED_DEPLOY === "1") return;
+    if (!notice.hasKey && args.bestEffort) {
+      console.warn("WARNING: the software-update notice cannot be switched from this computer.");
+      return;
+    }
     if (!notice.hasKey) throw new Error("Set VIVI_VPS_API_KEY (or provide the VPS SSH key) to switch the notice.");
     const ok = args.setNotice ? await notice.set("manual") : await notice.clear();
     console.log(`Software-update notice ${args.setNotice ? "on" : "off"}: ${ok ? "OK" : "FAILED"}`);
-    process.exit(ok ? 0 : 1);
+    process.exit(ok || args.bestEffort ? 0 : 1);
   }
 
   const all = buildModules({ repoRoot, workspaceRoot, vpsOrigin, apiOrigin, httpGet });

@@ -6,8 +6,9 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 3000",
     "build": "vite build && node scripts/verify-pages-dist.mjs",
-    "predeploy": "powershell -NoProfile -ExecutionPolicy Bypass -File ..\\scripts\\Test-DeploymentDataSafety.ps1 && node scripts/bump-app-version.mjs",
+    "predeploy": "powershell -NoProfile -ExecutionPolicy Bypass -File ..\\scripts\\Test-DeploymentDataSafety.ps1 && node scripts/bump-app-version.mjs && node ../scripts/staged-deploy.mjs --set-notice --notice-minutes 30 --best-effort",
     "deploy": "powershell -NoProfile -ExecutionPolicy Bypass -File ..\\..\\deploy-pages.ps1 -ProjectPath . -ProjectName vivi-telematics-frontend -Branch main",
+    "postdeploy": "node ../scripts/staged-deploy.mjs --clear-notice --best-effort",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",

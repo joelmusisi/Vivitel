@@ -786,8 +786,8 @@ export default function DeviceHealthStatus() {
                         {!row.onAsset && <div className="dhs-sub" title="Registered on the tracking server but not on any VIVI asset">server only</div>}
                         {row.source === "cmsv6" && <div className="dhs-sub" title="Standalone camera: status from the CMSV6 platform">CMSV6 camera</div>}
                         {notificationFaults.has(row.imei) && (
-                          <div className="dhs-sub dhs-sub-bad" title="A linked notification has an invalid delivery channel. Open this device for details.">
-                            {notificationFaults.get(row.imei)!.some((fault) => fault.dropsAtLogin) ? "dropped at login" : "notification fault"}
+                          <div className="dhs-sub dhs-sub-bad" title="A linked event has an invalid delivery channel. Open this device for details.">
+                            {notificationFaults.get(row.imei)!.some((fault) => fault.dropsAtLogin) ? "dropped at login" : "event fault"}
                           </div>
                         )}
                       </td>

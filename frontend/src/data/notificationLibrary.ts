@@ -720,6 +720,23 @@ export const VIVI_CAMERA_ALARM_NOTIFICATION_NAMES = [
   "VIVI Video Equipment Fault"
 ] as const;
 
+/**
+ * First event ID of the video telematics events. Each one has the same fixed number on every site
+ * (1001, 1002, … in the order of VIVI_CAMERA_ALARM_NOTIFICATION_NAMES), away from the 1..N numbers of
+ * the other rows: those also name Traccar attributes (viviEvt_<id>) and differ from site to site.
+ * Add new video events at the END of the list, whatever their group, so no existing number moves.
+ */
+export const VIDEO_EVENT_ID_START = 1001;
+
+const VIDEO_EVENT_ID_BY_KEY = new Map<string, string>(
+  VIVI_CAMERA_ALARM_NOTIFICATION_NAMES.map((name, index) => [notificationKey(name), String(VIDEO_EVENT_ID_START + index)])
+);
+
+/** The fixed event ID of a video telematics event, or "" for any other event. */
+export function videoEventId(description: string): string {
+  return VIDEO_EVENT_ID_BY_KEY.get(notificationKey(description)) ?? "";
+}
+
 /** Faults of the camera itself, photos, and signs it merely read: a video of them shows nothing and costs SIM data. */
 const VIVI_CAMERA_ALARMS_WITHOUT_VIDEO = new Set<string>([
   "VIVI Driver Camera Photo",
@@ -745,6 +762,7 @@ export function buildViviCameraAlarmNotificationRows(): NotificationRow[] {
       description,
       type: "System",
       availability: "Available",
+      eventId: videoEventId(description),
       notificationVideo: { ...VIVI_CAMERA_ALARM_VIDEO, enabled: !VIVI_CAMERA_ALARMS_WITHOUT_VIDEO.has(description) }
     })
   );
@@ -985,11 +1003,15 @@ export function ensureSiteTraccarDefaultNotifications(items: NotificationRow[]):
   }
 
   // Compact every remaining row to the next integer so a site library is 1..N.
-  // This replaces legacy 29600 / 97000 ids.
+  // This replaces legacy 29600 / 97000 ids. Video events keep their own fixed numbers.
   let seq = orderedDefaults.length;
   const finalOthers = others.map((row) => {
-    seq += 1;
-    const assigned = String(seq);
+    const fixed = videoEventId(row.description);
+    if (!fixed) {
+      seq += 1;
+      if (seq === VIDEO_EVENT_ID_START) seq += VIVI_CAMERA_ALARM_NOTIFICATION_NAMES.length;
+    }
+    const assigned = fixed || String(seq);
     if (String(row.eventId ?? "").trim() !== assigned) changed = true;
     return { ...row, eventId: assigned };
   });

@@ -100,3 +100,26 @@ describe("keeping every vehicle's alerts in place", () => {
     expect(readSettingsState(JSON.stringify(state)).failed).toEqual(state.failed);
   });
 });
+
+describe("speed events on the platform", () => {
+  const speed = (name: string, limit: number): StreamaxAlertSpec => ({ key: `overspeed:${name}`, type: "overspeed", fields: { overspeed: limit }, names: [name] });
+  const existing = { id: 7, name: "VIVI:42:overspeed:mulu-speed", type: "overspeed", active: 1, overspeed: 80, download_video: 0 };
+  const run = async (alerts: object[], specs: StreamaxAlertSpec[]) => {
+    const server = platform(alerts);
+    await applyStreamaxAlerts(config, "42", specs, undefined, server.options);
+    return server.sent.map(([path, body]) => [path, body.id, body.name, body.overspeed ?? body.active]);
+  };
+
+  it("are edited in place for a new limit and for a new name", async () => {
+    expect(await run([existing], [speed("mulu-speed", 90)])).toEqual([["/edit_alert", 7, "VIVI:42:overspeed:mulu-speed", 90]]);
+    expect(await run([existing], [speed("town-speed", 80)])).toEqual([["/edit_alert", 7, "VIVI:42:overspeed:town-speed", 80]]);
+    expect(await run([existing], [speed("mulu-speed", 80)])).toEqual([]);
+  });
+
+  it("are added beside an event that stays, and never take over a zone's or another device's alert", async () => {
+    const add = ["/add_alert", undefined, "VIVI:42:overspeed:town-speed", 80];
+    expect(await run([existing], [speed("mulu-speed", 80), speed("town-speed", 80)])).toEqual([add]);
+    expect(await run([{ ...existing, name: "VIVI:42:overspeed:zone-3" }], [speed("town-speed", 80)])).toEqual([["/change_active_alert", 7, undefined, 0], add]);
+    expect(await run([{ ...existing, name: "VIVI:43:overspeed:mulu-speed" }], [speed("town-speed", 80)])).toEqual([add]);
+  });
+});

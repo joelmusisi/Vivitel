@@ -122,9 +122,9 @@ export async function syncLocationAlertToTraccar(
   alert: LocationAlertSyncRecord
 ): Promise<{ notifications: number; devices: number; geofences: number; warning?: string }> {
   const alertId = String(alert.id ?? "").trim();
-  if (!alertId) throw new Error("Alert id is required.");
+  if (!alertId) throw new Error("Server Side Event id is required.");
   const activeSite = readActiveSiteName();
-  if (!activeSite) throw new Error("Select a site before saving a location alert.");
+  if (!activeSite) throw new Error("Select a site before saving a server side event.");
   if (!(alert.selectedLocations ?? []).length) {
     throw new Error("Select at least one location from the active site.");
   }
@@ -184,7 +184,7 @@ export async function syncLocationAlertToTraccar(
       notifications: 0,
       devices: 0,
       geofences: targetGeofences.length,
-      warning: "GPS IoT: location alert stored for this site only (no VIVI device sync)."
+      warning: "GPS IoT: server side event stored for this site only (no VIVI device sync)."
     };
   }
 
@@ -338,7 +338,7 @@ export async function syncLocationAlertToTraccar(
       devices: deviceIds.length,
       geofences: geofenceIds.length,
       warning: upstreamUnavailable
-        ? "Alert saved for this site. Device sync was skipped because the tracking service is temporarily unavailable."
+        ? "Server Side Event saved for this site. Device sync was skipped because the tracking service is temporarily unavailable."
         : undefined
     };
   } catch (error) {
@@ -349,7 +349,7 @@ export async function syncLocationAlertToTraccar(
         devices: 0,
         geofences: 0,
         warning:
-          "Alert saved for this site. Device sync was skipped because the tracking service is temporarily unavailable."
+          "Server Side Event saved for this site. Device sync was skipped because the tracking service is temporarily unavailable."
       };
     }
     throw error;

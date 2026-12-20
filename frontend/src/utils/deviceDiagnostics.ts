@@ -1,5 +1,5 @@
 /**
- * Device Health Status → installer-style "Diagnostics" columns (the fields a MiX-style installer
+ * Device Health Status → installer-style "Diagnostics" columns (the fields an installer
  * app shows on its Diagnostics screen), filled from whatever each device source supplies:
  *
  *  - VIVI asset record (description, registration, asset id, organisation, site, MSISDN, IMSI, APN)

@@ -113,6 +113,17 @@ export function readActiveUserId(): string {
   return "";
 }
 
+/** Signed-in user's email, or "" when it is not known. */
+export function readActiveUserEmail(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    const cached = JSON.parse(window.localStorage.getItem("vivi.auth.principal") ?? "null");
+    return String((cached?.principal ?? cached)?.email ?? "").trim();
+  } catch {
+    return "";
+  }
+}
+
 export function userStorageKey(
   base: string,
   tenantId = readActiveTenantId(),
@@ -468,4 +479,54 @@ export function subscribeScopeChange(handler: () => void) {
     window.removeEventListener("vivi:contextchange", run);
     if (timer) window.clearTimeout(timer);
   };
+}
+
+/**
+ * After a site or database move: drop cached lists of both databases (an empty server answer must not
+ * bring the moved rows back from cache), and when the browser was on the moved item, point it at its
+ * new place so the page opens there with its data.
+ */
+export function followScopeMove(move: {
+  kind: "site" | "database";
+  itemId: string;
+  siteName?: string;
+  fromTenantId: string;
+  toTenantId: string;
+}): boolean {
+  if (typeof window === "undefined") return false;
+  const from = String(move.fromTenantId ?? "").trim();
+  const to = String(move.toTenantId ?? "").trim();
+  if (!from || !to) return false;
+  for (const tenant of [from, to]) {
+    try {
+      window.localStorage.removeItem(`vivi.assets:${tenant}`);
+      window.localStorage.removeItem(`vivi.configGroups:${tenant}`);
+    } catch {
+      // ignore
+    }
+    clearBindingsCacheForTenant(tenant);
+  }
+  const activeSiteId = String(window.localStorage.getItem("vivi.activeSiteId") ?? "").trim();
+  const activeSite = readActiveSiteName().toLowerCase();
+  const onMovedItem =
+    readActiveTenantId() === from &&
+    (move.kind === "database" ||
+      activeSiteId === move.itemId ||
+      (!activeSiteId && Boolean(move.siteName) && activeSite === String(move.siteName).trim().toLowerCase()));
+  if (onMovedItem) {
+    try {
+      window.localStorage.setItem("vivi.tenantId", to);
+      const [dealerId, orgId, dbId] = to.split(":").map((part) => part.trim());
+      if (dealerId && orgId && dbId) {
+        window.localStorage.setItem("vivi.activeDealerId", dealerId);
+        window.localStorage.setItem("vivi.activeOrgId", orgId);
+        window.localStorage.setItem("vivi.activeDbId", dbId);
+      }
+    } catch {
+      // ignore
+    }
+  }
+  flushRuntimeCaches();
+  dispatchScopeChangeEvents();
+  return onMovedItem;
 }

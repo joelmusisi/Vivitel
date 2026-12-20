@@ -1,3 +1,4 @@
+import { vpsFetch } from "./vpsFetch";
 import {
   D1_CREDENTIAL_TABLES,
   VPS_RBAC_TABLES,
@@ -150,7 +151,7 @@ async function postWorkerStorage<T>(
   const apiKey = String(env.API_KEY ?? env.API_KEY_PERMANENT ?? "").trim();
   if (apiKey) headers.set("x-api-key", apiKey);
 
-  const response = await fetch(`${origin}${pathname}`, {
+  const response = await vpsFetch(`${origin}${pathname}`, {
     method: "POST",
     headers,
     body: JSON.stringify(body)
@@ -183,7 +184,7 @@ async function getWorkerStorage<T>(
   const apiKey = String(env.API_KEY ?? env.API_KEY_PERMANENT ?? "").trim();
   if (apiKey) headers.set("x-api-key", apiKey);
 
-  const response = await fetch(url, { headers });
+  const response = await vpsFetch(url, { headers }, { retryRead: true });
   const text = await response.text();
   let payload: any;
   try {

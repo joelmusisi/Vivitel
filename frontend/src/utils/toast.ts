@@ -8,6 +8,7 @@ function shouldUseSavedLeaflet(message: string): boolean {
     text.includes("asset saved") ||
     text.includes("saved to server") ||
     text.includes("configuration synced") ||
+    text.includes("event library saved") ||
     text.includes("notification library saved") ||
     text.includes("parameter library saved") ||
     text.includes("location saved") ||

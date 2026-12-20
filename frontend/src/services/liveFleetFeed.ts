@@ -7,7 +7,7 @@ export type LiveFleetMovementStatus =
   | "offline"
   | "unknown";
 
-/** Mix-style unified live fleet row used by Live Tracking / EasyTrack. */
+/** Vivi unified live fleet row used by Live Tracking / EasyTrack. */
 export type LiveFleetRow = {
   assetId: string;
   registration: string;
@@ -103,7 +103,7 @@ function inferMovementStatus(source: LiveFleetSource): LiveFleetMovementStatus {
 }
 
 /**
- * Normalize Traccar / SSE / asset API payloads into a Mix-like live fleet row.
+ * Normalize Traccar / SSE / asset API payloads into a Vivi live fleet row.
  */
 export function toLiveFleetRow(
   source: LiveFleetSource,

@@ -53,6 +53,26 @@ const asset = (patch: Record<string, unknown> = {}) => ({
 });
 
 describe("syncAssetDeviceToTraccar", () => {
+  it("writes Organisation into Model, replacing a device type left by older syncs", async () => {
+    const traccar = fakeTraccar({ devices: [{ id: 5, name: "UA 111", uniqueId: "111", groupId: 7, model: "FMB130" }] });
+    await syncAssetDeviceToTraccar(traccar.fetch, {
+      asset: asset({ organisation: "Tristar Energy", dealer: "Vivi", database: "TZ" })
+    });
+    expect(traccar.devices[0]).toMatchObject({ model: "Tristar Energy", contact: "Vivi", phone: "TZ" });
+  });
+
+  it("clears a device type from Model when the asset has no Organisation", async () => {
+    const traccar = fakeTraccar({ devices: [{ id: 5, name: "UA 111", uniqueId: "111", groupId: 7, model: "VC-400" }] });
+    await syncAssetDeviceToTraccar(traccar.fetch, { asset: asset({ mobileDevice: "VC-400" }) });
+    expect(traccar.devices[0].model).toBe("");
+  });
+
+  it("keeps an Organisation already in Model when the asset has none", async () => {
+    const traccar = fakeTraccar({ devices: [{ id: 5, name: "UA 111", uniqueId: "111", groupId: 7, model: "Tristar Energy" }] });
+    await syncAssetDeviceToTraccar(traccar.fetch, { asset: asset({ mobileDevice: "FMB130" }) });
+    expect(traccar.devices[0].model).toBe("Tristar Energy");
+  });
+
   it("creates the device in the site group for a new asset", async () => {
     const traccar = fakeTraccar({ groups: [{ id: 7, name: "MarkH" }] });
     const result = await syncAssetDeviceToTraccar(traccar.fetch, { asset: asset() });

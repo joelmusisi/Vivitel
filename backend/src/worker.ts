@@ -67,7 +67,7 @@ import {
   zaCms808RefreshTenants
 } from "./shared/cmsv6/standalone";
 import { buildCmsv6DeviceScope, cmsv6DeviceLinks, type Cmsv6DeviceScope } from "./shared/cmsv6/deviceScope";
-import { buildTraccarComputedAttributePayload as buildTraccarComputedAttributePayloadShared } from "./shared/traccarNotificationLibrarySync";
+import { buildTraccarComputedAttributePayload as buildTraccarComputedAttributePayloadShared, buildTraccarNotificationPayload } from "./shared/traccarNotificationLibrarySync";
 import {
   readViviLibraryIdFromComputedItem,
   sanitizeTraccarComputedAttributeRequestBody,
@@ -75,6 +75,7 @@ import {
 } from "./shared/traccarComputedAttributeApi";
 import {
   buildTraccarDeviceHierarchyFields,
+  clearMisplacedTraccarModel,
   looksLikeMisplacedDatabaseLabel,
   resolveAssetDatabaseLabel,
   resolveViviFieldsFromTraccarDevice,
@@ -202,6 +203,7 @@ import { listTrackeraxDevices, loadCameraViews, loadTrackeraxPositions, type Tra
 import { clipResponse, clipStore, collectCameraFiles, collectEventClips, loadGalleryEventIds, readVideoAccess, MAX_OPEN_REQUESTS, MAX_REQUEST_MS, RECOVERY_MS, readClipTicket, requestedClips, signClipTicket, takeTripStartSnaps, TRIP_SNAP_NAME, workOnClips, type Clip, type ClipWork, type TripState } from "./shared/trackerax/clips";
 import { openStreamaxLive, readLiveTicket, relayLiveMedia, signLiveTicket } from "./shared/trackerax/live";
 import { handleTrackeraxRequest } from "./shared/trackerax/handleRequest";
+import { LAST_DRIVE_MAX_ASSETS, LATEST_TELEMETRY_SQL, lastDriveSql, resolveLastTrip } from "./shared/lastTrip";
 import { PLATFORM_FIELDS, STREAMAX_PLATFORM, isLinkedToStreamax, streamaxPositionPatch } from "./shared/trackerax/positions";
 import { isTrackeraxEnabled, readTrackeraxConfig } from "./shared/trackerax/secrets";
 import { readZaGpsIotSecrets } from "./shared/gpsiot/secrets";
@@ -283,11 +285,14 @@ import {
   readRealtimeStateFromVps,
   readHierarchyFromVps,
   resolveVpsOrigin,
+  scopeMoveVpsRequest,
   upsertEntityOnVps,
   writeRealtimeStateToVps,
   writeHierarchyToVps
 } from "./shared/vpsOperationalProxy";
 import { parseForwardAllowlist, syncTraccarForwarding } from "./shared/traccarForwarding";
+import { planScopeMove, type ScopeMovePlan } from "./shared/scopeMove";
+import { planRbacMove, rbacDatabaseCountQueries, rbacSnapshotQueries, type RbacSnapshot, type RbacStatement } from "./shared/scopeMoveRbac";
 import { readMaintenanceForWorker } from "./shared/maintenanceWorkerRead";
 import { ALLOWED_SITES_HEADER, buildRealtimeScope, encodeAllowedSites, sitesMatch } from "./realtime/realtimeScope";
 import {
@@ -1556,6 +1561,37 @@ async function ensureTraccarGroupForSite(
 }
 
 /** Push dealer/organisation/database labels onto Traccar devices in the sites of the given databases (update only, never creates). */
+/** Read the rights a move touches and plan the D1 changes. */
+async function planScopeMoveRights(env: Env, plan: ScopeMovePlan) {
+  await ensureRbacSchema(env);
+  const all = async (statement: RbacStatement) =>
+    ((await env.VIVI_D1.prepare(statement.sql).bind(...statement.params).all()).results ?? []) as any[];
+  if (plan.kind === "database") {
+    const counts: Record<string, number> = {};
+    for (const query of rbacDatabaseCountQueries(plan)) {
+      const row = (await all(query))[0];
+      if (row) counts[String(row.t)] = Number(row.n ?? 0);
+    }
+    return planRbacMove(plan, { databaseCounts: counts });
+  }
+  const queries = rbacSnapshotQueries(plan);
+  const snapshot: RbacSnapshot = {
+    userTenants: await all(queries.userTenants),
+    userSites: await all(queries.userSites),
+    userRoles: await all(queries.userRoles),
+    groupScopes: await all(queries.groupScopes)
+  };
+  return planRbacMove(plan, { snapshot });
+}
+
+/** Apply a move's D1 rights in one batch, then mark the move complete on the VPS. */
+async function finishScopeMoveRights(env: Env, region: string, moveId: string, statements: RbacStatement[]) {
+  if (statements.length) {
+    await env.VIVI_D1.batch(statements.map((statement) => env.VIVI_D1.prepare(statement.sql).bind(...statement.params)));
+  }
+  await scopeMoveVpsRequest(env, region, { method: "POST", path: "/status", body: { id: moveId, status: "complete" }, timeoutMs: 15_000 });
+}
+
 async function syncHierarchyLabelsToTraccarDevices(
   env: Env,
   hierarchy: HierarchyRoot,
@@ -1915,86 +1951,6 @@ type NotificationSyncJobRow = {
   payload: string;
 };
 
-const buildTraccarNotificationPayload = (bindingId: string, payload: Record<string, unknown>) => {
-  const description = String(payload.description ?? payload.name ?? bindingId).trim() || bindingId;
-  const eventId = String(payload.eventId ?? "").trim();
-  const availability = String(payload.availability ?? "").trim();
-  const libraryType = String(payload.type ?? "").trim();
-  const parameters = payload.parameters && typeof payload.parameters === "object" ? payload.parameters : {};
-  const conditions = Array.isArray((parameters as any).conditions) ? (parameters as any).conditions : [];
-  const normalizeKey = (value: string) => String(value ?? "").trim().toLowerCase().replace(/\s+/g, " ");
-  const resolveType = () => {
-    const mapped: Record<string, string> = {
-      "status online": "deviceOnline",
-      "status offline": "deviceOffline",
-      "device inactive": "deviceUnknown",
-      "device moving": "deviceMoving",
-      "ignition on": "ignitionOn",
-      "ignition off": "ignitionOff",
-      "speed limit exceeded": "deviceOverspeed",
-      "geofence entered": "geofenceEnter",
-      "geofence exited": "geofenceExit"
-    };
-    return mapped[normalizeKey(description)] ?? "alarm";
-  };
-  const buildExpression = () => {
-    const parts = conditions
-      .map((row: any) => {
-        const field = String(row?.field ?? "").trim();
-        const operator = String(row?.operator ?? "").trim();
-        const value = String(row?.value ?? "").trim();
-        if (!field || !operator) return null;
-        const fieldExpr = field.toLowerCase() === "speed" ? "speed" : `attributes.${field.replace(/[^a-zA-Z0-9]+/g, "_")}`;
-        const formatted = /^-?\d+(\.\d+)?$/.test(value) ? value : JSON.stringify(value);
-        let expr = "";
-        if (operator === "is" || operator === "=") expr = `${fieldExpr} == ${formatted}`;
-        else if (operator === "is not") expr = `${fieldExpr} != ${formatted}`;
-        else if (operator === "<") expr = `${fieldExpr} < ${formatted}`;
-        else if (operator === "<=") expr = `${fieldExpr} <= ${formatted}`;
-        else if (operator === ">") expr = `${fieldExpr} > ${formatted}`;
-        else if (operator === ">=") expr = `${fieldExpr} >= ${formatted}`;
-        if (!expr) return null;
-        const joinRaw = String(row?.join ?? "and").trim().toLowerCase();
-        return { expr, join: joinRaw === "or" || joinRaw === "||" ? "||" : "&&" };
-      })
-      .filter(Boolean) as Array<{ expr: string; join: "&&" | "||" }>;
-    if (!parts.length) return "false";
-    if (parts.length === 1) return parts[0].expr;
-    let combined = parts[0].expr;
-    for (let index = 1; index < parts.length; index += 1) {
-      combined = `${combined} ${parts[index - 1].join} ${parts[index].expr}`;
-    }
-    return combined;
-  };
-
-  return {
-    type: resolveType(),
-    description,
-    always: false,
-    notificators: TRACCAR_USER_ALERT_NOTIFICATORS,
-    commandId: 0,
-    calendarId: 0,
-    attributes: {
-      viviLibraryId: bindingId,
-      viviBindingId: bindingId,
-      viviSource: "notification-library",
-      ...(eventId ? { viviEventId: eventId } : {}),
-      ...(libraryType ? { viviType: libraryType } : {}),
-      ...(availability ? { viviAvailability: availability } : {}),
-      viviConfig: JSON.stringify({
-        description,
-        eventId,
-        type: libraryType,
-        availability,
-        notificationVideo: payload.notificationVideo ?? null,
-        parameters
-      }),
-      viviConditions: JSON.stringify(conditions),
-      viviComputedExpression: buildExpression()
-    }
-  };
-};
-
 const buildTraccarComputedAttributePayload = (bindingId: string, payload: Record<string, unknown>) => {
   const shared = buildTraccarComputedAttributePayloadShared(bindingId, payload);
   return shared;
@@ -2017,9 +1973,8 @@ async function syncComputedAttributeJobToTraccar(
   const items = Array.isArray(listResp.body) ? listResp.body : [];
   const computedPayload = buildTraccarComputedAttributePayload(bindingId, payload);
   const existing =
-    items.find((item: any) => readViviLibraryId(item) === bindingId) ??
-    items.find((item: any) => String(item?.attribute ?? "").trim() === computedPayload.attribute) ??
-    null;
+    // Never by attribute name alone: event numbers repeat between sites, so that updated another event's rule.
+    items.find((item: any) => readViviLibraryId(item) === bindingId) ?? null;
   const traccarId = Number((existing as any)?.id ?? 0);
 
   if (operation === "delete") {
@@ -2507,6 +2462,10 @@ async function syncDeviceJobToTraccar(
           uniqueId: imei,
           disabled: Boolean((existing as any).disabled),
           ...traccarHierarchy,
+          ...clearMisplacedTraccarModel(traccarHierarchy, (existing as any).model, [
+            (asset as any).mobileDevice,
+            (asset as any).model
+          ]),
           ...(groupId ? { groupId } : {}),
           attributes:
             (existing as any).attributes && typeof (existing as any).attributes === "object"
@@ -3667,7 +3626,19 @@ async function refreshStreamaxPositions(env: Env) {
     try {
       const tenantEnv = envForStorageTenant(env, tenantId);
       let changed = false;
-      for (const asset of (await listEntitiesFromVps(tenantEnv, "assets", tenantId)) ?? []) {
+      const rows = (await listEntitiesFromVps(tenantEnv, "assets", tenantId)) ?? [];
+      // Units linked before Last Trip was saved get it once from their recorded positions.
+      const needsTrip = rows.filter((row) => isLinkedToStreamax(row) && !String(row.lastTrip ?? "").trim() && String(row.lastSeen ?? "").trim());
+      if (needsTrip.length) {
+        const drives = await readLastDriveTimes(tenantEnv, tenantId, needsTrip);
+        for (const row of needsTrip) {
+          const lastTrip = drives.get(normalizeId(row.id) || "");
+          if (!lastTrip) continue;
+          await upsertAssetMerged(tenantEnv, tenantId, { id: row.id, imei: row.imei, lastTrip });
+          changed = true;
+        }
+      }
+      for (const asset of rows) {
         const patch = streamaxPositionPatch(asset, devices);
         if (!patch) continue;
         await upsertAssetMerged(tenantEnv, tenantId, patch);
@@ -9386,22 +9357,26 @@ const getLatestTelemetrySnapshot = (eventRecord: any, createdAtFallback: string)
   };
 };
 
+/** Last recorded drive of vehicles that report but have no Last Trip saved; empty when history cannot be read. */
+async function readLastDriveTimes(env: Env, tenantId: string, assets: Record<string, unknown>[]): Promise<Map<string, string>> {
+  const ids = assets
+    .filter((row) => !String(row.lastTrip ?? "").trim() && String(row.lastSeen ?? row.lastPosition ?? "").trim())
+    .map((row) => String(row.id ?? "").trim())
+    .filter(Boolean)
+    .slice(0, LAST_DRIVE_MAX_ASSETS);
+  if (!ids.length) return new Map();
+  try {
+    const rows = await env.VIVI_D1.prepare(lastDriveSql(ids.length)).bind(tenantId, ...ids).all<{ assetId?: string; at?: string }>();
+    return new Map((rows.results ?? []).map((row) => [normalizeId(row.assetId) || "", String(row.at ?? "")]));
+  } catch {
+    return new Map();
+  }
+}
+
 /** One latest fix per asset. Avoids scanning hundreds of full telemetry blobs on the fleet list. */
 async function readLatestTelemetryForAssetList(env: Env, tenantId: string) {
   await ensureD1Tables(env);
-  const rows = await env.VIVI_D1.prepare(
-    `SELECT e.asset_id, e.imei, e.created_at, e.data
-     FROM telemetry_events e
-     INNER JOIN (
-       SELECT asset_id, MAX(created_at) AS created_at
-       FROM telemetry_events
-       WHERE tenant_id = ?1 AND IFNULL(asset_id, '') != ''
-       GROUP BY asset_id
-     ) latest
-       ON e.tenant_id = ?1
-      AND e.asset_id = latest.asset_id
-      AND e.created_at = latest.created_at`
-  )
+  const rows = await env.VIVI_D1.prepare(LATEST_TELEMETRY_SQL)
     .bind(tenantId)
     .all();
 
@@ -15332,6 +15307,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
                 } catch {
                   // Fleet list still returns when the latest-fix query is unavailable.
                 }
+                const lastDrives = await readLastDriveTimes(env, tenantId, assets);
                 const enrichedAssets = assets.map((asset) => {
                   const id = normalizeId((asset as any)?.id ?? (asset as any)?.registration ?? (asset as any)?.imei);
                   const imei = String((asset as any)?.imei ?? "").trim();
@@ -15345,7 +15321,8 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
                   const tripMs = tripAt ? Date.parse(tripAt) : NaN;
                   const snapMs = Date.parse(snap.at);
                   const positionStale = !Number.isFinite(seenMs) || (Number.isFinite(snapMs) && snapMs >= seenMs);
-                  const tripStale = !Number.isFinite(tripMs) || (Number.isFinite(snapMs) && snapMs >= tripMs);
+                  const nextTripAt = resolveLastTrip(tripAt, snap, id ? lastDrives.get(id) : undefined);
+                  const tripStale = nextTripAt !== String(tripAt ?? "").trim();
                   // Last Position must never lag behind Last Trip.
                   const positionBehindTrip =
                     Number.isFinite(tripMs) && (!Number.isFinite(seenMs) || tripMs > seenMs);
@@ -15354,7 +15331,6 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
                   const nextPositionAt =
                     newestTimestamp(positionStale || tripStale ? snap.at : "", positionBehindTrip ? tripAt : "", seenAt) ||
                     snap.at;
-                  const nextTripAt = tripStale ? snap.at : tripAt || nextPositionAt;
 
                   const existingLocation = pickFirstString(
                     (asset as any)?.lastLocation,
@@ -15368,7 +15344,7 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
                     ...(asset as any),
                     lastSeen: nextPositionAt,
                     lastPosition: nextPositionAt,
-                    lastTrip: newestTimestamp(nextTripAt, nextPositionAt) || nextPositionAt,
+                    lastTrip: nextTripAt,
                     ...(applyLiveFields && hasCoordinates
                       ? {
                           lat: snap.lat,
@@ -17193,6 +17169,128 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
           }
 
           return badRequest("Unsupported method for /b2/hierarchy/assign", 405);
+        }
+
+        if (url.pathname === "/b2/hierarchy/move") {
+          const auth = await requireApiKey(request, env);
+          if (auth) return auth;
+          const tenantId = await resolveTenantId(request, url, env);
+          const actor = await readRbacActorContext(request, env, tenantId);
+          if (!actor) return unauthorized();
+          if (!(actor.isAdmin || actor.isOwnSupport)) return unauthorized();
+          const region = hierarchyRegionFromTenant(tenantId);
+
+          if (request.method === "GET") {
+            const moveId = String(url.searchParams.get("id") ?? "").trim();
+            if (!moveId) return badRequest("id is required");
+            const found = await scopeMoveVpsRequest(env, region, { method: "GET", path: "", query: `id=${encodeURIComponent(moveId)}`, timeoutMs: 15_000 });
+            if (found.status !== 200) return json(found.body ?? { ok: false }, { status: found.status });
+            const move = found.body?.move;
+            if (move?.status === "rbac_pending") {
+              await finishScopeMoveRights(env, region, moveId, move?.rbac?.statements ?? []);
+              move.status = "complete";
+            }
+            return json({ ok: true, move });
+          }
+
+          if (request.method !== "POST") return badRequest("Use GET or POST for /b2/hierarchy/move", 405);
+          const parsed = await readJsonBody<{ type?: string; id?: string; targetId?: string; dryRun?: boolean }>(request);
+          if (!parsed.ok) return badRequest(parsed.error);
+          const moveRequest = {
+            kind: String(parsed.value?.type ?? "") as "site" | "database",
+            id: normalizeId(parsed.value?.id),
+            targetId: normalizeId(parsed.value?.targetId)
+          };
+          const dryRun = parsed.value?.dryRun !== false;
+          const hierarchy = await readHierarchy(env, tenantId);
+          const planned = planScopeMove(hierarchy, moveRequest, region);
+          if (!planned.ok) return json({ ok: false, code: planned.code, error: planned.error }, { status: planned.status });
+          const plan = planned.plan;
+          const rights = await planScopeMoveRights(env, plan);
+
+          if (dryRun) {
+            const preview = await scopeMoveVpsRequest(env, region, {
+              method: "POST",
+              path: "",
+              body: { ...moveRequest, dryRun: true },
+              timeoutMs: 120_000
+            });
+            if (preview.status !== 200 || !preview.body?.ok) {
+              return json({ ok: false, code: preview.body?.code, error: preview.body?.error ?? "Preview failed." }, { status: preview.status || 502 });
+            }
+            return json({ ok: true, preview: { ...preview.body, users: rights.summary } });
+          }
+
+          const moveId = uuid();
+          const actorEmail = actor.userId ? (await readRbacUserEmails(env, [actor.userId])).get(actor.userId) ?? actor.userId : "admin";
+          let applied: { status: number; body: any };
+          try {
+            applied = await scopeMoveVpsRequest(env, region, {
+              method: "POST",
+              path: "",
+              body: {
+                ...moveRequest,
+                dryRun: false,
+                moveId,
+                actor: actorEmail,
+                rbac: { statements: rights.statements, restore: rights.restore, summary: rights.summary }
+              }
+            });
+          } catch (error) {
+            // The VPS may still finish; GET /b2/hierarchy/move?id= completes the rights once it has.
+            return json({ ok: false, pending: true, moveId, error: String((error as Error)?.message ?? error) }, { status: 202 });
+          }
+          if (applied.status !== 200 || !applied.body?.ok) {
+            return json({ ok: false, code: applied.body?.code, error: applied.body?.error ?? "Move failed. Nothing was changed." }, { status: applied.status || 502 });
+          }
+
+          try {
+            await finishScopeMoveRights(env, region, moveId, rights.statements);
+          } catch (error) {
+            // Rights could not be written: put the data back where it was.
+            const backTarget = plan.kind === "site" ? plan.from.dbId ?? "" : plan.from.orgId;
+            const reverted = await scopeMoveVpsRequest(env, region, {
+              method: "POST",
+              path: "",
+              body: { kind: plan.kind, id: plan.itemId, targetId: backTarget, dryRun: false, moveId: `${moveId}-revert`, actor: actorEmail }
+            }).catch((revertError) => ({ status: 500, body: { ok: false, error: String(revertError) } }));
+            if (reverted.status === 200 && reverted.body?.ok) {
+              await scopeMoveVpsRequest(env, region, { method: "POST", path: "/status", body: { id: moveId, status: "reverted" }, timeoutMs: 15_000 }).catch(() => undefined);
+            }
+            console.error("[hierarchy-move] rights update failed", moveId, error, reverted.body);
+            return json(
+              {
+                ok: false,
+                code: "rights_failed",
+                moveId,
+                reverted: Boolean(reverted.body?.ok),
+                error: reverted.body?.ok
+                  ? "User rights could not be updated. The move was undone."
+                  : "User rights could not be updated and the move could not be undone automatically."
+              },
+              { status: 500 }
+            );
+          }
+
+          const nextTree = normalizeHierarchyRoot(applied.body?.tree ?? plan.tree);
+          try {
+            await syncHierarchyLabelsToTraccarDevices(env, nextTree, { dbId: plan.to.dbId ?? "" });
+          } catch (error) {
+            console.warn("[hierarchy-move] failed to sync labels to Traccar", error);
+          }
+          return json({
+            ok: true,
+            moveId,
+            kind: plan.kind,
+            itemId: plan.itemId,
+            from: plan.from,
+            to: plan.to,
+            tenantId: plan.toTenants[0],
+            counts: applied.body?.counts ?? {},
+            total: applied.body?.total ?? 0,
+            users: rights.summary,
+            hierarchy: filterHierarchyForRegion(nextTree, resolveRequestRegion(request))
+          });
         }
 
         if (url.pathname === "/b2/hierarchy" || url.pathname.startsWith("/b2/hierarchy/")) {

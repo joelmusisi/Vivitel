@@ -75,4 +75,19 @@ describe("loadTripsWithDayCache", () => {
       vi.useRealTimers();
     }
   });
+
+  it("asks once for a day that several widgets request at the same time", async () => {
+    const dayStart = Math.floor(Date.now() / DAY) * DAY;
+    const from = new Date(dayStart - 10 * DAY).toISOString();
+    const to = new Date(dayStart - 8 * DAY).toISOString();
+    const fetchRange = vi.fn(async (ids: string[], fromIso: string) => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return { ok: true, trips: ids.map((id) => ({ deviceId: id, startTime: fromIso })) };
+    });
+    const results = await Promise.all(
+      [1, 2, 3, 4].map(() => loadTripsWithDayCache<Trip>(["5", "6"], from, to, "test-shared", fetchRange))
+    );
+    expect(fetchRange).toHaveBeenCalledTimes(2);
+    for (const result of results) expect(result.trips).toHaveLength(4);
+  });
 });

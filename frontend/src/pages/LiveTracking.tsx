@@ -3507,8 +3507,8 @@ export default function LiveTracking() {
       { key: "gps", label: "GPS Coordinates", minWidth: 190, render: (a: AssetRow) => a.gps },
       { key: "heading", label: "Heading", minWidth: 100, render: (a: AssetRow) => a.heading },
       { key: "ignition", label: "Ignition Status", minWidth: 120, render: (a: AssetRow) => a.ignition },
-      { key: "lastNotification", label: "Last Active Notification", minWidth: 190, render: (a: AssetRow) => a.lastActive },
-      { key: "lastNotificationValue", label: "Last Active Notification Value", minWidth: 220, render: (a: AssetRow) => a.lastNotificationValue },
+      { key: "lastNotification", label: "Last Active Event", minWidth: 190, render: (a: AssetRow) => a.lastActive },
+      { key: "lastNotificationValue", label: "Last Active Event Value", minWidth: 220, render: (a: AssetRow) => a.lastNotificationValue },
       {
         key: "location",
         label: "Location",
@@ -8479,7 +8479,7 @@ export default function LiveTracking() {
                       >
                         <Popup>
                           <div className="easytrack-popup">
-                            <div className="easytrack-popup-title">Notification event</div>
+                            <div className="easytrack-popup-title">Event</div>
                             <div className="easytrack-popup-body">
                               <div className="easytrack-popup-row">
                                 <span>Asset</span>
@@ -8496,7 +8496,7 @@ export default function LiveTracking() {
                                 </strong>
                               </div>
                               <div className="easytrack-popup-row">
-                                <span>Notification</span>
+                                <span>Event</span>
                                 <strong>{matchedNotification.labels.map(notificationDisplayName).join(", ") || "Unknown"}</strong>
                               </div>
                               <div className="easytrack-popup-row">
@@ -8580,7 +8580,7 @@ export default function LiveTracking() {
                     >
                       <Popup>
                         <div className="easytrack-popup">
-                          <div className="easytrack-popup-title">Notification event</div>
+                          <div className="easytrack-popup-title">Event</div>
                           <div className="easytrack-popup-body">
                             <div className="easytrack-popup-row">
                               <span>Location</span>
@@ -8591,7 +8591,7 @@ export default function LiveTracking() {
                               </strong>
                             </div>
                             <div className="easytrack-popup-row">
-                              <span>Notification</span>
+                              <span>Event</span>
                               <strong>{point.labels.map(notificationDisplayName).join(", ") || "Unknown"}</strong>
                             </div>
                             <div className="easytrack-popup-row">
@@ -8652,7 +8652,7 @@ export default function LiveTracking() {
                           </div>
                           <div className="easytrack-popup-row">
                             <span>Event</span>
-                            <strong>{point.labels.map(notificationDisplayName).join(", ") || "Notification-triggered recording"}</strong>
+                            <strong>{point.labels.map(notificationDisplayName).join(", ") || "Event-triggered recording"}</strong>
                           </div>
                           <div className="easytrack-popup-row">
                             <span>Date and time</span>
@@ -9603,7 +9603,7 @@ export default function LiveTracking() {
               title="Select alerts"
               rows={events}
               selected={selectedEvents}
-              emptyMessage="No bound notifications for this site. Add events in Control → Bindings → Notifications Bindings."
+              emptyMessage="No bound events for this site. Add events in Control → Bindings → Events Bindings."
               onToggle={toggleEvent}
               onSelectAll={(ids) => commitSelectedEvents(new Set(ids))}
               onCancel={() => setShowEventsModal(false)}

@@ -3,6 +3,7 @@ import {
   isLocationBindingOverspeedMarker,
   knotsToKph,
   kphToKnots,
+  speedLimitKnots,
   locationBindingOverspeedMarker,
   parseSpeedKph,
   planLocationAlertNotifications,
@@ -16,6 +17,14 @@ describe("speed units", () => {
   it("converts km/h to Traccar knots and back", () => {
     expect(kphToKnots(80)).toBeCloseTo(43.1965, 4);
     expect(knotsToKph(kphToKnots(80))).toBeCloseTo(80, 9);
+  });
+
+  it("does not count driving exactly at the limit as over it, and counts 1 km/h more", () => {
+    // Knots as the Traccar server stored them for 20 and 21 km/h.
+    expect(speedLimitKnots(20)).toBeGreaterThan(10.799140000000001);
+    expect(speedLimitKnots(20)).toBeLessThan(11.339097);
+    for (let kph = 1; kph <= 200; kph += 1) expect(Math.round(knotsToKph(speedLimitKnots(kph)))).toBe(kph);
+    expect(speedLimitKnots(0)).toBe(0);
   });
 
   it("parses library speed text", () => {

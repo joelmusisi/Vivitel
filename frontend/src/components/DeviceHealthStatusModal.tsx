@@ -599,7 +599,7 @@ export default function DeviceHealthStatusModal({ imei, from, to, silentAfterMs,
               <div className="dhs-overview">
                 {notificationFaults?.length ? (
                   <div className="dhs-section">
-                    <div className="dhs-section-title">Notification faults</div>
+                    <div className="dhs-section-title">Event faults</div>
                     <div className="device-health-error">
                       {notificationFaults.map((fault) => (
                         <div key={fault.id}>{describeNotificationFault(fault)}</div>

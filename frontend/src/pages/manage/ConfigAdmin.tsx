@@ -430,7 +430,7 @@ const locationBindingOptions: string[] = [];
 const deviceBindingOptions: string[] = [];
 
 const defaultNotificationBindingOptions = [
-  "Default notification template",
+  "Default event template",
   "Speeding alerts",
   "Harsh braking"
 ];
@@ -483,7 +483,7 @@ const pageConfigs: Record<string, AdminPageConfig> = {
       "IMEI",
       "Site",
       "Mobile Device Binding",
-      "Notification Binding",
+      "Event Binding",
       "Configuration Date",
       "Configuration status",
       "Config Compile Status",
@@ -499,7 +499,7 @@ const pageConfigs: Record<string, AdminPageConfig> = {
     formFields: [
       { label: "Group name", placeholder: "e.g. Muli_Transport_Fuel_Test" },
       { label: "Site", placeholder: "Select site" },
-      { label: "Notifications binding", placeholder: "Select notifications binding" },
+      { label: "Events binding", placeholder: "Select events binding" },
       { label: "Location binding", placeholder: "Select location binding" },
       { label: "Devices binding", placeholder: "Select device binding" }
     ]
@@ -1410,7 +1410,7 @@ export default function ConfigAdmin() {
         return row.site;
       case "Mobile Device Binding":
         return row.deviceBindingName;
-      case "Notification Binding":
+      case "Event Binding":
         return row.notificationBindingName;
       case "Configuration Date":
         return row.configurationDate;
@@ -1480,7 +1480,7 @@ export default function ConfigAdmin() {
     setFormDraft({
       "Group name": group?.name ?? match.cells[0] ?? "",
       Site: group?.site ?? match.cells[1] ?? "",
-      "Notifications binding": group?.notificationBinding ?? "",
+      "Events binding": group?.notificationBinding ?? "",
       "Location binding": group?.locationBinding ?? "",
       "Devices binding": group?.deviceBinding ?? ""
     });
@@ -1524,7 +1524,7 @@ export default function ConfigAdmin() {
   const buildDraftFromGroup = (group: ConfigGroupRecord) => ({
     "Group name": group.name ?? "",
     Site: group.site ?? "",
-    "Notifications binding": group.notificationBinding ?? "",
+    "Events binding": group.notificationBinding ?? "",
     "Location binding": group.locationBinding ?? "",
     "Devices binding": group.deviceBinding ?? ""
   });
@@ -1537,7 +1537,7 @@ export default function ConfigAdmin() {
       return {
         "Group name": row.cells[0] ?? "",
         Site: row.cells[1] ?? "",
-        "Notifications binding": "",
+        "Events binding": "",
         "Location binding": "",
         "Devices binding": ""
       };
@@ -1571,7 +1571,7 @@ export default function ConfigAdmin() {
     }
     navigate(BINDINGS_PAGE_PATH, {
       state: {
-        section: kind === "notifications" ? "Notifications Bindings" : "Devices Bindings",
+        section: kind === "notifications" ? "Events Bindings" : "Devices Bindings",
         bindingName: name
       }
     });
@@ -1620,7 +1620,7 @@ export default function ConfigAdmin() {
     const notificationBinding = String(assetOverrideModal.notificationBinding ?? "").trim();
     const deviceBinding = String(assetOverrideModal.deviceBinding ?? "").trim();
     if (!notificationBinding || !deviceBinding) {
-      showToast("Select both notification and mobile device bindings.", "error");
+      showToast("Select both event and mobile device bindings.", "error");
       return;
     }
     const asset = findTenantAssetByKey(assetOverrideModal.assetKey);
@@ -1798,7 +1798,7 @@ export default function ConfigAdmin() {
     }
     if (!canCompileConfigGroup(group, deviceLocationMonitoringByName)) {
       showToast(
-        "Set site, notifications, and devices bindings (and location when required) before compiling.",
+        "Set site, events, and devices bindings (and location when required) before compiling.",
         "error"
       );
       return;
@@ -1908,7 +1908,7 @@ export default function ConfigAdmin() {
     }
     if (!canCompileConfigGroup(group, deviceLocationMonitoringByName)) {
       showToast(
-        "Set site, notifications, and devices bindings (and location when required) before compiling.",
+        "Set site, events, and devices bindings (and location when required) before compiling.",
         "error"
       );
       return;
@@ -2282,7 +2282,7 @@ export default function ConfigAdmin() {
                         <button
                           type="button"
                           className="config-groups-asset-link"
-                          title="Adjust notification and mobile device bindings for this asset"
+                          title="Adjust event and mobile device bindings for this asset"
                           onClick={() => openAssetOverrideEditor(row)}
                         >
                           {row.description}
@@ -2308,13 +2308,13 @@ export default function ConfigAdmin() {
                         )}
                       </span>
                       )}
-                      {isConfigAssetColVisible("Notification Binding") && (
+                      {isConfigAssetColVisible("Event Binding") && (
                       <span>
                         {row.notificationBindingName ? (
                           <button
                             type="button"
                             className="config-groups-binding-link"
-                            title="Open notification binding settings"
+                            title="Open event binding settings"
                             onClick={() =>
                               openBindingSettingsPanel("notifications", row.notificationBindingName)
                             }
@@ -2732,7 +2732,7 @@ export default function ConfigAdmin() {
               <div>
                 <div className="admin-modal-title">Asset bindings</div>
                 <div className="admin-modal-sub">
-                  Adjust notification and mobile device bindings for {assetOverrideModal.description}. Changes
+                  Adjust event and mobile device bindings for {assetOverrideModal.description}. Changes
                   apply to this asset only and will flag it.
                 </div>
               </div>
@@ -2747,7 +2747,7 @@ export default function ConfigAdmin() {
             <div className="admin-modal-body">
               <label className="admin-modal-field">
                 <span className="config-groups-field-label-row">
-                  Notification Binding
+                  Event Binding
                   {assetOverrideModal.notificationBinding ? (
                     <button
                       type="button"
@@ -2768,7 +2768,7 @@ export default function ConfigAdmin() {
                     )
                   }
                 >
-                  <option value="">Select notification binding</option>
+                  <option value="">Select event binding</option>
                   {(
                     assetOverrideModal.notificationBinding
                     && !notificationOptions.includes(assetOverrideModal.notificationBinding)
@@ -2869,7 +2869,7 @@ export default function ConfigAdmin() {
                   const options =
                     field.label === "Site"
                       ? siteOptions
-                      : field.label === "Notifications binding"
+                      : field.label === "Events binding"
                       ? notificationOptions
                       : field.label === "Location binding"
                         ? locationOptions
@@ -2879,7 +2879,7 @@ export default function ConfigAdmin() {
                     ? [currentValue, ...options]
                     : options;
                   const openSettingsKind =
-                    field.label === "Notifications binding"
+                    field.label === "Events binding"
                       ? ("notifications" as const)
                       : field.label === "Devices binding"
                         ? ("devices" as const)
@@ -2955,7 +2955,7 @@ export default function ConfigAdmin() {
                     if (location.pathname === configGroupPath) {
                       const name = (formDraft["Group name"] ?? "").trim();
                       const site = (formDraft["Site"] ?? "").trim();
-                      const notificationBinding = (formDraft["Notifications binding"] ?? "").trim();
+                      const notificationBinding = (formDraft["Events binding"] ?? "").trim();
                       const locationBinding = (formDraft["Location binding"] ?? "").trim();
                       const deviceBinding = (formDraft["Devices binding"] ?? "").trim();
                       const requiresLocationBinding = deviceBinding
@@ -2963,8 +2963,8 @@ export default function ConfigAdmin() {
                         : false;
                       if (!name || !site || !notificationBinding || !deviceBinding || (requiresLocationBinding && !locationBinding)) {
                         alert(requiresLocationBinding
-                          ? "Select a site, Notifications, Devices, and Location binding before saving."
-                          : "Select a site, Notifications, and Devices binding before saving.");
+                          ? "Select a site, Events, Devices, and Location binding before saving."
+                          : "Select a site, Events, and Devices binding before saving.");
                         return;
                       }
                       const id = editingRowId ?? `cfg-${Date.now()}`;

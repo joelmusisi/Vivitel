@@ -82,7 +82,9 @@ import { registerPatBindingsKvRoutes } from "./presentation/storage/registerPatB
 import { registerOperationalHierarchyRoutes } from "./presentation/storage/registerOperationalHierarchyRoutes";
 import { registerOperationalRealtimeRoutes } from "./presentation/storage/registerOperationalRealtimeRoutes";
 import { registerOperationalWorkerStorageRoutes } from "./presentation/storage/registerOperationalWorkerStorageRoutes";
-import { registerTraccarHistoryRoutes } from "./presentation/history/registerTraccarHistoryRoutes";
+import { hasForwardKey, registerTraccarHistoryRoutes } from "./presentation/history/registerTraccarHistoryRoutes";
+import { createAssetPositionSync } from "./shared/assetPositionSync";
+import { DRIVING_MIN_KPH } from "./shared/lastTrip";
 import { createTraccarPositionStore } from "./shared/traccarPositionStore";
 import { createTicketStore } from "./shared/supportTickets/ticketStore";
 import { createResendSender, type SupportDeskConfig } from "./shared/supportTickets/supportDesk";
@@ -498,14 +500,13 @@ console.log(`Vivi service role: ${serviceRole.role}`);
 const MAX_IN_FLIGHT = Math.max(50, Number(process.env.VPS_MAX_IN_FLIGHT ?? 400) || 400);
 let inFlightRequests = 0;
 let eventLoopLagMs = 0;
-const lagSampleStarted = Date.now();
+// How late each one-second tick arrives is how long the process was blocked.
+let lastLagTickMs = Date.now();
 setInterval(() => {
-  const expected = Date.now();
-  setImmediate(() => {
-    eventLoopLagMs = Math.max(0, Date.now() - expected);
-  });
+  const now = Date.now();
+  eventLoopLagMs = Math.max(0, now - lastLagTickMs - 1000);
+  lastLagTickMs = now;
 }, 1000).unref?.();
-void lagSampleStarted;
 
 app.use((req, res, next) => {
   if (req.path === "/health/live" || req.path === "/health/ready" || req.path === "/metrics") {
@@ -547,7 +548,11 @@ if (VPS_RATE_LIMIT_ENABLED) {
         || req.path === "/deliver/health"
         // The Worker's service-key calls carry every signed-in user's traffic from a few
         // Cloudflare addresses; the Worker checks the user first, so they skip the anonymous cap.
-        || hasServiceKey(req, [API_KEY, WORKER_API_KEY]),
+        || hasServiceKey(req, [API_KEY, WORKER_API_KEY])
+        // One Traccar server sends every vehicle's positions from a single address: at 600 a minute,
+        // about 300 vehicles would already have positions refused. A wrong key is still limited.
+        || (req.path === "/ingest/traccar-position"
+          && hasForwardKey(String(process.env.TRACCAR_FORWARD_KEY ?? "").trim(), String(req.query.k ?? ""))),
       onLimited: () => {
         vpsMetrics.counters.rateLimitExceeded.inc();
       },
@@ -955,7 +960,7 @@ function startQueclinkTcpIngest() {
 
 registerRootRoute({ app });
 
-registerOperationalHierarchyRoutes({ app, db, requireApiKey });
+registerOperationalHierarchyRoutes({ app, db, requireApiKey, cacheDel: valkeyDel });
 registerOperationalRealtimeRoutes({ app, db, requireApiKey });
 const requireConfiguredWorkerApiKey = (req: any, res: any): boolean => {
   if (!API_KEY.trim()) {
@@ -974,9 +979,31 @@ if (Database) {
     Database,
     process.env.TRACCAR_POSITIONS_DB_PATH ?? path.join(path.dirname(DB_PATH), "traccar-positions.db")
   );
+  const assetPositions = createAssetPositionSync(db);
+  // Catch up on the last day (positions stored while this server was restarting), a few vehicles at a
+  // time so a large fleet never delays the start or holds up requests.
+  void (async () => {
+    const dayAgo = Date.now() - 86_400_000;
+    const known = db
+      .prepare("SELECT DISTINCT json_extract(data, '$.traccarDeviceId') AS device FROM assets WHERE json_valid(data)")
+      .all() as Array<{ device: unknown }>;
+    for (let i = 0; i < known.length; i += 1) {
+      const device = Math.trunc(Number(known[i].device));
+      if (device > 0) assetPositions.add(traccarPositions.readLatest(device, dayAgo, DRIVING_MIN_KPH / 1.852));
+      if (i % 20 === 19) await new Promise((resolve) => setImmediate(resolve));
+    }
+  })().catch((error) => console.error("[asset-positions] Catch-up failed:", error));
+  setInterval(() => {
+    try {
+      assetPositions.flush();
+    } catch (error) {
+      console.error("[asset-positions] Update failed, will retry:", error);
+    }
+  }, 10_000).unref?.();
   registerTraccarHistoryRoutes({
     app,
     store: traccarPositions,
+    onPosition: (position) => assetPositions.add([position]),
     requireApiKey: requireConfiguredWorkerApiKey,
     forwardKey: String(process.env.TRACCAR_FORWARD_KEY ?? "").trim(),
     resolveTripRules: createDeviceTripRulesResolver({

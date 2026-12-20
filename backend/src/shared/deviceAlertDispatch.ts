@@ -39,7 +39,7 @@ import {
 } from "./serverAlertRules";
 import { alertSelectionAllows, bindingCoversSiteEvent, libraryNotificationIsAvailable } from "./siteNotificationScope";
 import { resolveUserAlertDeliveryFromParameters } from "./notificationAlertDelivery";
-import { locationRulesForEvent } from "./locationAlertRules";
+import { eventSpeedKph, eventSpeedLimitKph, locationRulesForEvent, speedLimitText } from "./locationAlertRules";
 import { pairedCamera, recordsVideo } from "./trackerax/pairedCamera";
 import {
   alertDedupeKey,
@@ -191,6 +191,8 @@ function buildEmailEventFromContext(input: {
   eventTime: string;
   position?: Record<string, unknown>;
   attributes?: Record<string, unknown>;
+  /** The library event that fired: its limit is shown when the event carries none. */
+  libraryRow?: ServerLibraryRow;
   timeZoneSettings?: SiteTimeZoneSettings | null;
   googleMapsApiKey?: string;
 }): DeviceAlertEmailEvent {
@@ -200,11 +202,12 @@ function buildEmailEventFromContext(input: {
   const posAttrs = (position.attributes && typeof position.attributes === "object"
     ? position.attributes
     : {}) as Record<string, unknown>;
-  const rawSpeed = Number(attrs.speedKph ?? position.speedKph ?? attrs.speed ?? position.speed ?? posAttrs.speed ?? NaN);
-  const speedAlreadyKph = attrs.speedKph != null || position.speedKph != null;
-  const speedKph = Number.isFinite(rawSpeed)
-    ? Math.round(speedAlreadyKph || rawSpeed > 120 ? rawSpeed : rawSpeed * 1.852)
-    : undefined;
+  // `speedKph` is km/h already; Traccar's `speed` is always knots.
+  const exactKph = eventSpeedKph({
+    speedKph: attrs.speedKph ?? position.speedKph ?? undefined,
+    speed: attrs.speed ?? position.speed ?? posAttrs.speed ?? undefined
+  });
+  const speedKph = exactKph === undefined ? undefined : Math.round(exactKph);
   const speedText = speedKph != null ? `${speedKph} km/h` : undefined;
   const course = Number(position.course ?? position.heading ?? attrs.course ?? NaN);
   const heading = formatCompassHeading(course);
@@ -244,7 +247,7 @@ function buildEmailEventFromContext(input: {
     latitude: Number.isFinite(latitude) ? latitude : undefined,
     longitude: Number.isFinite(longitude) ? longitude : undefined,
     actualSpeed: speedText,
-    speedLimit: "NA km/h",
+    speedLimit: speedLimitText(eventSpeedLimitKph(attrs, input.libraryRow)),
     heading,
     mapImageUrl: buildAlertMapImageUrl(latitude, longitude, input.googleMapsApiKey)
   };
@@ -470,6 +473,7 @@ export async function dispatchDeviceAlertEmailsForTraccarEvent(
       eventTime,
       position,
       attributes: attrs,
+      libraryRow,
       timeZoneSettings,
       googleMapsApiKey: env.GOOGLE_MAPS_API_KEY
     });

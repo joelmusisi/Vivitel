@@ -109,6 +109,9 @@ describe("VPS hierarchy persistence", () => {
       put: vi.fn((path: string, handler: (req: any, res: any) => unknown) => {
         handlers[`PUT ${path}`] = handler;
       }),
+      post: vi.fn((path: string, handler: (req: any, res: any) => unknown) => {
+        handlers[`POST ${path}`] = handler;
+      }),
     };
     const run = vi.fn();
     const db = {

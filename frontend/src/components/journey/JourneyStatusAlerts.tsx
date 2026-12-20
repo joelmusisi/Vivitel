@@ -78,7 +78,7 @@ export default function JourneyStatusAlerts({
       {showLinks && (
         <div className="journey-link-row">
           <Link to={STREAMS_PATH}>Open Streams / Info Hub</Link>
-          <Link to={NOTIFICATIONS_BINDINGS_PATH}>Notification bindings</Link>
+          <Link to={NOTIFICATIONS_BINDINGS_PATH}>Event bindings</Link>
         </div>
       )}
 

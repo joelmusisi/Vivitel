@@ -143,9 +143,9 @@ describe("built-in default notifications", () => {
 });
 
 describe("Fuel raise (renamed from Fuel increase)", () => {
-  it("is Traccar's fuelIncrease event under either name", () => {
-    expect(nativeTraccarTypeForLibraryRow({ description: "Fuel raise" })).toBe("fuelIncrease");
-    expect(nativeTraccarTypeForLibraryRow({ description: "Fuel increase" })).toBe("fuelIncrease");
+  it("is Traccar's deviceFuelIncrease event under either name", () => {
+    expect(nativeTraccarTypeForLibraryRow({ description: "Fuel raise" })).toBe("deviceFuelIncrease");
+    expect(nativeTraccarTypeForLibraryRow({ description: "Fuel increase" })).toBe("deviceFuelIncrease");
   });
 
   it("Fuel drop and Fuel raise are always on, even in a library saved before the change", () => {

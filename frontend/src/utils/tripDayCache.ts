@@ -173,6 +173,19 @@ async function mapPool<T>(items: T[], limit: number, worker: (item: T) => Promis
  * Trips for `ids` over [fromIso, toIso]. `ok` is false when any part failed to
  * load (failed days are not cached). `scope` separates servers / tenants.
  */
+/**
+ * Home asks for the same days from several widgets at once (trips, fuel, movement). Identical requests
+ * still in flight share one answer, so each day is fetched once instead of once per widget.
+ */
+const inflightDays = new Map<string, Promise<any>>();
+function sharedDayFetch<R>(key: string, run: () => Promise<R>): Promise<R> {
+  const existing = inflightDays.get(key);
+  if (existing) return existing as Promise<R>;
+  const promise = run().finally(() => inflightDays.delete(key));
+  inflightDays.set(key, promise);
+  return promise;
+}
+
 export async function loadTripsWithDayCache<T extends DeviceTrip>(
   ids: string[],
   fromIso: string,
@@ -211,7 +224,9 @@ export async function loadTripsWithDayCache<T extends DeviceTrip>(
   await mapPool(slices, DAY_FETCH_CONCURRENCY, async ({ start, end, settled }) => {
     const missing = settled ? ids.filter((id) => !memory.has(cacheKey(id, start, end))) : ids;
     if (missing.length > 0) {
-      const result = await fetchInBatches(missing, iso(start), iso(end), fetchRange);
+      const result = await sharedDayFetch(`${scope}|${start}|${end}|${[...missing].sort().join(",")}`, () =>
+        fetchInBatches(missing, iso(start), iso(end), fetchRange)
+      );
       if (result.failedIds.size > 0) ok = false;
       if (!settled) {
         trips.push(...result.trips);

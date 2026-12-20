@@ -102,9 +102,10 @@ import {
 } from "../utils/saveFeedback";
 import { resolveAssetDotStatus, resolveLastMoveAtMs, shouldShowAssetStatusDot } from "../utils/assetStatus";
 import { AssetStatusDot } from "../components/AssetStatusDot";
+import { dropInventedLastTrips } from "../utils/lastTripCache";
 import { applyTraccarLiveSnapshotsToAssets, parseTimestampMs } from "../utils/traccarLive";
 import { overlayLivePositions, rememberLivePositions } from "../utils/assetLiveCache";
-import { extractAssetMovement, extractAssetSpeedKph, movementFromSpeedKph } from "../utils/assetTelemetryFields";
+import { extractAssetMovement, extractAssetSpeedKph, isMovingSpeedKph, movementFromSpeedKph } from "../utils/assetTelemetryFields";
 import { databaseSiteNames, HIERARCHY_CHANGED_EVENT, imeisForSiteGroup, matchesStoredSiteSelection, missingDevicesForSite, normalizeSelectionText, readStoredSelectionScope, resolveAssetSiteName, type StoredSelectionScope } from "../utils/selectionScope";
 import { hierarchyLabelsFromSelectedPath } from "../utils/traccarViviNaming";
 import { isSharedDemoDatabaseTenant } from "../utils/regionHierarchy";
@@ -509,6 +510,7 @@ const fuelTypes = [
 
 const readAssetsCache = (): Asset[] => {
   if (typeof window === "undefined") return [];
+  dropInventedLastTrips(window.localStorage);
   const tenantId = String(getTenantId() ?? "").trim();
   if (!tenantId) return [];
   try {
@@ -959,8 +961,9 @@ export default function Assets() {
           .sort()
           .reverse()[0] ?? "";
       // Live lastSeen must win over a stale stored lastPosition; trip may not lead position.
+      // Last seen is not a trip: a parked vehicle keeps reporting.
       const lastPositionIso = newestIso(lastPositionRaw, lastSeenIso);
-      const lastTripIso = newestIso(ignitionOnIso, lastTripRaw, lastSeenIso);
+      const lastTripIso = newestIso(ignitionOnIso, lastTripRaw);
       const positionIso = newestIso(lastPositionIso, lastTripIso);
 
       next.push({
@@ -1038,8 +1041,10 @@ export default function Assets() {
     const currentSeenMs = toMsOrNaN(asset.lastSeen ?? asset.lastPosition);
     const currentTripMs = toMsOrNaN(asset.lastTrip);
     const canRefreshSeen = Boolean(incoming.at) && (!Number.isFinite(currentSeenMs) || incomingMs >= currentSeenMs);
-    const canRefreshTrip = Boolean(incoming.at) && (!Number.isFinite(currentTripMs) || incomingMs >= currentTripMs);
     const latest = incoming.telemetryLatest as Record<string, unknown> | undefined;
+    const driving = latest?.ignition === true || isMovingSpeedKph(incoming.speed);
+    const canRefreshTrip =
+      driving && Boolean(incoming.at) && (!Number.isFinite(currentTripMs) || incomingMs >= currentTripMs);
     const lat =
       typeof incoming.lat === "number"
         ? incoming.lat
@@ -1121,7 +1126,9 @@ export default function Assets() {
       const lastTripMs = toMsOrNaN(asset.lastTrip);
       // Probe rows that are stale, or rows still missing Last Trip so ignition-on can be backfilled.
       return !Number.isFinite(lastSeenMs) || Date.now() - lastSeenMs > 60 * 60 * 1000 || !Number.isFinite(lastTripMs);
-    });
+    })
+      // Rows with no Last Trip yet go first, so the empty cells fill before stale ones are re-checked.
+      .sort((a, b) => Number(Number.isFinite(toMsOrNaN(a.lastTrip))) - Number(Number.isFinite(toMsOrNaN(b.lastTrip))));
     if (!candidates.length) return assets;
 
     const traccarDeviceIdByImei = new Map<string, string>();
@@ -1131,7 +1138,8 @@ export default function Assets() {
 
     const loadLatestIgnitionOnFromTraccar = async (imei: string) => {
       const needle = String(imei ?? "").trim();
-      if (!needle) return "";
+      // Camera serials with letters are never Traccar devices: skip two pointless lookups.
+      if (!needle || !/^\d+$/.test(needle)) return "";
       if (traccarIgnitionOnByImei.has(needle)) {
         return traccarIgnitionOnByImei.get(needle) ?? "";
       }
@@ -1178,7 +1186,8 @@ export default function Assets() {
       }
     };
 
-    const updates = await mapPool(candidates, 2, async (asset) => {
+    // Each lookup is one small read (no refreshLive); 6 at a time fills a 20-asset site in seconds, not ~20 s.
+    const updates = await mapPool(candidates, 6, async (asset) => {
         const imei = String(asset.imei ?? "").trim();
         // Avoid refreshLive storms — they fan out into Traccar proxy calls and trip Worker 500s.
         const telemetry = await telemetryLookupByImeiDetailed(imei, { refreshLive: false });
@@ -1377,6 +1386,15 @@ export default function Assets() {
     if (options?.enrich === false) return stickyLive;
     try {
       const enriched = await enrichAssetsWithFreshTelemetry(withLive);
+      // Show Last Trip as soon as it is known; the per-asset live-status round below takes many more seconds.
+      const enrichedSticky = withoutDeletedAssets(
+        mergeAssetListsPreservingLocal(mergeStickyLastTrip(enriched, assetsDataRef.current), assetsDataRef.current)
+      );
+      if (enrichedSticky.length) {
+        assetsDataRef.current = enrichedSticky;
+        setAssetsData(enrichedSticky);
+        writeAssetsCache(enrichedSticky);
+      }
       const live = await refreshAssetsLiveStatus(enriched);
       const liveAligned = withoutDeletedAssets((await applyTraccarLiveSnapshotsToAssets(live)) as Asset[]);
       const stickyAligned = mergeStickyLastTrip(liveAligned, assetsDataRef.current);
@@ -1925,7 +1943,23 @@ export default function Assets() {
   const loadedTenantRef = useRef(String(readActiveTenantId() || getTenantId() || "").trim());
   const loadedSiteRef = useRef(readActiveSiteName());
   const [assetsListLoading, setAssetsListLoading] = useState(() => readAssetsCache().length === 0);
-  const [configGroupOptions, setConfigGroupOptions] = useState<ConfigGroupOption[]>([]);
+  // Start from the last list saved for this site, so the table shows group names at once instead of the stored id first.
+  const [configGroupOptions, setConfigGroupOptionsState] = useState<ConfigGroupOption[]>(() => {
+    try {
+      const stored = window.localStorage.getItem(configGroupsCacheKey());
+      const parsed = stored ? JSON.parse(stored) : [];
+      return buildConfigGroupOptions(
+        filterForSiteScope(filterOutMockConfigurationGroups(Array.isArray(parsed) ? parsed : []), readActiveSiteName())
+      );
+    } catch {
+      return [];
+    }
+  });
+  const [configGroupsLoaded, setConfigGroupsLoaded] = useState(false);
+  const setConfigGroupOptions = (options: ConfigGroupOption[]) => {
+    setConfigGroupOptionsState(options);
+    setConfigGroupsLoaded(true);
+  };
   const [siteOptions, setSiteOptions] = useState<string[]>([]);
 
   const findConfigGroupOption = (raw: unknown) => {
@@ -1939,7 +1973,10 @@ export default function Assets() {
   const resolveConfigGroupLabel = (raw: unknown) => {
     const value = String(raw ?? "").trim();
     if (!value || isDashPlaceholder(value)) return "";
-    return findConfigGroupOption(value)?.label || value;
+    const label = findConfigGroupOption(value)?.label;
+    if (label) return label;
+    // Until the group list has loaded, an unknown value is usually the group's id: show nothing rather than the id.
+    return configGroupsLoaded ? value : "";
   };
 
   /** Config Upload Date: when the asset's device accepted its group's compiled configuration (site timezone). */
