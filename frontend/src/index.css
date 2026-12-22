@@ -1049,6 +1049,19 @@ h1 {
   border-color: #3a850d;
 }
 
+.auth-btn--android__text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  line-height: 1.2;
+}
+
+.auth-btn--android__text small {
+  font-size: 0.75rem;
+  font-weight: 500;
+  opacity: 0.8;
+}
+
 .auth-btn--android svg {
   width: 20px;
   height: 20px;

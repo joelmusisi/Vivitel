@@ -149,7 +149,10 @@ const BOTTOM_DOTS = radialDots({
 /** Loaded after the form, so signing in never waits for the map. */
 const LoginMap = lazy(() => import("../components/LoginMap").catch(() => ({ default: () => <></> })));
 
-const ANDROID_APP_URL ="https://vivitel-mobile-app.s3.ca-east-006.backblazeb2.com/mobile-app/vivitel-mobile-direct.apk";
+// Keep in step with mobile-native/package.json (appVersion) on each mobile release.
+const ANDROID_APP_VERSION = "25.01.14";
+// The version query makes browsers and phones fetch the new APK instead of a cached older one.
+const ANDROID_APP_URL = `https://vivitel-mobile-app.s3.ca-east-006.backblazeb2.com/mobile-app/vivitel-mobile-direct.apk?v=${ANDROID_APP_VERSION}`;
 
 const serverLoginUrl =(region: RegionId) => `https://${REGION_SERVERS[region].host}/login?server=${region}`;
 
@@ -409,8 +412,8 @@ export default function Login() {
                 <a
                   className="auth-icon-btn"
                   href={ANDROID_APP_URL}
-                  aria-label={t("VIVi Mobile (Android Version)")}
-                  title={t("VIVi Mobile (Android Version)")}
+                  aria-label={`${t("VIVi Mobile (Android Version)")} ${ANDROID_APP_VERSION}`}
+                  title={`${t("VIVi Mobile (Android Version)")} ${ANDROID_APP_VERSION}`}
                 >
                   <AndroidAppIcon />
                 </a>
@@ -601,7 +604,12 @@ export default function Login() {
               {panel === "signin" && (
                 <a className="auth-btn auth-btn--android" href={ANDROID_APP_URL}>
                   <AndroidLogoIcon />
-                  <span>{t("VIVi Mobile (Android Version)")}</span>
+                  <span className="auth-btn--android__text">
+                    <span>{t("VIVi Mobile (Android Version)")}</span>
+                    <small>
+                      {t("Version {version} · already installed? Tap to update", { version: ANDROID_APP_VERSION })}
+                    </small>
+                  </span>
                 </a>
               )}
             </div>

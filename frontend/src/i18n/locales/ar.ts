@@ -7,6 +7,7 @@ const ar: Messages = {
   "Welcome back": "مرحبًا بعودتك",
   "Start a 14-day demo": "ابدأ تجربة لمدة 14 يومًا",
   "VIVi Mobile (Android Version)": "VIVi Mobile (إصدار Android)",
+  "Version {version} · already installed? Tap to update": "الإصدار {version} · مثبّت بالفعل؟ اضغط للتحديث",
   "Basic User access for 14 continuous days": "وصول مستخدم أساسي لمدة 14 يومًا متواصلة",
   "Sign in to {server}": "تسجيل الدخول إلى {server}",
   "Use the same email and password as on desktop to access your fleet.":
