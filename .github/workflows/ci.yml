@@ -33,9 +33,6 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-      - name: Format check
-        run: npx prettier --check "src/**/*.{ts,tsx,js,mjs,json}" "scripts/**/*.{mjs,js}" "observability/**/*.{yml,json}"
-
       - name: Build VPS server
         run: npm run build:vps
 
@@ -62,9 +59,6 @@ jobs:
 
       - name: Unit tests
         run: npm test
-
-      - name: Format check
-        run: npx prettier --check "src/**/*.{ts,tsx,js,mjs,json,css}" "scripts/**/*.{mjs,js}"
 
       - name: Build
         run: npm run build

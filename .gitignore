@@ -7,6 +7,9 @@ backend/.env.vps
 .parcel-cache
 pnpm-lock.yaml
 package-lock.json
+# The GitHub checks and the server image install from these (npm ci).
+!backend/package-lock.json
+!frontend/package-lock.json
 yarn.lock
 .DS_Store
 *.log
