@@ -1269,6 +1269,8 @@ export default function Bindings() {
   const [editingDraftName, setEditingDraftName] = useState<string>("");
   const editInputRef = useRef<HTMLInputElement | null>(null);
   const [activeAdvancedId, setActiveAdvancedId] = useState<string | null>(null);
+  /** Unsaved edits of the open advanced settings page, kept apart from the list so a reload cannot undo them. */
+  const [advancedDraft, setAdvancedDraft] = useState<AdvancedSettings | null>(null);
   const [canModalOpen, setCanModalOpen] = useState(false);
   const [canTarget, setCanTarget] = useState<{ rowIndex: number; lineId: string } | null>(null);
   const [canSelection, setCanSelection] = useState("");
@@ -1299,6 +1301,8 @@ export default function Bindings() {
   const navigate = useNavigate();
   const urlAdvancedId = new URLSearchParams(location.search).get("advanced") ?? "";
   const advancedPageId = advancedModalOpen && activeAdvancedId ? activeAdvancedId : "";
+  // Opening another binding, or leaving the page without saving, drops the unsaved edits.
+  useEffect(() => setAdvancedDraft(null), [advancedPageId]);
   const lastAdvancedPageIdRef = useRef(advancedPageId);
   const appliedUrlAdvancedIdRef = useRef("");
 
@@ -1763,14 +1767,9 @@ export default function Bindings() {
     }
   };
 
-  const updateAdvancedSettings = (
-    index: number,
-    updater: (settings: AdvancedSettings) => AdvancedSettings
-  ) => {
-    updateDeviceRow(index, (current) => ({
-      ...current,
-      advancedSettings: updater(current.advancedSettings ?? createDefaultAdvancedSettings())
-    }));
+  const updateAdvancedSettings = (updater: (settings: AdvancedSettings) => AdvancedSettings) => {
+    const stored = deviceRows.find((row) => row.id === activeAdvancedId)?.advancedSettings;
+    setAdvancedDraft((draft) => updater(draft ?? stored ?? createDefaultAdvancedSettings()));
   };
 
   const openFrequencyModal = (rowIndex: number, lineId: string, currentConnection?: string) => {
@@ -3743,7 +3742,7 @@ export default function Bindings() {
             <div className="bindings-modal-body">
               {deviceRows
                 .filter((row) => row.id === activeAdvancedId)
-                .map((row, index) => (
+                .map((row) => (
                   <div key={row.id} className="bindings-advanced-body">
                     <div className="bindings-advanced-summary">
                       <div>
@@ -3754,7 +3753,7 @@ export default function Bindings() {
                       </div>
                     </div>
                     {(() => {
-                      const settings = row.advancedSettings ?? createDefaultAdvancedSettings();
+                      const settings = advancedDraft ?? row.advancedSettings ?? createDefaultAdvancedSettings();
                       return (
                         <div className="bindings-advanced-sections">
                           <div className="bindings-advanced-section">
@@ -3763,7 +3762,7 @@ export default function Bindings() {
                                 type="checkbox"
                                 checked={settings.baseFeatureEnabled}
                                 onChange={(event) =>
-                                  updateAdvancedSettings(index, (current) => ({
+                                  updateAdvancedSettings((current) => ({
                                     ...current,
                                     baseFeatureEnabled: event.target.checked
                                   }))
@@ -3780,7 +3779,7 @@ export default function Bindings() {
                                     min={0}
                                     value={settings.armingDelay.hours}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         armingDelay: {
                                           ...current.armingDelay,
@@ -3795,7 +3794,7 @@ export default function Bindings() {
                                     min={0}
                                     value={settings.armingDelay.minutes}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         armingDelay: {
                                           ...current.armingDelay,
@@ -3810,7 +3809,7 @@ export default function Bindings() {
                                     min={0}
                                     value={settings.armingDelay.seconds}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         armingDelay: {
                                           ...current.armingDelay,
@@ -3830,7 +3829,7 @@ export default function Bindings() {
                                     min={0}
                                     value={settings.standingDelay.hours}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         standingDelay: {
                                           ...current.standingDelay,
@@ -3845,7 +3844,7 @@ export default function Bindings() {
                                     min={0}
                                     value={settings.standingDelay.minutes}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         standingDelay: {
                                           ...current.standingDelay,
@@ -3860,7 +3859,7 @@ export default function Bindings() {
                                     min={0}
                                     value={settings.standingDelay.seconds}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         standingDelay: {
                                           ...current.standingDelay,
@@ -3878,7 +3877,7 @@ export default function Bindings() {
                                   className="bindings-input"
                                   value={settings.tripStartCondition}
                                   onChange={(event) =>
-                                    updateAdvancedSettings(index, (current) => ({
+                                    updateAdvancedSettings((current) => ({
                                       ...current,
                                       tripStartCondition: event.target.value
                                     }))
@@ -3897,7 +3896,7 @@ export default function Bindings() {
                                   type="checkbox"
                                   checked={settings.disarmOnlyWithDriver}
                                   onChange={(event) =>
-                                    updateAdvancedSettings(index, (current) => ({
+                                    updateAdvancedSettings((current) => ({
                                       ...current,
                                       disarmOnlyWithDriver: event.target.checked
                                     }))
@@ -3910,7 +3909,7 @@ export default function Bindings() {
                                   type="checkbox"
                                   checked={settings.ignitionWired}
                                   onChange={(event) =>
-                                    updateAdvancedSettings(index, (current) => ({
+                                    updateAdvancedSettings((current) => ({
                                       ...current,
                                       ignitionWired: event.target.checked
                                     }))
@@ -3927,7 +3926,7 @@ export default function Bindings() {
                                 type="checkbox"
                                 checked={settings.locationSpeedMonitoring}
                                 onChange={(event) =>
-                                  updateAdvancedSettings(index, (current) => ({
+                                  updateAdvancedSettings((current) => ({
                                     ...current,
                                     locationSpeedMonitoring: event.target.checked
                                   }))
@@ -3946,7 +3945,7 @@ export default function Bindings() {
                                 type="checkbox"
                                 checked={settings.commandInterpreter}
                                 onChange={(event) =>
-                                  updateAdvancedSettings(index, (current) => ({
+                                  updateAdvancedSettings((current) => ({
                                     ...current,
                                     commandInterpreter: event.target.checked
                                   }))
@@ -3959,7 +3958,7 @@ export default function Bindings() {
                                 type="checkbox"
                                 checked={settings.progressiveShutdownOta}
                                 onChange={(event) =>
-                                  updateAdvancedSettings(index, (current) => ({
+                                  updateAdvancedSettings((current) => ({
                                     ...current,
                                     progressiveShutdownOta: event.target.checked
                                   }))
@@ -3975,7 +3974,7 @@ export default function Bindings() {
                                 type="checkbox"
                                 checked={settings.accelerometerEnabled}
                                 onChange={(event) =>
-                                  updateAdvancedSettings(index, (current) => ({
+                                  updateAdvancedSettings((current) => ({
                                     ...current,
                                     accelerometerEnabled: event.target.checked
                                   }))
@@ -3991,7 +3990,7 @@ export default function Bindings() {
                                   className="bindings-input"
                                   value={settings.impactSensitivity}
                                   onChange={(event) =>
-                                    updateAdvancedSettings(index, (current) => ({
+                                    updateAdvancedSettings((current) => ({
                                       ...current,
                                       impactSensitivity: Number(event.target.value)
                                     }))
@@ -4005,7 +4004,7 @@ export default function Bindings() {
                                   className="bindings-input"
                                   value={settings.externalForceSensitivity}
                                   onChange={(event) =>
-                                    updateAdvancedSettings(index, (current) => ({
+                                    updateAdvancedSettings((current) => ({
                                       ...current,
                                       externalForceSensitivity: Number(event.target.value)
                                     }))
@@ -4019,7 +4018,7 @@ export default function Bindings() {
                                   className="bindings-input"
                                   value={settings.roadRoughnessSensitivity}
                                   onChange={(event) =>
-                                    updateAdvancedSettings(index, (current) => ({
+                                    updateAdvancedSettings((current) => ({
                                       ...current,
                                       roadRoughnessSensitivity: Number(event.target.value)
                                     }))
@@ -4035,7 +4034,7 @@ export default function Bindings() {
                                 type="checkbox"
                                 checked={settings.requireCompanyId}
                                 onChange={(event) =>
-                                  updateAdvancedSettings(index, (current) => ({
+                                  updateAdvancedSettings((current) => ({
                                     ...current,
                                     requireCompanyId: event.target.checked
                                   }))
@@ -4051,7 +4050,7 @@ export default function Bindings() {
                                 type="checkbox"
                                 checked={settings.engineHoursEnabled}
                                 onChange={(event) =>
-                                  updateAdvancedSettings(index, (current) => ({
+                                  updateAdvancedSettings((current) => ({
                                     ...current,
                                     engineHoursEnabled: event.target.checked
                                   }))
@@ -4065,7 +4064,7 @@ export default function Bindings() {
                                 className="bindings-input"
                                 value={settings.recordEngineHours}
                                 onChange={(event) =>
-                                  updateAdvancedSettings(index, (current) => ({
+                                  updateAdvancedSettings((current) => ({
                                     ...current,
                                     recordEngineHours: event.target.value
                                   }))
@@ -4084,7 +4083,7 @@ export default function Bindings() {
                                 type="checkbox"
                                 checked={Boolean(settings.relayAlertsEnabled)}
                                 onChange={(event) =>
-                                  updateAdvancedSettings(index, (current) => ({
+                                  updateAdvancedSettings((current) => ({
                                     ...current,
                                     relayAlertsEnabled: event.target.checked
                                   }))
@@ -4100,7 +4099,7 @@ export default function Bindings() {
                                 type="checkbox"
                                 checked={settings.buzzerEnabled}
                                 onChange={(event) =>
-                                  updateAdvancedSettings(index, (current) => ({
+                                  updateAdvancedSettings((current) => ({
                                     ...current,
                                     buzzerEnabled: event.target.checked
                                   }))
@@ -4115,7 +4114,7 @@ export default function Bindings() {
                                   className="bindings-input"
                                   value={settings.buzzerOnIgnition}
                                   onChange={(event) =>
-                                    updateAdvancedSettings(index, (current) => ({
+                                    updateAdvancedSettings((current) => ({
                                       ...current,
                                       buzzerOnIgnition: event.target.value
                                     }))
@@ -4136,7 +4135,7 @@ export default function Bindings() {
                                     className="bindings-input"
                                     value={settings.buzzerFrequency}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         buzzerFrequency: Number(event.target.value)
                                       }))
@@ -4151,7 +4150,7 @@ export default function Bindings() {
                                   className="bindings-input"
                                   value={settings.buzzerVolume}
                                   onChange={(event) =>
-                                    updateAdvancedSettings(index, (current) => ({
+                                    updateAdvancedSettings((current) => ({
                                       ...current,
                                       buzzerVolume: event.target.value
                                     }))
@@ -4171,7 +4170,7 @@ export default function Bindings() {
                                 type="checkbox"
                                 checked={settings.sendAvlsEnabled}
                                 onChange={(event) =>
-                                  updateAdvancedSettings(index, (current) => ({
+                                  updateAdvancedSettings((current) => ({
                                     ...current,
                                     sendAvlsEnabled: event.target.checked
                                   }))
@@ -4188,7 +4187,7 @@ export default function Bindings() {
                                     min={0}
                                     value={settings.sendAvlTripFrequency.hours}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         sendAvlTripFrequency: {
                                           ...current.sendAvlTripFrequency,
@@ -4203,7 +4202,7 @@ export default function Bindings() {
                                     min={0}
                                     value={settings.sendAvlTripFrequency.minutes}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         sendAvlTripFrequency: {
                                           ...current.sendAvlTripFrequency,
@@ -4218,7 +4217,7 @@ export default function Bindings() {
                                     min={0}
                                     value={settings.sendAvlTripFrequency.seconds}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         sendAvlTripFrequency: {
                                           ...current.sendAvlTripFrequency,
@@ -4237,7 +4236,7 @@ export default function Bindings() {
                                     className="bindings-input"
                                     value={settings.sendAvlHeadingChange}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         sendAvlHeadingChange: Number(event.target.value)
                                       }))
@@ -4254,7 +4253,7 @@ export default function Bindings() {
                                     className="bindings-input"
                                     value={settings.sendAvlDistance}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         sendAvlDistance: Number(event.target.value)
                                       }))
@@ -4268,7 +4267,7 @@ export default function Bindings() {
                                   type="checkbox"
                                   checked={settings.sendAvlOutOfTrip}
                                   onChange={(event) =>
-                                    updateAdvancedSettings(index, (current) => ({
+                                    updateAdvancedSettings((current) => ({
                                       ...current,
                                       sendAvlOutOfTrip: event.target.checked
                                     }))
@@ -4284,7 +4283,7 @@ export default function Bindings() {
                                     min={0}
                                     value={settings.sendAvlOutOfTripFrequency.hours}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         sendAvlOutOfTripFrequency: {
                                           ...current.sendAvlOutOfTripFrequency,
@@ -4299,7 +4298,7 @@ export default function Bindings() {
                                     min={0}
                                     value={settings.sendAvlOutOfTripFrequency.minutes}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         sendAvlOutOfTripFrequency: {
                                           ...current.sendAvlOutOfTripFrequency,
@@ -4314,7 +4313,7 @@ export default function Bindings() {
                                     min={0}
                                     value={settings.sendAvlOutOfTripFrequency.seconds}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         sendAvlOutOfTripFrequency: {
                                           ...current.sendAvlOutOfTripFrequency,
@@ -4334,7 +4333,7 @@ export default function Bindings() {
                                 type="checkbox"
                                 checked={settings.sendFaultCodes}
                                 onChange={(event) =>
-                                  updateAdvancedSettings(index, (current) => ({
+                                  updateAdvancedSettings((current) => ({
                                     ...current,
                                     sendFaultCodes: event.target.checked
                                   }))
@@ -4350,7 +4349,7 @@ export default function Bindings() {
                                 type="checkbox"
                                 checked={settings.unitPowerManagement}
                                 onChange={(event) =>
-                                  updateAdvancedSettings(index, (current) => ({
+                                  updateAdvancedSettings((current) => ({
                                     ...current,
                                     unitPowerManagement: event.target.checked
                                   }))
@@ -4367,7 +4366,7 @@ export default function Bindings() {
                                     className="bindings-input"
                                     value={settings.batteryVoltageThreshold}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         batteryVoltageThreshold: Number(event.target.value)
                                       }))
@@ -4381,7 +4380,7 @@ export default function Bindings() {
                                   type="checkbox"
                                   checked={settings.autoShutdown}
                                   onChange={(event) =>
-                                    updateAdvancedSettings(index, (current) => ({
+                                    updateAdvancedSettings((current) => ({
                                       ...current,
                                       autoShutdown: event.target.checked
                                     }))
@@ -4397,7 +4396,7 @@ export default function Bindings() {
                                     min={0}
                                     value={settings.autoShutdownParkedFor.hours}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         autoShutdownParkedFor: {
                                           ...current.autoShutdownParkedFor,
@@ -4412,7 +4411,7 @@ export default function Bindings() {
                                     min={0}
                                     value={settings.autoShutdownParkedFor.minutes}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         autoShutdownParkedFor: {
                                           ...current.autoShutdownParkedFor,
@@ -4427,7 +4426,7 @@ export default function Bindings() {
                                     min={0}
                                     value={settings.autoShutdownParkedFor.seconds}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         autoShutdownParkedFor: {
                                           ...current.autoShutdownParkedFor,
@@ -4447,7 +4446,7 @@ export default function Bindings() {
                                 type="checkbox"
                                 checked={settings.peripheralPowerManagement}
                                 onChange={(event) =>
-                                  updateAdvancedSettings(index, (current) => ({
+                                  updateAdvancedSettings((current) => ({
                                     ...current,
                                     peripheralPowerManagement: event.target.checked
                                   }))
@@ -4461,7 +4460,7 @@ export default function Bindings() {
                                   type="checkbox"
                                   checked={settings.peripheralAutoShutdown}
                                   onChange={(event) =>
-                                    updateAdvancedSettings(index, (current) => ({
+                                    updateAdvancedSettings((current) => ({
                                       ...current,
                                       peripheralAutoShutdown: event.target.checked
                                     }))
@@ -4477,7 +4476,7 @@ export default function Bindings() {
                                     min={0}
                                     value={settings.peripheralParkedFor.hours}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         peripheralParkedFor: {
                                           ...current.peripheralParkedFor,
@@ -4492,7 +4491,7 @@ export default function Bindings() {
                                     min={0}
                                     value={settings.peripheralParkedFor.minutes}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         peripheralParkedFor: {
                                           ...current.peripheralParkedFor,
@@ -4507,7 +4506,7 @@ export default function Bindings() {
                                     min={0}
                                     value={settings.peripheralParkedFor.seconds}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         peripheralParkedFor: {
                                           ...current.peripheralParkedFor,
@@ -4526,7 +4525,7 @@ export default function Bindings() {
                                     min={0}
                                     value={settings.peripheralWakeDuration.hours}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         peripheralWakeDuration: {
                                           ...current.peripheralWakeDuration,
@@ -4541,7 +4540,7 @@ export default function Bindings() {
                                     min={0}
                                     value={settings.peripheralWakeDuration.minutes}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         peripheralWakeDuration: {
                                           ...current.peripheralWakeDuration,
@@ -4556,7 +4555,7 @@ export default function Bindings() {
                                     min={0}
                                     value={settings.peripheralWakeDuration.seconds}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         peripheralWakeDuration: {
                                           ...current.peripheralWakeDuration,
@@ -4572,7 +4571,7 @@ export default function Bindings() {
                                   type="checkbox"
                                   checked={settings.surfacingEnabled}
                                   onChange={(event) =>
-                                    updateAdvancedSettings(index, (current) => ({
+                                    updateAdvancedSettings((current) => ({
                                       ...current,
                                       surfacingEnabled: event.target.checked
                                     }))
@@ -4588,7 +4587,7 @@ export default function Bindings() {
                                     min={0}
                                     value={settings.surfacingInterval.hours}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         surfacingInterval: {
                                           ...current.surfacingInterval,
@@ -4603,7 +4602,7 @@ export default function Bindings() {
                                     min={0}
                                     value={settings.surfacingInterval.minutes}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         surfacingInterval: {
                                           ...current.surfacingInterval,
@@ -4618,7 +4617,7 @@ export default function Bindings() {
                                     min={0}
                                     value={settings.surfacingInterval.seconds}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         surfacingInterval: {
                                           ...current.surfacingInterval,
@@ -4634,7 +4633,7 @@ export default function Bindings() {
                                   type="checkbox"
                                   checked={settings.surfacingLimitEnabled}
                                   onChange={(event) =>
-                                    updateAdvancedSettings(index, (current) => ({
+                                    updateAdvancedSettings((current) => ({
                                       ...current,
                                       surfacingLimitEnabled: event.target.checked
                                     }))
@@ -4650,7 +4649,7 @@ export default function Bindings() {
                                     className="bindings-input"
                                     value={settings.surfacingMaxTimes}
                                     onChange={(event) =>
-                                      updateAdvancedSettings(index, (current) => ({
+                                      updateAdvancedSettings((current) => ({
                                         ...current,
                                         surfacingMaxTimes: Number(event.target.value)
                                       }))
@@ -4668,7 +4667,7 @@ export default function Bindings() {
                                 type="checkbox"
                                 checked={settings.magixEnabled}
                                 onChange={(event) =>
-                                  updateAdvancedSettings(index, (current) => ({
+                                  updateAdvancedSettings((current) => ({
                                     ...current,
                                     magixEnabled: event.target.checked
                                   }))
@@ -4682,7 +4681,7 @@ export default function Bindings() {
                                 className="bindings-input"
                                 value={settings.magixRegion}
                                 onChange={(event) =>
-                                  updateAdvancedSettings(index, (current) => ({
+                                  updateAdvancedSettings((current) => ({
                                     ...current,
                                     magixRegion: event.target.value
                                   }))
@@ -4712,13 +4711,20 @@ export default function Bindings() {
                   const index = deviceRows.findIndex((row) => row.id === activeAdvancedId);
                   if (index >= 0) {
                     const current = deviceRows[index];
-                    const next = { ...current, advancedConfirmed: true };
+                    const next = {
+                      ...current,
+                      advancedSettings: advancedDraft ?? current.advancedSettings ?? createDefaultAdvancedSettings(),
+                      advancedConfirmed: true
+                    };
                     const saved = await persistDeviceBinding({
                       id: next.id ?? `${next.name}-${Date.now()}`,
                       ...next
                     });
                     if (!saved) return;
-                    updateDeviceRow(index, () => next);
+                    // By id: the list may have been reloaded while saving.
+                    setDeviceRows((rows) => rows.map((row) => (row.id === next.id ? { ...row, ...next } : row)));
+                    signalBindingsChanged();
+                    showToast("Settings saved", "success");
                   }
                   setAdvancedModalOpen(false);
                   })();
