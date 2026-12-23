@@ -421,7 +421,6 @@ const HARNESS_WIRE_BY_LINE_ID: Record<string, { wire: string; color: string; col
   i1: { wire: "Red", color: "#dc2626", note: "CON2 PIN2 · Output1 · open collector" },
   i2: { wire: "Brown", color: "#92400e", note: "CON2 PIN1 · Input 1 · high trigger" },
   i3f1: { wire: "Blue", color: "#2563eb", note: "CON2 PIN6 · Input 2 · low trigger" },
-  gnd: { wire: "Purple", color: "#7c3aed", note: "CON2 PIN7 · GND" },
   uart1tx: { wire: "Gray", color: "#6b7280", note: "CON2 PIN8 · Uart1_TX · Download" },
   uart1rx: { wire: "White", color: "#f8fafc", note: "CON2 PIN9 · Uart1_RX · Download" },
   boot0: { wire: "Black", color: "#111827", note: "CON2 PIN10 · BOOT0 · Download" }
@@ -543,16 +542,6 @@ const defaultDeviceLines: DeviceBindingLine[] = [
     defaultConnection: "Not connected"
   },
   {
-    id: "gnd",
-    wire: "Purple",
-    line: "GND",
-    tacho: "",
-    connection: "Not connected",
-    color: "#7c3aed",
-    connected: false,
-    defaultConnection: "Not connected"
-  },
-  {
     id: "uart1tx",
     wire: "Gray",
     line: "Uart1_TX",
@@ -646,7 +635,7 @@ const defaultDeviceLines: DeviceBindingLine[] = [
   }
 ];
 
-const REMOVED_DEVICE_LINE_IDS = new Set(["k", "o1", "o2", "s2", "hos", "sp"]);
+const REMOVED_DEVICE_LINE_IDS = new Set(["k", "o1", "o2", "s2", "hos", "sp", "gnd"]);
 
 const MODULE_LINE_ICONS = new Set(["gps", "gsm", "bt", VIDEO_LINE_ID]);
 
