@@ -70,7 +70,7 @@ describe("VPS read routes refuse requests without a key", () => {
       cryptoRandom: () => "id",
       loadBindingsFromDb: () => { touched.push("bindings"); return []; },
       persistBindingToDb: () => undefined,
-      deleteBindingFromDb: () => undefined,
+      deleteBindingFromDb: () => true,
       purgeBindingsForTenant: () => 0,
       readTenant: () => ({ raw: "t1", tenant: "t1" }),
       inMemoryKv: {}

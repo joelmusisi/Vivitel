@@ -141,18 +141,21 @@ export function persistBindingToDb(type: string, rec: any, tenant = "default") {
   }
 }
 
-export function deleteBindingFromDb(type: string, id: string, tenant = "default") {
+/** False when the database refused the delete, so the caller does not report it as done. */
+export function deleteBindingFromDb(type: string, id: string, tenant = "default"): boolean {
   const tenantId = String(tenant ?? "").trim() || "default";
   try {
     if (!Database) {
       const store = scopedMemory(tenantId);
       const arr = store[type] || [];
       store[type] = arr.filter((r: any) => String(r.id ?? "") !== String(id ?? ""));
-      return;
+      return true;
     }
     db.prepare("DELETE FROM bindings WHERE tenant_id = ? AND type = ? AND id = ?").run(tenantId, type, id);
+    return true;
   } catch (e) {
     console.warn("deleteBindingFromDb failed", e);
+    return false;
   }
 }
 

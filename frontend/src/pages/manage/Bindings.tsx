@@ -20,10 +20,11 @@ import {
   getAssetsFromApi,
   getTraccarLive
 } from "../../utils/api";
-import { readFuelInputMillivolts } from "../../utils/traccarFuel";
+import { fuelNeedsBindingChart, readFuelInputMillivolts } from "../../utils/traccarFuel";
 import { cameraPlatformOf } from "../../utils/assetDeviceBinding";
 import { BLUETOOTH_SENSORS, bluetoothInputNames, bluetoothSensorType } from "../../data/bluetoothSensors";
-import { bluetoothLineOf, bluetoothLineProblem } from "../../utils/bluetoothSensorAttribute";
+import { bindingSensorsProblem } from "../../utils/assetSensors";
+import { bluetoothLineOf, bluetoothLineProblem, removeBluetoothFormula } from "../../utils/bluetoothSensorAttribute";
 import { isDatabaseTenant, subscribeScopeChange } from "../../utils/tenantContext";
 import { filterRecordsForActiveSelection } from "../../utils/scopeStorage";
 import {
@@ -41,7 +42,7 @@ import {
   toggleMonitoredEvent,
   type NotificationRow
 } from "../../data/notificationLibrary";
-import { loadFirmwareLibraryOptions, loadMobileDeviceLibraryOptions } from "../../utils/libraryCatalog";
+import { loadMobileDeviceLibraryOptions } from "../../utils/libraryCatalog";
 import {
   createSampleNotificationBinding,
   SAMPLE_MONITORED_EVENTS,
@@ -74,7 +75,8 @@ import {
   endSavingError,
   REQUIRED_MISSING_CLASS
 } from "../../utils/saveFeedback";
-import { syncFuelCapacityComputedAttributeFromDeviceBinding } from "../../utils/syncFuelCapacityComputedAttribute";
+import { isGpsIotServer } from "../../utils/regionServers";
+import { removeFuelFormula, syncFuelCapacityComputedAttributeFromDeviceBinding } from "../../utils/syncFuelCapacityComputedAttribute";
 import {
   draftFuelCalibration,
   emptyFuelCalibrationDraftPoint,
@@ -162,6 +164,8 @@ type DeviceBindingLine = {
   rpmMin?: string;
   rpmMax?: string;
   rpmScale?: string;
+  /** Sensor wired to an input line: "fuel" or "temperature". Empty on a fuel line means fuel. */
+  sensorType?: string;
   /** What the Bluetooth sensor measures. Its serial number is entered per asset. */
   bluetoothSensorType?: string;
   /** Camera of the Video Telematics line. The server chooses its platform by this model. */
@@ -177,7 +181,13 @@ type DeviceBindingLine = {
   externalAntenna?: boolean;
 };
 
-const FUEL_ANALOG_LINE_IDS = new Set(["fuel", "f1i3", "f2i4"]);
+const FUEL_ANALOG_LINE_IDS = new Set(["fuel", "f1i3", "f2i4", "i3f1", "i4f2"]);
+/** Inputs that can carry a fuel or a temperature sensor. The Fuel line is always fuel. */
+const SENSOR_TYPE_LINE_IDS = new Set(["f1i3", "f2i4", "i3f1", "i4f2"]);
+/** Plain digital inputs until a sensor is assigned to them. */
+const OPTIONAL_SENSOR_LINE_IDS = new Set(["i3f1", "i4f2"]);
+const wiredSensorTypeOf = (line: DeviceBindingLine) =>
+  line.sensorType || (OPTIONAL_SENSOR_LINE_IDS.has(line.id) ? "" : "fuel");
 const RPM_ANALOG_LINE_ID = "rpm";
 
 const isFuelAnalogDeviceLine = (lineId: string) => FUEL_ANALOG_LINE_IDS.has(String(lineId ?? "").trim().toLowerCase());
@@ -187,14 +197,15 @@ const isRpmAnalogDeviceLine = (lineId: string) => String(lineId ?? "").trim().to
 /** Words of the calibration fields: wired senders report millivolts, Bluetooth sensors their own value. */
 const calibrationWords = (line: DeviceBindingLine) => {
   const type = String(line.id ?? "").toLowerCase() === "bt" ? bluetoothSensorType(line.bluetoothSensorType) : null;
-  const sensor = BLUETOOTH_SENSORS[type ?? "fuel"];
+  const measures = type ?? (line.sensorType === "temperature" ? "temperature" : "fuel");
+  const sensor = BLUETOOTH_SENSORS[measures];
   return {
     raw: type ? "sensor value" : "mV",
     minRaw: type ? "Min sensor value" : "Min mV",
     maxRaw: type ? "Max sensor value" : "Max mV",
     rawCell: type ? "Sensor" : "mV",
-    fuel: !type || type === "fuel",
-    signed: type === "temperature",
+    fuel: measures === "fuel",
+    signed: measures === "temperature",
     quantity: sensor.quantity,
     unit: sensor.unit
   };
@@ -210,7 +221,7 @@ const analogSensorClearPatch = (lineId: string): Partial<DeviceBindingLine> => {
     parameter: ""
   };
   if (isFuelAnalogDeviceLine(lineId)) {
-    return { ...base, tankCapacityMin: "", tankCapacityMax: "", fuelScale: "", fuelCalibration: [] };
+    return { ...base, sensorType: "", tankCapacityMin: "", tankCapacityMax: "", fuelScale: "", fuelCalibration: [] };
   }
   if (isRpmAnalogDeviceLine(lineId)) {
     return { ...base, rpmMin: "", rpmMax: "", rpmScale: "" };
@@ -1165,18 +1176,13 @@ export default function Bindings() {
   const [advancedLeft, setAdvancedLeft] = useState<number | null>(null);
   const advancedModalRef = useRef<HTMLDivElement | null>(null);
   const [mobileDeviceTypeOptions, setMobileDeviceTypeOptions] = useState<string[]>([]);
-  const [firmwareVersionOptions, setFirmwareVersionOptions] = useState<string[]>([]);
 
   useEffect(() => {
     let mounted = true;
     const loadLibraryOptions = async () => {
-      const [mobile, firmware] = await Promise.all([
-        loadMobileDeviceLibraryOptions(),
-        loadFirmwareLibraryOptions()
-      ]);
+      const mobile = await loadMobileDeviceLibraryOptions();
       if (!mounted) return;
       setMobileDeviceTypeOptions(mobile);
-      setFirmwareVersionOptions(firmware);
     };
     void loadLibraryOptions();
     const onOrgChange = () => void loadLibraryOptions();
@@ -1869,6 +1875,11 @@ export default function Bindings() {
       showToast(bluetoothProblem, "error");
       return;
     }
+    const sensorsProblem = bindingSensorsProblem(resolveDeviceBindingLines(draft.lines), fuelNeedsBindingChart());
+    if (sensorsProblem) {
+      showToast(sensorsProblem, "error");
+      return;
+    }
     const videoLine = resolveDeviceBindingLines(draft.lines).find((line) => line.id === VIDEO_LINE_ID);
     if (videoLine?.connected && !cameraPlatformOf(videoLine.cameraModel)) {
       showToast("Video Telematics is on: choose the camera model.", "error");
@@ -2534,7 +2545,18 @@ export default function Bindings() {
       request: () => deleteBindingDetailed("devices", id),
       errorMessage: "Delete failed",
       successFeedback: false,
-      onSuccess: () => showToast("Deleted", "success")
+      onSuccess: () => {
+        if (isGpsIotServer()) {
+          showToast("Deleted", "success");
+          return;
+        }
+        // The binding's own formulas go with it, or they would keep running on the tracking server.
+        void Promise.all([removeFuelFormula(row), removeBluetoothFormula(row)]).then((results) => {
+          const failed = results.find((result) => !result.ok);
+          if (failed) showToast(`Binding deleted, but its formula is still on the tracking server: ${failed.error}`, "error");
+          else showToast("Deleted", "success");
+        });
+      }
     });
   };
 
@@ -3087,7 +3109,32 @@ export default function Bindings() {
                                 )}
                               </div>
                               <div className="bindings-fuel-analog-cell">
-                                {isAnalogSensorConfigLine(line.id) && line.connected ? (
+                                {SENSOR_TYPE_LINE_IDS.has(line.id) && line.connected ? (
+                                  <select
+                                    className="bindings-input"
+                                    aria-label={`${getLineDisplayName(line)} sensor type`}
+                                    value={wiredSensorTypeOf(line)}
+                                    onChange={(event) =>
+                                      patchLine(
+                                        event.target.value
+                                          ? {
+                                              sensorType: event.target.value,
+                                              analogMvMin: "",
+                                              analogMvMax: "",
+                                              tankCapacityMin: "",
+                                              tankCapacityMax: "",
+                                              fuelCalibration: []
+                                            }
+                                          : analogSensorClearPatch(line.id)
+                                      )
+                                    }
+                                  >
+                                    {OPTIONAL_SENSOR_LINE_IDS.has(line.id) ? <option value="">No sensor</option> : null}
+                                    <option value="fuel">{BLUETOOTH_SENSORS.fuel.label}</option>
+                                    <option value="temperature">{BLUETOOTH_SENSORS.temperature.label}</option>
+                                  </select>
+                                ) : null}
+                                {isAnalogSensorConfigLine(line.id) && line.connected && (isRpmAnalogDeviceLine(line.id) || wiredSensorTypeOf(line)) ? (
                                   <>
                                     <select
                                       className="bindings-input"
@@ -3116,6 +3163,7 @@ export default function Bindings() {
                                     </select>
                                     {(line.analogInput ?? line.parameter) ? (
                                       <FuelAnalogRangeFields
+                                        key={wiredSensorTypeOf(line)}
                                         line={line}
                                         onPatch={(patch) =>
                                           updateDeviceRow(rowIndex, (current) => ({
@@ -3870,51 +3918,6 @@ export default function Bindings() {
                                 />
                                 Ignition wired
                               </label>
-                            </div>
-                          </div>
-
-                          <div className="bindings-advanced-section">
-                            <label className="bindings-advanced-toggle">
-                              <input
-                                type="checkbox"
-                                checked={settings.firmwareEnabled}
-                                onChange={(event) =>
-                                  updateAdvancedSettings(index, (current) => ({
-                                    ...current,
-                                    firmwareEnabled: event.target.checked
-                                  }))
-                                }
-                              />
-                              Firmware version
-                            </label>
-                            <div className="bindings-advanced-row">
-                              <span>Preferred firmware version</span>
-                              <select
-                                className="bindings-input"
-                                value={settings.preferredFirmware}
-                                onChange={(event) =>
-                                  updateAdvancedSettings(index, (current) => ({
-                                    ...current,
-                                    preferredFirmware: event.target.value
-                                  }))
-                                }
-                              >
-                                <option value="">Select version</option>
-                                {Array.from(
-                                  new Set(
-                                    [
-                                      ...firmwareVersionOptions,
-                                      String(settings.preferredFirmware ?? "").trim()
-                                    ].filter(Boolean)
-                                  )
-                                )
-                                  .sort((a, b) => a.localeCompare(b))
-                                  .map((version) => (
-                                    <option key={version} value={version}>
-                                      {version}
-                                    </option>
-                                  ))}
-                              </select>
                             </div>
                           </div>
 

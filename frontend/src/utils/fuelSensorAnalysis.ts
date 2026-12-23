@@ -3,6 +3,7 @@
  * One row per received tracker sample. Missing fields stay blank.
  * A digital LLS code is never labelled as millivolts.
  */
+import { hasSensorBreakdown, readAssetSensors, type AssetSensor } from "./assetSensors";
 import type { TraccarRoutePoint } from "./api";
 import type { FuelChangePoint, FuelTrendPoint } from "./fuelTrendStabilizer";
 import type { DeviceFuelConfig } from "./traccarFuel";
@@ -112,6 +113,26 @@ export const getFuelAnalysisColumns = (includeDiagnostics: boolean) =>
     ? FUEL_ANALYSIS_COLUMNS
     : FUEL_ANALYSIS_COLUMNS.filter((column) => !DIAGNOSTIC_COLUMN_KEYS.has(column.key));
 
+const SENSOR_COLUMN_PREFIX = "sensor:";
+
+/** The standard columns, with T1, T2… and Temp 1… behind the filtered fuel when shown rows have them. */
+export const withSensorColumns = (
+  columns: ReadonlyArray<{ key: string; label: string }>,
+  rows: Array<{ cells: Record<string, string> }>
+): Array<{ key: string; label: string }> => {
+  const keys = new Set(rows.flatMap((row) => Object.keys(row.cells).filter((key) => key.startsWith(SENSOR_COLUMN_PREFIX))));
+  const extra = [...keys]
+    .map((key) => {
+      const name = key.slice(SENSOR_COLUMN_PREFIX.length);
+      const temperature = name.startsWith("Temp");
+      return { key, label: temperature ? `${name} (°C)` : `${name} Fuel (L)`, temperature, index: Number(name.replace(/\D+/g, "")) };
+    })
+    .sort((a, b) => Number(a.temperature) - Number(b.temperature) || a.index - b.index)
+    .map(({ key, label }) => ({ key, label }));
+  const at = columns.findIndex((column) => column.key === "filteredFuelL") + 1;
+  return [...columns.slice(0, at), ...extra, ...columns.slice(at)];
+};
+
 export type FuelAnalysisEvent = "NORMAL" | "RAISE" | "SIPHONING" | "NOISE" | "DATA_GAP";
 export type FuelAnalysisQuality = "VALID" | "SUSPECT" | "INVALID" | "MISSING" | "STALE";
 
@@ -130,6 +151,8 @@ export type FuelAnalysisSampleInput = {
   ignition?: string;
   attributes?: Record<string, unknown>;
   fuelConfig?: DeviceFuelConfig | null;
+  /** Set when the asset has several fuel sensors or a temperature sensor: each gets its own column. */
+  sensors?: AssetSensor[];
   /** Litres already shown on the live asset, used when the packet has no separate fuel field. */
   displayedFuel?: string;
   site?: string;
@@ -643,6 +666,11 @@ export const analyzeFuelSample = (
     lastValid: lastValidLabel,
     notes: notes.join(" ")
   };
+  if (input.sensors && hasSensorBreakdown(input.sensors)) {
+    for (const reading of readAssetSensors(input.sensors, attributes)) {
+      cells[`${SENSOR_COLUMN_PREFIX}${reading.label}`] = num(reading.value, 1);
+    }
+  }
 
   return {
     id,

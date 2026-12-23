@@ -286,3 +286,13 @@
 .dhs-kv-row.dhs-kv-bad .dhs-kv-value { color: #b91c1c; font-weight: 700; }
 
 .dhs-kv-row.dhs-kv-na .dhs-kv-value { color: #94a3b8; }
+
+.dhs-commands { display: grid; gap: 16px; max-width: 560px; }
+.dhs-command-form { display: grid; gap: 12px; }
+.dhs-command-field { display: grid; gap: 4px; font-weight: 600; }
+.dhs-command-field > label { font-weight: 400; }
+.dhs-command-field > input,
+.dhs-command-field > select { padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font: inherit; font-weight: 400; background: #fff; color: #0f172a; }
+.dhs-command-actions { display: flex; gap: 8px; }
+.dhs-command-result { padding: 12px; border: 1px solid #cbd5e1; border-radius: 8px; }
+.dhs-command-result pre { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }

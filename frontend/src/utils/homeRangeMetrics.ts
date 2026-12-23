@@ -1,5 +1,5 @@
 import { fuelNeedsBindingChart } from "./traccarFuel";
-import { getTenantId, getTraccarTrips, getTraccarTripsStrict, type TraccarTrip } from "./api";
+import { getForwardedTraccarTrips, getTenantId, getTraccarTrips, getTraccarTripsStrict, type TraccarTrip } from "./api";
 import { resolveTripDriverName } from "./assetDriver";
 import type { HomeDayPoint, HomeRankRow } from "./homeDashboardApi";
 import { loadScopedDeviceContext } from "./homeScopedDevices";
@@ -165,7 +165,13 @@ async function loadTripsGroupedByDevice(deviceIds: string[], from: string, to: s
   }
   const lists = await mapPool(chunks, 3, async (ids) => {
     try {
-      return await getTraccarTripsStrict({ from, to, deviceIds: ids });
+      return await getTraccarTripsStrict({
+        from,
+        to,
+        deviceIds: ids,
+        // Without this a total that misses some vehicles looked complete.
+        onFailedIds: (missing) => missing.forEach((id) => failed.add(String(id)))
+      });
     } catch {
       ids.forEach((id) => failed.add(String(id)));
       return [] as TraccarTrip[];
@@ -458,5 +464,57 @@ async function fetchHomeTripMetricsUncached(fromDate: string, toDate: string): P
     tripsSeries: roundSeries(tripsByBucket, 0),
     idleMs: 0,
     failedDevices
+  };
+}
+
+export type HomeQuickDistance = Pick<HomeRangeMetrics, "totalDistanceKm" | "distanceSeries" | "utilisationSeries">;
+
+/**
+ * True when the VPS position store reaches back far enough for this range. One vehicle whose
+ * history starts inside the range would make the total too low, so then nothing is shown early.
+ */
+export function storeCoversRangeStart(
+  coverage: Record<string, { firstMs: number | null } | undefined>,
+  deviceIds: string[],
+  fromMs: number
+): boolean {
+  const firsts = deviceIds.map((id) => coverage[id]?.firstMs).filter((ms): ms is number => typeof ms === "number");
+  return firsts.length > 0 && firsts.every((ms) => ms <= fromMs + 5 * 60_000);
+}
+
+/**
+ * Distance and utilisation from the VPS position store, which answers in seconds where Traccar's trips
+ * report needs up to minutes for a week. Only a first look: the store has no fuel, drivers or addresses
+ * and splits trips by the binding rules, so the Traccar figures replace it when they arrive.
+ */
+export async function fetchHomeQuickDistance(fromDate: string, toDate: string): Promise<HomeQuickDistance | null> {
+  if (isGpsIotServer() || isCms808Server()) return null;
+  const { buckets, bucketIndexByKey, mode } = buildHomeTimeline(fromDate, toDate);
+  const [{ assets, deviceIds }, timeZone] = await Promise.all([loadScopedDeviceContext(), resolveHomeTimeZone()]);
+  if (!deviceIds.length) return null;
+  const { from, to, startMs } = homeRangeBounds(fromDate, toDate, timeZone);
+  const distance = buckets.map(() => 0);
+  const active = buckets.map(() => new Set<string>());
+  let totalKm = 0;
+  // The route accepts 60 vehicles per request.
+  for (let index = 0; index < deviceIds.length; index += 50) {
+    const ids = deviceIds.slice(index, index + 50).map(String);
+    const stored = await getForwardedTraccarTrips({ deviceIds: ids, from, to });
+    if (!stored || !storeCoversRangeStart(stored.coverage, ids, startMs)) return null;
+    for (const trip of stored.trips) {
+      const km = tripDistanceKm(trip);
+      totalKm += km;
+      const bucket = bucketIndexByKey.get(homeTimelineBucketKey(new Date(String(trip.startTime ?? "")), mode, timeZone));
+      if (bucket == null) continue;
+      distance[bucket] += km;
+      active[bucket].add(String(trip.deviceId));
+    }
+  }
+  if (totalKm <= 0) return null;
+  const assetCount = Math.max(1, assets.length, deviceIds.length);
+  return {
+    totalDistanceKm: Math.round(totalKm * 10) / 10,
+    distanceSeries: buckets.map((bucket, i) => ({ label: bucket.label, value: Math.round(distance[i] * 10) / 10 })),
+    utilisationSeries: buckets.map((bucket, i) => ({ label: bucket.label, value: Math.round((active[i].size / assetCount) * 100) }))
   };
 }

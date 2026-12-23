@@ -22,6 +22,8 @@ export type DeviceBindingLineLike = {
   connection?: string;
   parameter?: string;
   connected?: boolean;
+  /** What is wired to an input line. Empty: fuel on the fuel lines, nothing on the other inputs. */
+  sensorType?: string;
   /** What the sensor on the Bluetooth line measures. */
   bluetoothSensorType?: string;
   /** Teltonika analogue input (IO1–IO15) used as voltage source for fuel formula. */
@@ -44,7 +46,24 @@ export type DeviceBindingLike = {
 
 const FUEL_LINE_IDS = ["fuel", "f1i3", "f2i4"] as const;
 
-const isLineConnected = (line: DeviceBindingLineLike | null | undefined): boolean => {
+const lineIdOf = (line: DeviceBindingLineLike) => String(line.id ?? "").trim().toLowerCase();
+const wiredSensorType = (line: DeviceBindingLineLike) => String(line.sensorType ?? "").trim().toLowerCase();
+
+/** Input lines that are digital unless a sensor is assigned to them. */
+const OPTIONAL_SENSOR_LINE_IDS = new Set(["i3f1", "i4f2"]);
+
+export const isTemperatureSensorLine = (line: DeviceBindingLineLike): boolean =>
+  (lineIdOf(line) === "bt" ? String(line.bluetoothSensorType ?? "") : wiredSensorType(line)) === "temperature";
+
+/** A line that carries a tank sender: fuel lines by default, other inputs once fuel is assigned. */
+export const isFuelSensorLine = (line: DeviceBindingLineLike): boolean => {
+  const id = lineIdOf(line);
+  if (id === "bt") return line.bluetoothSensorType === "fuel";
+  if (OPTIONAL_SENSOR_LINE_IDS.has(id)) return wiredSensorType(line) === "fuel";
+  return (FUEL_LINE_IDS as readonly string[]).includes(id) && wiredSensorType(line) !== "temperature";
+};
+
+export const isLineConnected = (line: DeviceBindingLineLike | null | undefined): boolean => {
   if (!line) return false;
   if (line.connected === true) return true;
   const connection = String(line.connection ?? "").trim().toLowerCase();
@@ -87,10 +106,11 @@ export function resolveAnalogInputFromDeviceLine(line: DeviceBindingLineLike): s
 export function resolveFuelAnalogLineFromDeviceBinding(
   binding?: DeviceBindingLike | null
 ): DeviceBindingLineLike | null {
-  // A Bluetooth temperature or humidity sensor has a calibration too, but not of a tank.
-  const lines = (Array.isArray(binding?.lines) ? binding!.lines! : []).filter(
-    (line) => String(line.id ?? "").trim().toLowerCase() !== "bt" || line.bluetoothSensorType === "fuel"
-  );
+  // A temperature or humidity sensor has a calibration too, but not of a tank.
+  const lines = (Array.isArray(binding?.lines) ? binding!.lines! : []).filter((line) => {
+    const id = lineIdOf(line);
+    return id === "bt" || OPTIONAL_SENSOR_LINE_IDS.has(id) ? isFuelSensorLine(line) : !isTemperatureSensorLine(line);
+  });
   const usable = (line: DeviceBindingLineLike | undefined | null) =>
     Boolean(line && isLineConnected(line) && resolveAnalogInputFromDeviceLine(line));
 
@@ -144,7 +164,7 @@ export function resolveFuelInputLineLabel(binding?: DeviceBindingLike | null): s
   const lines = Array.isArray(binding?.lines) ? binding!.lines! : [];
   for (const lineId of FUEL_LINE_IDS) {
     const line = lines.find((row) => String(row.id ?? "") === lineId);
-    if (!line || !line.connected) continue;
+    if (!line || !line.connected || isTemperatureSensorLine(line)) continue;
     if (resolveAnalogInputFromDeviceLine(line)) {
       return String(line.line ?? lineId).trim() || lineId;
     }

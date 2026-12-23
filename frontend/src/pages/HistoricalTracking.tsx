@@ -438,30 +438,6 @@ const historyMapCenter: [number, number] = [0.55, 32.45];
 
 const defaultHistoryMapAssets: HistoryMapAsset[] = [];
 
-const headingToDegrees = (heading: string) => {
-  const dir = heading.trim().toUpperCase();
-  if (dir && Number.isFinite(Number(dir))) return ((Number(dir) % 360) + 360) % 360;
-  const lookup: Record<string, number> = {
-    N: 0,
-    NNE: 22.5,
-    NE: 45,
-    ENE: 67.5,
-    E: 90,
-    ESE: 112.5,
-    SE: 135,
-    SSE: 157.5,
-    S: 180,
-    SSW: 202.5,
-    SW: 225,
-    WSW: 247.5,
-    W: 270,
-    WNW: 292.5,
-    NW: 315,
-    NNW: 337.5
-  };
-  return lookup[dir] ?? 0;
-};
-
 const parseSpeedValue = (speed: string) => {
   const num = parseFloat(speed.replace(/[^0-9.]/g, ""));
   return Number.isNaN(num) ? 0 : num;
@@ -5159,7 +5135,7 @@ export default function HistoricalTracking() {
                 url={baseLayers[mapLayer].url}
               />
               {historyMapAssetsData.map((asset) => (
-                <Marker key={asset.id} position={[asset.lat, asset.lng]} icon={asset.status === "live" ? buildMovingVehicleIcon(headingToDegrees(asset.heading)) : historyAssetIcon}>
+                <Marker key={asset.id} position={[asset.lat, asset.lng]} icon={historyAssetIcon}>
                   <Popup>
                     <div className="easytrack-popup">
                       <div className="easytrack-popup-title">Asset info</div>
@@ -5563,7 +5539,8 @@ export default function HistoricalTracking() {
               {tripReplayOpen && historyReplayPosition && (
                 <Marker
                   position={[historyReplayPosition.lat, historyReplayPosition.lng]}
-                  icon={buildMovingVehicleIcon(historyReplayPosition.heading)}
+                  /* History is never "online": the green moving marker shows only while the trip is playing. */
+                  icon={tripReplayPlaying ? buildMovingVehicleIcon(historyReplayPosition.heading) : historyAssetIcon}
                   zIndexOffset={2500}
                   interactive={false}
                 />

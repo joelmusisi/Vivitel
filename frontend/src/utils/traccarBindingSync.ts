@@ -50,7 +50,8 @@ import {
   readFuelComputeSettingsFromNotification,
   resolveFuelAnalogLineFromDeviceBinding,
   resolveFuelInputFromDeviceBinding,
-  resolveFuelInputLineLabel
+  resolveFuelInputLineLabel,
+  isFuelSensorLine
 } from "./fuelComputeFromDevice";
 import { isFuelComputeNotification } from "./traccarAttributeMapper";
 import { loadNotificationLibraryItems, readActiveSiteName } from "./notificationLibraryStore";
@@ -170,6 +171,8 @@ export type DeviceBindingRecord = {
     bluetoothTraccarDeviceId?: string;
     bluetoothTraccarDeviceName?: string;
     bluetoothSensorType?: string;
+    /** Sensor assigned to a wired input line: "fuel" or "temperature". */
+    sensorType?: string;
     rpmMin?: string;
     rpmMax?: string;
     rpmScale?: string;
@@ -883,6 +886,8 @@ function buildDeviceBindingPayload(binding: DeviceBindingRecord, group: ConfigGr
     viviDeviceBindingName: binding.name
   };
 
+  // The tracker holds one tank formula: T1. Other tanks are calculated from the binding.
+  const primaryFuelLine = resolveFuelAnalogLineFromDeviceBinding(binding);
   for (const line of binding.lines ?? []) {
     const canLineId = String(line.id ?? "").trim().toLowerCase();
     if ((canLineId === "c1" || canLineId === "c2") && line.canEnabled) {
@@ -927,7 +932,7 @@ function buildDeviceBindingPayload(binding: DeviceBindingRecord, group: ConfigGr
       continue;
     }
     const fuelLineId = String(line.id ?? "").trim().toLowerCase();
-    if (fuelLineId === "fuel" || fuelLineId === "f1i3" || fuelLineId === "f2i4" || fuelLineId === "bt") {
+    if (line === primaryFuelLine && isFuelSensorLine(line)) {
       const analog = String(line.analogInput ?? line.parameter ?? "").trim();
       const maxCapacity = String(line.tankCapacityMax ?? "").trim();
       const mvMin = String(line.analogMvMin ?? "").trim();

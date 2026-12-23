@@ -26,7 +26,8 @@ const EXTRA_ACTIONS: Record<string, ActionDef[]> = {
   ],
   // Device Health Status: sends a command to the tracker; never implied by page rights.
   "/Control/config/Vivi-d-Track-configuration": [
-    { key: "read server ip", label: "Read server IP", base: "edit", explicit: true }
+    { key: "read server ip", label: "Read server IP", base: "edit", explicit: true },
+    { key: "send device command", label: "Send device command", base: "edit", explicit: true }
   ],
   "/Track/tracking/live": [
     // Follows Live Tracking view rights; roles with ticked buttons can still switch it off.

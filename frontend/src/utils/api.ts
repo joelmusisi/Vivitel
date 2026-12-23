@@ -4036,8 +4036,8 @@ export async function deleteBindingDetailed(
     if (readActiveTenantId() !== tenantId) {
       return { deleted: false, source: "server", error: "Database context changed before delete completed." };
     }
-    removeCachedBinding(type, bindingId, tenantId);
-    return { deleted: true, source: "local", error: String(err?.message ?? err) };
+    // The server was not reached, so the binding is still there.
+    return { deleted: false, source: "server", error: String(err?.message ?? err) };
   }
 }
 
@@ -6953,21 +6953,20 @@ export async function getTraccarPositionsByIds(positionIds: number[]): Promise<T
     batches.push(ids.slice(index, index + TRACCAR_POSITIONS_ID_BATCH));
   }
 
-  const points: TraccarRoutePoint[] = [];
-  for (const batch of batches) {
+  const lists = await mapWithLimit(batches, 3, async (batch) => {
     const query = new URLSearchParams();
     batch.forEach((id) => query.append("id", String(id)));
     try {
       const result = await traccarProxyRequest<
         TraccarRoutePoint[] | { positions?: TraccarRoutePoint[]; data?: TraccarRoutePoint[] }
       >(`/positions?${query.toString()}`, { method: "GET" });
-      if (result.status === 431) continue;
-      points.push(...normalizeTraccarRoutePoints(result.ok ? result.body : null));
+      return normalizeTraccarRoutePoints(result.ok ? result.body : null);
     } catch {
-      // Keep enriching other batches when one lookup fails.
+      // Keep the other batches when one lookup fails.
+      return [] as TraccarRoutePoint[];
     }
-  }
-  return points;
+  });
+  return lists.flat();
 }
 
 type TraccarProxyRequestOptions = {
@@ -7306,6 +7305,8 @@ export async function getTraccarTripsStrict(params: {
   deviceIds: Array<number | string>;
   from: string;
   to: string;
+  /** Told which vehicles are missing when only part of the report loaded. */
+  onFailedIds?: (ids: string[]) => void;
 }): Promise<TraccarTrip[]> {
   if (isGpsIotServer()) return getTraccarTrips(params);
   const uniqueIds = collectTripDeviceIds(params);
@@ -7315,6 +7316,7 @@ export async function getTraccarTripsStrict(params: {
 
   const result = await fetchTraccarTripsCached(uniqueIds, from, to);
   if (!result.ok && result.trips.length === 0) throw new Error("Trips report failed");
+  if (result.failedIds.length) params.onFailedIds?.(result.failedIds);
   return result.trips;
 }
 
@@ -8370,7 +8372,13 @@ export async function deleteTraccarComputedAttribute(
 
   const result = await traccarProxyRequest(`/attributes/computed/${targetId}`, { method: "DELETE" });
   if (result.ok) invalidateTraccarComputedAttributesCache();
-  return { ok: result.ok, status: result.status, error: result.error };
+  // A soft failure means the tracking server did not delete it.
+  const upstreamStatus = Number((result.body as { upstreamStatus?: unknown } | null)?.upstreamStatus ?? 0);
+  return {
+    ok: result.ok && !result.softFailed,
+    status: result.softFailed && upstreamStatus > 0 ? upstreamStatus : result.status,
+    error: result.error
+  };
 }
 
 export async function createTraccarPermission(payload: Record<string, number>): Promise<{

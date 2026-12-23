@@ -23,7 +23,7 @@ import {
 } from "../utils/homeDashboardApi";
 import { fetchHomeLiveFromTracking, peekHomeLiveFromCache } from "../utils/homeLiveSnapshot";
 import { fetchHomeFuelFromComparativeReport } from "../utils/homeFuelMetrics";
-import { fetchHomeTripMetrics } from "../utils/homeRangeMetrics";
+import { fetchHomeQuickDistance, fetchHomeTripMetrics } from "../utils/homeRangeMetrics";
 import { fetchHomeAlertMetrics } from "../utils/homeAlertMetrics";
 import { readHomeSiteScope } from "../utils/homeSiteScope";
 
@@ -39,6 +39,10 @@ type DashboardModel = HomeLiveSection &
   HomeOperationsSection &
   HomeActivitySection & {
     alertsConfigured: boolean;
+    /** Some vehicles' trips did not load, so the totals are too low. */
+    tripsMissing: boolean;
+    /** Only distance and utilisation are in yet (VPS store); the Traccar report replaces them. */
+    provisional: boolean;
     /** "from|to" of the range the trip/fuel/standing figures were computed for. */
     metricsRange?: string;
     fuelSource: HomeFuelSource;
@@ -340,20 +344,21 @@ function StandingTimePanel({
   model: Partial<DashboardModel> | null;
   loading: boolean;
 }) {
+  const pending = loading && model?.standingMs == null;
   return (
     <div className="viv-standing">
       <div className="viv-standing-summary">
         <div className="viv-standing-stat">
           <span className="viv-standing-label">Total standing</span>
-          <strong>{formatDuration(model?.standingMs ?? 0)}</strong>
+          <strong>{pending ? "…" : formatDuration(model?.standingMs ?? 0)}</strong>
         </div>
         <div className="viv-standing-stat">
           <span className="viv-standing-label">Total driving</span>
-          <strong>{formatDuration(model?.drivingMs ?? 0)}</strong>
+          <strong>{pending ? "…" : formatDuration(model?.drivingMs ?? 0)}</strong>
         </div>
         <div className="viv-standing-stat">
           <span className="viv-standing-label">Standing share</span>
-          <strong>{formatNumber(model?.standingPct ?? 0)}%</strong>
+          <strong>{pending ? "…" : `${formatNumber(model?.standingPct ?? 0)}%`}</strong>
         </div>
       </div>
 
@@ -408,7 +413,7 @@ const hasMetricsFor = (snapshot: Partial<DashboardModel> | null | undefined, fro
  * live counts. Saving the previous range's figures under a new range made "Last 30 Days" show 7-day totals.
  */
 const cacheableForRange = (model: Partial<DashboardModel>, fromDate: string, toDate: string): Partial<DashboardModel> =>
-  hasMetricsFor(model, fromDate, toDate)
+  hasMetricsFor(model, fromDate, toDate) && !model.tripsMissing && !model.provisional
     ? model
     : { totalVehicles: model.totalVehicles, statusCounts: model.statusCounts, liveStale: model.liveStale };
 
@@ -448,6 +453,9 @@ export function Home() {
   const [siteScope, setSiteScope] = useState(readHomeSiteScope);
   const [model, setModel] = useState<Partial<DashboardModel>>(() => readInstantHomeModel(defaultRange.fromDate, defaultRange.toDate));
   const [loadingLive, setLoadingLive] = useState(false);
+  const [loadingAlerts, setLoadingAlerts] = useState(false);
+  const loadingAlertsRef = useRef(false);
+  loadingAlertsRef.current = loadingAlerts;
   const [loadingMetrics, setLoadingMetrics] = useState(() => {
     const scope = readHomeSiteScope();
     if (!scope.ready) return false;
@@ -503,6 +511,7 @@ export function Home() {
     if (!scope.ready) {
       setModel({});
       setLoadingLive(false);
+      setLoadingAlerts(false);
       setLoadingMetrics(false);
       return;
     }
@@ -519,10 +528,12 @@ export function Home() {
 
     const query = { fromDate, toDate, scopedSites: scope.scopedSites };
     const cachedModel = readCachedHomeDashboardModel<Partial<DashboardModel>>(query);
-    if (cachedModel && hasMetricsFor(cachedModel, fromDate, toDate)) {
+    const hasSnapshot = Boolean(cachedModel && hasMetricsFor(cachedModel, fromDate, toDate));
+    // The snapshot is only the last visit's figures, so the page says it is updating them.
+    setLoadingMetrics(true);
+    if (cachedModel && hasSnapshot) {
       setModel(cachedModel);
       setLoadingLive(false);
-      setLoadingMetrics(false);
     } else {
       const latest = readLatestHomeDashboardModel<Partial<DashboardModel>>(query);
       const peeked = peekHomeLiveFromCache();
@@ -541,7 +552,6 @@ export function Home() {
         setModel({});
         setLoadingLive(true);
       }
-      setLoadingMetrics(true);
     }
 
     // Paint each container from its own source. Live counts must not wait on
@@ -549,6 +559,26 @@ export function Home() {
     const livePromise = fetchHomeLiveFromTracking();
     const tripPromise = fetchHomeTripMetrics(fromDate, toDate);
     const alertPromise = fetchHomeAlertMetrics(fromDate, toDate);
+    alertPromise.catch(() => undefined);
+    setLoadingAlerts(true);
+    loadingAlertsRef.current = true;
+    let tripsSettled = false;
+    if (!hasSnapshot) {
+      void fetchHomeQuickDistance(fromDate, toDate)
+        .then((quick) => {
+          if (!quick || tripsSettled || !still()) return;
+          // Start from the live counts only: nothing of another range may stand next to these figures.
+          setModel((prev) => ({
+            totalVehicles: prev.totalVehicles,
+            statusCounts: prev.statusCounts,
+            liveStale: prev.liveStale,
+            ...quick,
+            metricsRange: rangeKeyOf(fromDate, toDate),
+            provisional: true
+          }));
+        })
+        .catch(() => undefined);
+    }
 
     try {
       const live = await livePromise;
@@ -569,19 +599,24 @@ export function Home() {
 
     let tripFuelL = 0;
     let tripDistanceKm = 0;
+    // A total with vehicles missing is shown with its warning, but never saved for the next visit.
+    let tripsMissing = false;
     try {
-      const [trips, alertMetrics] = await Promise.all([tripPromise, alertPromise]);
+      const trips = await tripPromise;
+      tripsSettled = true;
       if (!still()) return;
       tripFuelL = trips.totalFuelL;
       tripDistanceKm = trips.totalDistanceKm;
       if (trips.failedDevices > 0) {
+        tripsMissing = true;
         failedParts.push(`trips for ${trips.failedDevices} vehicle${trips.failedDevices === 1 ? "" : "s"} did not load`);
+        reportIncomplete();
       }
-      if (alertMetrics.partial) failedParts.push("some alert events did not load");
-      reportIncomplete();
       setModel((prev) => {
         const totalDistanceKm = trips.totalDistanceKm;
         const totalFuelL = trips.totalFuelL;
+        // Another range's alert counts must not stay under this range while its own are loading.
+        const sameRange = hasMetricsFor(prev, fromDate, toDate);
         const next = {
           ...prev,
           ...trips,
@@ -590,14 +625,11 @@ export function Home() {
           statusCounts: prev.statusCounts,
           liveStale: prev.liveStale,
           avgEfficiency: totalFuelL > 0 ? totalDistanceKm / totalFuelL : 0,
-          alertsConfigured: alertMetrics?.alertsConfigured ?? false,
-          geofenceEvents: alertMetrics?.geofenceAlerts ?? 0,
-          geofenceSeries: alertMetrics?.geofenceSeries ?? [],
-          alerts: alertMetrics?.totalAlerts ?? 0,
-          alertsSeries: alertMetrics?.alertsSeries ?? [],
-          metricsRange: rangeKeyOf(fromDate, toDate)
+          ...(sameRange ? {} : { alertsConfigured: false, geofenceEvents: 0, geofenceSeries: [], alerts: 0, alertsSeries: [] }),
+          metricsRange: rangeKeyOf(fromDate, toDate),
+          tripsMissing,
+          provisional: false
         };
-        writeCachedHomeDashboardModel(query, next);
         return next;
       });
     } catch {
@@ -605,6 +637,37 @@ export function Home() {
     } finally {
       if (still()) setLoadingMetrics(false);
     }
+
+    // The alert report is by far the largest one; the trip tiles are already on screen while it loads.
+    void alertPromise
+      .then((alertMetrics) => {
+        if (!still()) return;
+        if (alertMetrics.partial) {
+          failedParts.push("some alert events did not load");
+          reportIncomplete();
+        }
+        setModel((prev) => {
+          const next = {
+            ...prev,
+            alertsConfigured: alertMetrics.alertsConfigured,
+            geofenceEvents: alertMetrics.geofenceAlerts,
+            geofenceSeries: alertMetrics.geofenceSeries,
+            alerts: alertMetrics.totalAlerts,
+            alertsSeries: alertMetrics.alertsSeries
+          };
+          // Saved only when complete, so a snapshot never holds alert counts that were still loading.
+          if (!tripsMissing && hasMetricsFor(next, fromDate, toDate)) writeCachedHomeDashboardModel(query, next);
+          return next;
+        });
+      })
+      .catch(() => {
+        if (!still()) return;
+        failedParts.push("alerts did not load");
+        reportIncomplete();
+      })
+      .finally(() => {
+        if (still()) setLoadingAlerts(false);
+      });
 
     // Comparative fuel (tank trend / route) and summary engine hours refine fuel
     // and idle time. They must not block the other containers.
@@ -628,7 +691,8 @@ export function Home() {
             avgEfficiency: totalFuelL > 0 ? totalDistanceKm / totalFuelL : 0,
             idleMs: fuel.idleMs > 0 ? fuel.idleMs : (prev.idleMs ?? 0)
           };
-          writeCachedHomeDashboardModel(query, next);
+          // While alerts still load, their own update saves the snapshot.
+          if (!loadingAlertsRef.current && !tripsMissing) writeCachedHomeDashboardModel(query, next);
           return next;
         });
       }).catch(() => {
@@ -701,7 +765,7 @@ export function Home() {
         const { fromDate: currentFrom, toDate: currentTo } = datesRef.current;
         setModel((prev) => {
           const next = { ...prev, ...live };
-          writeCachedHomeDashboardModel(
+          if (!loadingAlertsRef.current && !next.tripsMissing && !next.provisional) writeCachedHomeDashboardModel(
             { fromDate: currentFrom, toDate: currentTo, scopedSites: readHomeSiteScope().scopedSites },
             cacheableForRange(next, currentFrom, currentTo)
           );
@@ -721,6 +785,10 @@ export function Home() {
   const liveFoot = model?.liveStale ? "Last known (live feed slow)" : "Live now";
   const period = datePreset === "Custom" ? "selected range" : datePreset;
   const loading = loadingLive || loadingMetrics;
+  // "…" instead of a 0 that looks like a result while the figure is still loading.
+  const metricsPending = loadingMetrics && !hasMetricsPaint(model);
+  const detailsPending = metricsPending || (loadingMetrics && Boolean(model?.provisional));
+  const alertsPending = loadingAlerts && !model?.alertsSeries?.length;
 
   const rangeLabel = useMemo(() => formatRangeLabel(fromDate, toDate), [fromDate, toDate]);
   const fromLabel = useMemo(() => {
@@ -834,7 +902,7 @@ export function Home() {
             <span className="viv-kpi-icon">{kpiIcon("M4 18L20 6M9 6h11v11")}</span>
           </div>
           <div className="viv-kpi-value">
-            {formatNumber(model?.totalDistanceKm ?? 0)}
+            {metricsPending ? "…" : formatNumber(model?.totalDistanceKm ?? 0)}
             <span className="viv-unit">km</span>
           </div>
           <div className="viv-kpi-foot">{rangeLabel}</div>
@@ -845,7 +913,7 @@ export function Home() {
             <span className="viv-kpi-icon">{kpiIcon("M6 20V5a2 2 0 012-2h5a2 2 0 012 2v15M5 20h11M15 9h2a2 2 0 012 2v5a1.5 1.5 0 003 0V8l-3-3")}</span>
           </div>
           <div className="viv-kpi-value">
-            {formatNumber(model?.totalFuelL ?? 0)}
+            {detailsPending ? "…" : formatNumber(model?.totalFuelL ?? 0)}
             <span className="viv-unit">L</span>
           </div>
           <div className="viv-kpi-foot">{rangeLabel}</div>
@@ -856,7 +924,7 @@ export function Home() {
             <span className="viv-kpi-icon">{kpiIcon("M12 14a2 2 0 100-4 2 2 0 000 4zm0-9a9 9 0 109 9M12 12l4-4")}</span>
           </div>
           <div className="viv-kpi-value">
-            {formatNumber(model?.avgEfficiency ?? 0, 1)}
+            {detailsPending ? "…" : formatNumber(model?.avgEfficiency ?? 0, 1)}
             <span className="viv-unit">km/L</span>
           </div>
           <div className="viv-kpi-foot">Distance / fuel</div>
@@ -906,7 +974,7 @@ export function Home() {
               ))}
             </div>
           ) : (
-            <div className="viv-empty">No driver trips in range.</div>
+            <div className="viv-empty">{detailsPending ? "Loading…" : "No driver trips in range."}</div>
           )}
         </div>
         <div className="viv-panel">
@@ -929,7 +997,7 @@ export function Home() {
               ))}
             </div>
           ) : (
-            <div className="viv-empty">No route data in range.</div>
+            <div className="viv-empty">{detailsPending ? "Loading…" : "No route data in range."}</div>
           )}
         </div>
       </div>
@@ -973,7 +1041,7 @@ export function Home() {
               ))}
             </div>
           ) : (
-            <div className="viv-empty">No maintenance schedule on assets in scope.</div>
+            <div className="viv-empty">{detailsPending ? "Loading…" : "No maintenance schedule on assets in scope."}</div>
           )}
         </div>
       </div>
@@ -982,22 +1050,22 @@ export function Home() {
       <div className="viv-section">Activity</div>
       <div className="viv-grid viv-grid-stats">
         <StatCard
-          value={formatNumber(model?.geofenceEvents ?? 0)}
+          value={alertsPending ? "…" : formatNumber(model?.geofenceEvents ?? 0)}
           label="Geofence Alerts"
           series={model?.geofenceSeries ?? []}
           color="#22c55e"
           period={period}
         />
         <StatCard
-          value={model?.alertsConfigured ? formatNumber(model?.alerts ?? 0) : "—"}
+          value={alertsPending ? "…" : model?.alertsConfigured ? formatNumber(model?.alerts ?? 0) : "—"}
           label="Alerts"
-          sub={model?.alertsConfigured ? undefined : "No alerts set"}
+          sub={alertsPending ? "Loading…" : model?.alertsConfigured ? undefined : "No alerts set"}
           series={model?.alertsConfigured ? (model?.alertsSeries ?? []) : []}
           color="#f59e0b"
           period={period}
         />
         <StatCard
-          value={formatNumber(model?.tripsCompleted ?? 0)}
+          value={detailsPending ? "…" : formatNumber(model?.tripsCompleted ?? 0)}
           label="Trips Completed"
           series={model?.tripsSeries ?? []}
           color="#38bdf8"

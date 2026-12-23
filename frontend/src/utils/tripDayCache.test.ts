@@ -90,4 +90,16 @@ describe("loadTripsWithDayCache", () => {
     expect(fetchRange).toHaveBeenCalledTimes(2);
     for (const result of results) expect(result.trips).toHaveLength(4);
   });
+
+  it("names the vehicles that are missing when only part of the report loads", async () => {
+    const fetchRange = async (ids: string[]) =>
+      ids.includes("bad") ? { ok: false, trips: [] as Trip[] } : { ok: true, trips: ids.map((id) => ({ deviceId: id })) as unknown as Trip[] };
+    const now = Date.now();
+    const result = await loadTripsWithDayCache<Trip>(
+      ["good", "bad"], new Date(now - 60_000).toISOString(), new Date(now).toISOString(), "test-partial", fetchRange
+    );
+    expect(result.ok).toBe(false);
+    expect(new Set(result.failedIds)).toEqual(new Set(["bad"]));
+    expect(result.trips.length).toBeGreaterThan(0);
+  });
 });

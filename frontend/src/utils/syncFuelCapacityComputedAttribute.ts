@@ -1,5 +1,6 @@
 import {
   createTraccarComputedAttribute,
+  deleteTraccarComputedAttribute,
   getTraccarComputedAttributes,
   updateTraccarComputedAttribute,
   type TraccarComputedAttribute,
@@ -50,8 +51,8 @@ export function deviceFuelAttributeDescription(bindingId: string, bindingName: s
 /** Description of a computed attribute, without any [vivi:…] marker. */
 function plainDescription(item: { description?: string } | null | undefined): string {
   return String(item?.description ?? "")
-    .replace(/[vivi:[^]]*]/g, "")
-    .replace(/s{2,}/g, " ")
+    .replace(/\[vivi:[^\]]*\]/g, "")
+    .replace(/\s{2,}/g, " ")
     .trim();
 }
 
@@ -199,6 +200,30 @@ export type SyncFuelCapacityResult = {
   error?: string;
 };
 
+/** Deletes the tank formula this binding created on the tracking server, if there is one. */
+export async function removeFuelFormula(binding: DeviceBindingLike): Promise<{ ok: boolean; error?: string }> {
+  const bindingId = String(binding.id ?? "").trim();
+  if (!bindingId) return { ok: true };
+  try {
+    // Strict: a remembered list misses a formula that was created moments ago.
+    const find = async () =>
+      positiveId(
+        findExistingFuelCapacityAttribute(
+          await getTraccarComputedAttributes({ strict: true }),
+          bindingId,
+          String(binding.name ?? "")
+        )?.id
+      );
+    const id = await find();
+    if (!id) return { ok: true };
+    const result = await deleteTraccarComputedAttribute(id);
+    if (result.ok || !(await find())) return { ok: true };
+    return { ok: false, error: result.error || "not removed" };
+  } catch (err: unknown) {
+    return { ok: false, error: String((err as { message?: string })?.message ?? err) };
+  }
+}
+
 /**
  * When a device binding Fuel line is configured and saved, create/update the
  * "Fuel capacity" computed attribute (attribute key: fuelLevel), one per binding.
@@ -218,11 +243,14 @@ export async function syncFuelCapacityComputedAttributeFromDeviceBinding(
 
   const payload = buildFuelCapacityComputedAttributePayload(binding, tenantId);
   if (!payload) {
-    return { ok: true, skipped: true };
+    // The fuel sensor was switched off or is no longer calibrated: its old formula must not keep running.
+    const removed = await removeFuelFormula(binding);
+    return { ok: removed.ok, skipped: true, ...(removed.error ? { error: removed.error } : {}) };
   }
 
   try {
-    const items = await getTraccarComputedAttributes();
+    // Strict: with a remembered list, saving twice in a row created the formula twice.
+    const items = await getTraccarComputedAttributes({ strict: true });
     const bindingId = String(binding.id ?? "").trim();
     const existing = findExistingFuelCapacityAttribute(items, bindingId, String(binding.name ?? ""));
     const existingId = positiveId(existing?.id);

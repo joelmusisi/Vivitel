@@ -192,12 +192,12 @@ export async function loadTripsWithDayCache<T extends DeviceTrip>(
   toIso: string,
   scope: string,
   fetchRange: FetchRange<T>
-): Promise<{ ok: boolean; trips: T[] }> {
+): Promise<{ ok: boolean; trips: T[]; failedIds: string[] }> {
   const fromMs = Date.parse(fromIso);
   const toMs = Date.parse(toIso);
   if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs || ids.length === 0) {
     const direct = await fetchInBatches(ids, fromIso, toIso, fetchRange);
-    return { ok: direct.failedIds.size === 0, trips: direct.trips };
+    return { ok: direct.failedIds.size === 0, trips: direct.trips, failedIds: [...direct.failedIds] };
   }
   void pruneOldDays();
 
@@ -220,6 +220,7 @@ export async function loadTripsWithDayCache<T extends DeviceTrip>(
   stored.forEach((list, key) => memory.set(key, list));
 
   let ok = true;
+  const failedIds = new Set<string>();
   const trips: T[] = [];
   await mapPool(slices, DAY_FETCH_CONCURRENCY, async ({ start, end, settled }) => {
     const missing = settled ? ids.filter((id) => !memory.has(cacheKey(id, start, end))) : ids;
@@ -228,6 +229,7 @@ export async function loadTripsWithDayCache<T extends DeviceTrip>(
         fetchInBatches(missing, iso(start), iso(end), fetchRange)
       );
       if (result.failedIds.size > 0) ok = false;
+      result.failedIds.forEach((id) => failedIds.add(id));
       if (!settled) {
         trips.push(...result.trips);
       } else {
@@ -254,5 +256,5 @@ export async function loadTripsWithDayCache<T extends DeviceTrip>(
   });
 
   trips.sort((a, b) => Date.parse(String((a as any).startTime ?? "")) - Date.parse(String((b as any).startTime ?? "")));
-  return { ok, trips };
+  return { ok, trips, failedIds: [...failedIds] };
 }

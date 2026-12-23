@@ -9,7 +9,7 @@ interface RegisterPatBindingsKvRoutesDeps {
   cryptoRandom: () => string;
   loadBindingsFromDb: (type?: string, tenant?: string) => any[];
   persistBindingToDb: (type: string, record: any, tenant?: string) => void;
-  deleteBindingFromDb: (type: string, id: string, tenant?: string) => void;
+  deleteBindingFromDb: (type: string, id: string, tenant?: string) => boolean;
   purgeBindingsForTenant: (tenant: string, type: string) => number;
   readTenant: (req: any) => { raw: string; tenant: string };
   inMemoryKv: Record<string, Record<string, string>>;
@@ -90,10 +90,8 @@ export function registerPatBindingsKvRoutes(deps: RegisterPatBindingsKvRoutesDep
       }
     }
     if (!id) return res.status(400).json({ error: "id is required" });
-    try {
-      deleteBindingFromDb(type, id, tenant || "default");
-    } catch {
-      // ignore
+    if (!deleteBindingFromDb(type, id, tenant || "default")) {
+      return res.status(500).json({ error: "Delete failed" });
     }
     res.json({ deleted: true, tenantId: tenant || "default", type, id });
   });

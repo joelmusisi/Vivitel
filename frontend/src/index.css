@@ -10339,6 +10339,28 @@ label.vivi-required-missing select,
   gap: 10px;
 }
 
+.easytrack-popup-sensors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+}
+
+.easytrack-popup-sensors > span {
+  white-space: nowrap;
+}
+
+.fuel-sensor-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0 10px;
+}
+
+.fuel-tachograph-kpis.fuel-tachograph-kpis--temperature {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
 .easytrack-popup-fuel .easytrack-popup-link {
   margin-top: 0;
   font-size: 0.74rem;

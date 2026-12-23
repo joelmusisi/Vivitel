@@ -1,9 +1,7 @@
 import {
-  enrichLiveNotifications,
   mapTraccarEventToLiveNotification,
   pollTraccarLiveEvents,
   pollViviServerUserAlerts,
-  STREAM_LIVE_INITIAL_LOOKBACK_MS,
   STREAM_LIVE_POLL_MS,
   STREAM_LIVE_POLL_OVERLAP_MS,
   type StreamLiveNotification
@@ -40,9 +38,8 @@ const readActiveUserKey = () => {
 const runPoll = async () => {
   if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
   const to = new Date().toISOString();
-  const from = isInitialPoll
-    ? new Date(Date.now() - STREAM_LIVE_INITIAL_LOOKBACK_MS).toISOString()
-    : new Date(Math.max(0, Date.parse(lastPollTo) - STREAM_LIVE_POLL_OVERLAP_MS)).toISOString();
+  // The first poll only marks what is already there as seen, so the overlap the next poll re-reads is enough.
+  const from = new Date(Math.max(0, Date.parse(lastPollTo) - STREAM_LIVE_POLL_OVERLAP_MS)).toISOString();
   try {
     const [{ events, deviceLabels }, serverAlerts] = await Promise.all([
       pollTraccarLiveEvents({ from, to }),
@@ -63,11 +60,10 @@ const runPoll = async () => {
       fresh.push(note);
     }
 
-    const enrichedFresh = await enrichLiveNotifications(fresh);
-
-    if (enrichedFresh.length > 0 && !isInitialPoll && typeof window !== "undefined") {
+    // Only the number is used here. Looking up locations and speeds for it held up every page.
+    if (fresh.length > 0 && !isInitialPoll && typeof window !== "undefined") {
       // Silent off Streams: badge updates only. Audio is owned by the Streams page.
-      window.dispatchEvent(new CustomEvent("vivi:alertcenter", { detail: { count: enrichedFresh.length } }));
+      window.dispatchEvent(new CustomEvent("vivi:alertcenter", { detail: { count: fresh.length } }));
     }
     isInitialPoll = false;
   } catch {

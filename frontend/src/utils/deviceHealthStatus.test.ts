@@ -6,6 +6,7 @@ import {
   extractIccid,
   findServerConfig,
   findSilentGaps,
+  findCommandReply,
   parseServerConfigReply,
   protocolPort,
   flattenRecord,
@@ -193,5 +194,17 @@ describe("summarizeSites", () => {
     expect(sites.map((entry) => entry.site)).toEqual(["arusha", "Kampala", NO_SITE_LABEL]);
     expect(sites[1]).toMatchObject({ total: 2, counts: { online: 1, silent: 1, never: 0 } });
     expect(sites[2].counts.never).toBe(1);
+  });
+});
+
+describe("findCommandReply", () => {
+  const sentAt = Date.parse("2026-12-23T10:00:00Z");
+  const event = (eventTime: string, result?: string) => ({ eventTime, type: "commandResult", attributes: result ? { result } : {} }) as any;
+
+  it("takes the first answer after the command and ignores older ones", () => {
+    const events = [event("2026-12-23T09:59:00Z", "old"), event("2026-12-23T10:00:40Z", "second"), event("2026-12-23T10:00:05Z")];
+    const positions = [{ serverTime: "2026-12-23T10:00:20Z", attributes: { result: "Ver:03.27" } }] as any[];
+    expect(findCommandReply(positions, events, sentAt)?.text).toBe("Ver:03.27");
+    expect(findCommandReply([], [events[0], events[2]], sentAt)).toBeNull();
   });
 });

@@ -274,3 +274,54 @@ export async function requestServerConfigReadback(imei: string, protocol?: strin
     return { ok: false, error: String((err as Error)?.message ?? err) };
   }
 }
+
+/** Sending commands to a tracker is an explicit role right (admins always). */
+export const canSendDeviceCommand = () => canForAction(DEVICE_HEALTH_PAGE_PATH, "send device command");
+
+export type DeviceCommandInfo = {
+  protocol: string;
+  family: "teltonika" | "gt06" | null;
+  commands: string[];
+  phone: string;
+  smsReady: boolean;
+};
+
+async function deviceCommandRequest(query: string, init?: RequestInit): Promise<{ body: any; error: string }> {
+  try {
+    const apiKey = getApiKey();
+    const tenantId = getTenantId();
+    const response = await fetch(buildUrl(`/api/device-health/commands${query}`), {
+      ...init,
+      headers: {
+        "content-type": "application/json",
+        ...(apiKey ? { "x-api-key": apiKey } : {}),
+        ...(tenantId ? { "x-tenant-id": tenantId } : {})
+      }
+    });
+    const body = (await response.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+    if (response.ok && body?.ok) return { body, error: "" };
+    if (response.status === 401 || response.status === 403) return { body: null, error: "Your role does not include sending commands to this device." };
+    if (response.status === 404 && !/registered/i.test(String(body?.error ?? ""))) {
+      return { body: null, error: "Device commands are not available on this server yet." };
+    }
+    return { body: null, error: body?.error || `Request failed (${response.status})` };
+  } catch (err) {
+    return { body: null, error: String((err as Error)?.message ?? err) };
+  }
+}
+
+/** Which commands this tracker understands, its SIM number, and whether SMS can be sent. */
+export async function loadDeviceCommandInfo(imei: string): Promise<{ info: DeviceCommandInfo | null; error: string }> {
+  const { body, error } = await deviceCommandRequest(`?imei=${encodeURIComponent(imei)}`);
+  return { info: body as DeviceCommandInfo | null, error };
+}
+
+export async function sendDeviceHealthCommand(input: {
+  imei: string;
+  command: string;
+  channel: "data" | "sms";
+  params: Record<string, string>;
+}): Promise<{ ok: boolean; queued?: boolean; error?: string }> {
+  const { body, error } = await deviceCommandRequest("", { method: "POST", body: JSON.stringify(input) });
+  return body ? { ok: true, queued: Boolean(body.queued) } : { ok: false, error };
+}

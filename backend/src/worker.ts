@@ -331,6 +331,15 @@ import {
 } from "./shared/gpsiot/forwarding";
 import { gpsIotLiveToTraccarLiveRow, type GpsIotLiveDevice } from "./shared/gpsiot/fleet";
 import { READ_SERVER_IP_ACTION_PATH, buildServerConfigCommand } from "./shared/deviceServerConfig";
+import {
+  SEND_COMMAND_ACTION_PATH,
+  buildDeviceCommand,
+  commandsForFamily,
+  deviceCommandFamily,
+  smsCommandText,
+  type DeviceCommandParams
+} from "./shared/deviceCommands";
+import { isAlertSmsConfigured, normalizePhoneNumber, sendSms } from "./shared/alertSms";
 import { databaseTenantAliases, keepsOwnSupport, resolveRightsTenantId } from "./shared/rightsTenant";
 import { findSimilarAccounts } from "./shared/similarAccounts";
 import { normalizeGeocodePoints, resolveGeocodePoints } from "./shared/reverseGeocodeBatch";
@@ -341,6 +350,10 @@ import {
 export { ViviRealtimeHub, TraccarSocketBridge };
 
 export interface Env {
+  /** Africa's Talking account for alert SMS and device commands (optional). */
+  AFRICASTALKING_USERNAME?: string;
+  AFRICASTALKING_API_KEY?: string;
+  AFRICASTALKING_SENDER_ID?: string;
   /** Central Support between the three apps; see shared/centralSupport.ts. Off until the secret is set. */
   CENTRAL_SUPPORT_SECRET?: string;
   CENTRAL_SUPPORT_AGENTS?: string;
@@ -10833,6 +10846,75 @@ async function handleWorkerFetch(request: Request, rawEnv: Env, ctx: ExecutionCo
         }
         // 202 = device offline; the server queues the command until it reconnects.
         return json({ ok: true, queued: sendResp.status === 202, command, protocol, deviceId: device.id }, { headers: { "cache-control": "no-store" } });
+      }
+
+      // Device Health Status → Commands. GET: what can be sent to this tracker. POST: send one command
+      // over its data connection or by SMS. Only roles with the explicit "Send device command" right.
+      if (url.pathname === "/api/device-health/commands") {
+        if (request.method !== "GET" && request.method !== "POST") return badRequest("Use GET or POST.", 405);
+        const auth = await requireApiKey(request, env);
+        if (auth) return auth;
+        const tenantId = await resolveTenantId(request, url, env);
+        const access = await requireRbacPermission(request, env, tenantId || "", SEND_COMMAND_ACTION_PATH, "view");
+        if (access) return access;
+        let body: Record<string, any> = {};
+        if (request.method === "POST") body = ((await request.json().catch(() => null)) as Record<string, any>) ?? {};
+        const imei = String((request.method === "GET" ? url.searchParams.get("imei") : body.imei) ?? "").replace(/\D+/g, "");
+        if (!imei) return badRequest("imei is required.");
+        const principal = await getPrincipal(request, env);
+        if (principal.kind !== "admin") {
+          const assets = tenantId ? await listEntity(env, "assets", tenantId) : [];
+          const owned = (Array.isArray(assets) ? assets : []).some(
+            (row: any) => String(row?.imei ?? "").replace(/\D+/g, "") === imei
+          );
+          if (!owned) return forbidden();
+        }
+        const devicesResp = await traccarFetch(env, `/api/devices?uniqueId=${encodeURIComponent(imei)}`);
+        const device = Array.isArray(devicesResp.body)
+          ? (devicesResp.body as any[]).find((row) => String(row?.uniqueId ?? "").replace(/\D+/g, "") === imei)
+          : null;
+        if (!device?.id) return json({ ok: false, error: "Device is not registered on the VIVI server." }, { status: 404 });
+        let protocol = "";
+        if (device.positionId) {
+          const positionResp = await traccarFetch(env, `/api/positions?id=${encodeURIComponent(String(device.positionId))}`);
+          protocol = String((Array.isArray(positionResp.body) ? (positionResp.body as any[])[0]?.protocol : "") ?? "");
+        }
+        const noStore = { headers: { "cache-control": "no-store" } };
+        const phone = normalizePhoneNumber(device.phone);
+        if (request.method === "GET") {
+          const family = deviceCommandFamily(protocol);
+          return json(
+            { ok: true, protocol, family, commands: family ? commandsForFamily(family) : [], phone, smsReady: isAlertSmsConfigured(env) },
+            noStore
+          );
+        }
+
+        const params = (body.params && typeof body.params === "object" ? body.params : {}) as DeviceCommandParams;
+        const built = buildDeviceCommand(protocol, body.command, params);
+        if (!built.ok) return json({ ok: false, error: built.error }, { status: 400 });
+        const bySms = body.channel === "sms";
+        console.log("Device command:", {
+          imei,
+          command: String(body.command),
+          channel: bySms ? "sms" : "data",
+          by: principal.kind === "user" ? principal.userId : principal.kind
+        });
+        if (bySms) {
+          if (!phone) return json({ ok: false, error: "This device has no valid SIM number." }, { status: 400 });
+          const sms = smsCommandText(protocol, built.text, params);
+          if (!sms.ok) return json({ ok: false, error: sms.error }, { status: 400 });
+          const sent = await sendSms(env, phone, sms.text);
+          if (!sent.ok) return json({ ok: false, error: sent.error }, { status: 502 });
+          return json({ ok: true, channel: "sms", messageId: sent.messageId }, noStore);
+        }
+        const sendResp = await traccarFetch(env, "/api/commands/send", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ deviceId: Number(device.id), type: "custom", attributes: { data: built.text } })
+        });
+        if (!sendResp.ok) return json({ ok: false, error: "The VIVI server did not accept the command." }, { status: 502 });
+        // 202 = device offline; the server queues the command until it reconnects.
+        return json({ ok: true, channel: "data", queued: sendResp.status === 202 }, noStore);
       }
 
       if (url.pathname.startsWith("/api/home/dashboard/")) {

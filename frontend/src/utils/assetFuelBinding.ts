@@ -1,4 +1,5 @@
 import { resolveBindingByRef, sitesEquivalent } from "./bindingResolve";
+import { listBindingSensors, type AssetSensor } from "./assetSensors";
 import { readDeviceFuelConfigFromBinding, type DeviceFuelConfig } from "./traccarFuel";
 
 type AssetLike = {
@@ -56,6 +57,17 @@ export function resolveAssetDeviceBinding<B extends BindingLike>(
     ?? atSite.find((row) => String(row?.name ?? "").trim().toLowerCase() === groupRef);
   if (!group) return null;
   return resolveBindingByRef(deviceBindings, String(group.deviceBinding ?? ""), site);
+}
+
+/** All calibrated fuel and temperature sensors of the device binding compiled to this asset. */
+export function resolveAssetSensors(
+  asset: AssetLike,
+  groups: GroupLike[],
+  deviceBindings: BindingLike[],
+  fallbackSite = ""
+): AssetSensor[] {
+  const binding = resolveAssetDeviceBinding(asset, groups, deviceBindings, fallbackSite);
+  return listBindingSensors(binding as Parameters<typeof listBindingSensors>[0]);
 }
 
 /** Fuel formula (input, mV range, tank, chart) of the device binding compiled to this asset. */

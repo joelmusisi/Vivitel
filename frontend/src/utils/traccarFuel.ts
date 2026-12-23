@@ -29,7 +29,8 @@ import { isCms808Server, isGpsIotServer } from "./regionServers";
 import {
   buildFuelComputeConfigFromDeviceLine,
   resolveFuelAnalogLineFromDeviceBinding,
-  type DeviceBindingLike
+  type DeviceBindingLike,
+  type DeviceBindingLineLike
 } from "./fuelComputeFromDevice";
 
 export type { FuelTrendPoint };
@@ -114,8 +115,12 @@ export const readDeviceFuelConfig = (
 /** Use the mobile-device binding chart when Traccar device attributes have none. */
 export const readDeviceFuelConfigFromBinding = (
   binding: DeviceBindingLike | null | undefined
+): DeviceFuelConfig | null => readDeviceFuelConfigFromLine(resolveFuelAnalogLineFromDeviceBinding(binding));
+
+/** Fuel formula of one binding line (one tank). */
+export const readDeviceFuelConfigFromLine = (
+  line: DeviceBindingLineLike | null | undefined
 ): DeviceFuelConfig | null => {
-  const line = resolveFuelAnalogLineFromDeviceBinding(binding);
   const compute = buildFuelComputeConfigFromDeviceLine(line);
   if (!compute) return null;
   return readDeviceFuelConfig({

@@ -247,6 +247,15 @@ export function findServerConfig(positions: RawPosition[], events: RawEvent[]): 
   return best;
 }
 
+/** The tracker's first answer after a command was sent, from a packet or a commandResult event. */
+export function findCommandReply(positions: RawPosition[], events: RawEvent[], sentAt: number): { text: string; at: number } | null {
+  const replies = [
+    ...positions.map((row) => ({ text: String(row.attributes?.result ?? "").trim(), at: parseMs(row.serverTime) ?? parseMs(row.fixTime) })),
+    ...events.map((row) => ({ text: String(row.attributes?.result ?? "").trim(), at: parseMs(row.eventTime) }))
+  ].filter((row): row is { text: string; at: number } => Boolean(row.text) && row.at !== null && row.at >= sentAt);
+  return replies.sort((a, b) => a.at - b.at)[0] ?? null;
+}
+
 const average = (values: number[]) => (values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null);
 
 const positionMs = (position: RawPosition) => parseMs(position.serverTime) ?? parseMs(position.fixTime) ?? parseMs(position.deviceTime);

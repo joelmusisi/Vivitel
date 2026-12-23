@@ -126,8 +126,8 @@ export const persistHomeDates = (datePreset: string, fromDate: string, toDate: s
   window.localStorage.setItem(HOME_DATE_KEYS.to, toDate);
 };
 
-// v3: standing time, fuel and site-time-zone fixes changed the numbers; do not repaint v2 snapshots.
-const HOME_MODEL_CACHE_KEY = "vivi.home.dashboard.model.v3";
+// v4: v3 could hold totals saved while some or all vehicles had failed to load (e.g. 0 km); do not repaint those.
+const HOME_MODEL_CACHE_KEY = "vivi.home.dashboard.model.v4";
 const HOME_MODEL_CACHE_LEGACY_KEY = "vivi.home.dashboard.model.v1";
 const HOME_MODEL_CACHE_MAX = 6;
 const HOME_MODEL_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -316,6 +316,8 @@ export async function preloadHomeDashboardForActiveSite() {
     fetchHomeTripMetrics(fromDate, toDate),
     fetchHomeAlertMetrics(fromDate, toDate)
   ]);
+  // An incomplete pass is never saved: the page would show its low totals as if they were real.
+  if (trips.failedDevices > 0 || alertMetrics.partial) return;
   // Keep a comparative fuel figure the page already saved; trip litres are only a first pass.
   const cached = readCachedHomeDashboardModel<{ fuelSource?: HomeFuelSource; totalFuelL?: number }>(query);
   const keepFuel = cached?.fuelSource === "comparative";

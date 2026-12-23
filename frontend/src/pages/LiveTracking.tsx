@@ -29,6 +29,7 @@ import {
   getTraccarDevices,
   getTraccarEvents,
   getTraccarFuelRoute,
+  type TraccarRoutePoint,
   getTraccarRoute,
   getTraccarLive,
   type TraccarLiveRow,
@@ -120,6 +121,7 @@ import {
 import { hasUsableFuelCalibration } from "../utils/fuelCalibration";
 import {
   getFuelAnalysisColumns,
+  withSensorColumns,
   buildFuelAnalysisRows,
   applyFuelFilterToAnalysisRows,
   diagnoseFuelAnalysisRows,
@@ -133,7 +135,18 @@ import {
 import { diagnoseFuelData, filterFuelSeries, type FuelDataIssue } from "../utils/fuelSignalFilter";
 import { publishAdaInsights } from "../utils/adaInsights";
 import { BRAND_LOGO, REPORT_LOGO_VARIANT } from "../utils/brandLogo";
-import { assetFuelBindingKey, resolveAssetFuelConfig } from "../utils/assetFuelBinding";
+import { assetFuelBindingKey, resolveAssetFuelConfig, resolveAssetSensors } from "../utils/assetFuelBinding";
+import {
+  buildTemperatureTrend,
+  formatSensorSummary,
+  formatSensorValue,
+  hasSensorBreakdown,
+  readAssetSensors,
+  type AssetSensor,
+  type AssetSensorReading,
+  type TemperaturePoint
+} from "../utils/assetSensors";
+import SensorTemperatureChart from "../components/SensorTemperatureChart";
 import type {
   ConfigGroupRecord,
   DeviceBindingRecord
@@ -240,6 +253,8 @@ type AssetRow = {
   attributes?: Record<string, unknown>;
   /** Latest analogue attributes for the binding fuel chart. */
   fuelAttributes?: Record<string, unknown>;
+  /** T1, T2… and Temp 1…: set only when the binding has several fuel sensors or a temperature sensor. */
+  sensorReadings?: AssetSensorReading[];
   /** GPS IoT GetCanBus fields when CAN library protocol is bound on C1/C2. */
   canBus?: Record<string, string>;
   canProtocol?: string;
@@ -2403,10 +2418,21 @@ export default function LiveTracking() {
   });
   const traccarDeviceByUniqueIdRef = useRef<Map<string, number>>(new Map());
   const traccarFuelConfigByDeviceIdRef = useRef<Map<number, DeviceFuelConfig | null>>(new Map());
-  const bindingFuelCacheRef = useRef<{ loadedAt: number; byKey: Map<string, DeviceFuelConfig | null> }>({
+  const bindingFuelCacheRef = useRef<{
+    loadedAt: number;
+    byKey: Map<string, DeviceFuelConfig | null>;
+    sensorsByKey: Map<string, AssetSensor[]>;
+  }>({
     loadedAt: 0,
-    byKey: new Map()
+    byKey: new Map(),
+    sensorsByKey: new Map()
   });
+  /** Sensors of the asset in the Fuel Tacho, the one shown, and the positions it is drawn from. */
+  const [fuelSensors, setFuelSensors] = useState<AssetSensor[]>([]);
+  const [fuelSensorKey, setFuelSensorKey] = useState("");
+  const fuelSensorKeyRef = useRef("");
+  const fuelRouteRef = useRef<{ asset: AssetRow; route: TraccarRoutePoint[]; fuelConfig: DeviceFuelConfig | null } | null>(null);
+  const [temperatureTrend, setTemperatureTrend] = useState<TemperaturePoint[]>([]);
   const assetRowsRef = useRef<AssetRow[]>([]);
   const liveStatusTraceRef = useRef(new Map<string, { status: string; lat: number; lng: number }>());
   const selectedAssetsRef = useRef<Set<string>>(new Set());
@@ -3502,7 +3528,7 @@ export default function LiveTracking() {
       { key: "database", label: "Database", minWidth: 170, render: (a: AssetRow) => getTrackingDatabase(a) },
       { key: "driver", label: "Driver", minWidth: 140, render: (a: AssetRow) => a.driver },
       { key: "driverIdentified", label: "Driver Identified", minWidth: 130, render: (a: AssetRow) => a.driverIdentified },
-      { key: "fuelReading", label: "Fuel (L)", minWidth: 100, render: (a: AssetRow) => a.fuelReading },
+      { key: "fuelReading", label: "Fuel (L)", minWidth: 100, render: (a: AssetRow) => (a.sensorReadings ? formatSensorSummary(a.sensorReadings) : a.fuelReading) },
       { key: "fleetNumber", label: "ISP Serial Number", minWidth: 120, render: (a: AssetRow) => a.fleetNumber },
       { key: "gps", label: "GPS Coordinates", minWidth: 190, render: (a: AssetRow) => a.gps },
       { key: "heading", label: "Heading", minWidth: 100, render: (a: AssetRow) => a.heading },
@@ -4907,6 +4933,12 @@ export default function LiveTracking() {
   ): DeviceFuelConfig | null =>
     resolveAssetFuelConfig(asset, groups, deviceBindings, readActiveSiteName() ?? "");
 
+  /** Empty for an ordinary vehicle with one fuel sensor, which keeps the plain fuel display. */
+  const sensorBreakdownFor = (asset: AssetRow): AssetSensor[] => {
+    const sensors = bindingFuelCacheRef.current.sensorsByKey.get(bindingFuelKey(asset)) ?? [];
+    return hasSensorBreakdown(sensors) ? sensors : [];
+  };
+
   const ensureBindingFuelCache = async (assets: AssetRow[]) => {
     const cache = bindingFuelCacheRef.current;
     const fresh = cache.loadedAt > 0 && Date.now() - cache.loadedAt < 60_000;
@@ -4921,15 +4953,22 @@ export default function LiveTracking() {
       if (bindingListsIncomplete(groupRows, deviceBindings)) return cache.byKey;
       // Keep other assets' entries when refreshing for a subset (e.g. one asset's fuel popup).
       const byKey = fresh ? new Map(cache.byKey) : new Map<string, DeviceFuelConfig | null>();
+      const sensorsByKey = fresh ? new Map(cache.sensorsByKey) : new Map<string, AssetSensor[]>();
       const refreshed = new Set<string>();
       for (const asset of assets) {
         const key = bindingFuelKey(asset);
         if (refreshed.has(key)) continue;
         refreshed.add(key);
         byKey.set(key, configFromBindingLists(asset, groupRows, deviceBindings));
+        sensorsByKey.set(
+          key,
+          // GPS IoT and CMS 808 servers report one litre value of their own.
+          fuelNeedsBindingChart() ? resolveAssetSensors(asset, groupRows, deviceBindings, readActiveSiteName() ?? "") : []
+        );
       }
       if (!fresh) cache.loadedAt = Date.now();
       cache.byKey = byKey;
+      cache.sensorsByKey = sensorsByKey;
       return byKey;
     } catch {
       return cache.byKey;
@@ -4997,6 +5036,7 @@ export default function LiveTracking() {
         ignition: asset.ignition,
         attributes: asset.fuelAttributes,
         fuelConfig: fuelConfigFor(asset),
+        sensors: sensorBreakdownFor(asset),
         displayedFuel: asset.fuelReading,
         site: asset.site,
         formatWhen: (ms) => formatTimestampForSite(new Date(ms).toISOString(), asset.site, siteTimeZonesRef.current),
@@ -5081,6 +5121,7 @@ export default function LiveTracking() {
             proxy: { bypassSlot: true, timeoutMs: 20000 }
           });
           const config = fuelConfigFor(asset);
+          const sensors = sensorBreakdownFor(asset);
           return route.slice(-240).map((point): FuelAnalysisSampleInput => {
             const deviceTimeMs = Date.parse(point.deviceTime || point.fixTime || "");
             const receivedTimeMs = Date.parse(point.serverTime || "");
@@ -5097,6 +5138,7 @@ export default function LiveTracking() {
               deviceAngleDeg: typeof point.course === "number" && Number.isFinite(point.course) ? point.course : null,
               attributes: point.attributes,
               fuelConfig: config,
+              sensors,
               displayedFuel: asset.fuelReading,
               site: asset.site,
               formatWhen: (ms) => formatTimestampForSite(new Date(ms).toISOString(), asset.site, siteTimeZonesRef.current),
@@ -5156,8 +5198,6 @@ export default function LiveTracking() {
       .sort((a, b) => String(a.registration || a.assetDescription).localeCompare(String(b.registration || b.assetDescription)));
   }, [hierarchyFuelAssets, fuelAnalysisSite, activeSiteFilter]);
 
-  const fuelAnalysisColumns = useMemo(() => getFuelAnalysisColumns(!isCms808Server()), []);
-
   const visibleFuelAnalysisRows = useMemo(() => {
     const fromMs = Date.parse(fuelAnalysisFrom);
     const toMs = Date.parse(fuelAnalysisTo);
@@ -5170,6 +5210,11 @@ export default function LiveTracking() {
       return true;
     }));
   }, [fuelAnalysisRows, fuelAnalysisSite, fuelAnalysisAssetId, fuelAnalysisFrom, fuelAnalysisTo, activeSiteFilter]);
+
+  const fuelAnalysisColumns = useMemo(
+    () => withSensorColumns(getFuelAnalysisColumns(!isCms808Server()), visibleFuelAnalysisRows),
+    [visibleFuelAnalysisRows]
+  );
 
   const fuelAnalysisIssues = useMemo(() => diagnoseFuelAnalysisRows(visibleFuelAnalysisRows), [visibleFuelAnalysisRows]);
 
@@ -5253,7 +5298,12 @@ export default function LiveTracking() {
     snapshot: TraccarLiveSnapshot | undefined
   ): AssetRow => {
     const attributes = snapshot?.attributes ?? row.fuelAttributes;
-    const kept = attributes ? { ...row, fuelAttributes: attributes } : row;
+    const sensors = sensorBreakdownFor(row);
+    const kept: AssetRow = {
+      ...row,
+      ...(attributes ? { fuelAttributes: attributes } : {}),
+      sensorReadings: sensors.length ? readAssetSensors(sensors, attributes) : undefined
+    };
     const key = bindingFuelKey(kept);
     const config = bindingFuelCacheRef.current.byKey.get(key) ?? null;
     // Until the bindings are loaded the chart is unknown, so nothing is changed.
@@ -5358,6 +5408,7 @@ export default function LiveTracking() {
    * last six hours go through the same filter, refreshed every minute while the popup is open.
    */
   const [popupFilteredFuel, setPopupFilteredFuel] = useState<{ assetId: string; liters: number } | null>(null);
+  const [popupSensors, setPopupSensors] = useState<{ assetId: string; readings: AssetSensorReading[] } | null>(null);
   const popupFuelAsset = useMemo(
     () => (activeInfoWindow ? assetRows.find((row) => row.id === activeInfoWindow) ?? null : null),
     // Only the asset's identity matters here; live position updates must not restart the load.
@@ -5390,7 +5441,24 @@ export default function LiveTracking() {
         }).catch(() => []),
         configLoad
       ]);
-      if (cancelled || !route.length || fuelConfig === undefined) return;
+      if (cancelled) return;
+      const sensors = sensorBreakdownFor(asset);
+      if (!sensors.length) setPopupSensors(null);
+      if (!route.length || fuelConfig === undefined) return;
+      if (sensors.length) {
+        const latest = route[route.length - 1].attributes as Record<string, unknown> | undefined;
+        setPopupSensors({
+          assetId: asset.id,
+          readings: readAssetSensors(sensors, latest).map((reading, index) => {
+            if (reading.kind === "temperature") {
+              const trend = buildTemperatureTrend(route, sensors[index]);
+              return { ...reading, value: trend[trend.length - 1]?.value };
+            }
+            const tank = buildLiveFuelPopupFromRoute(route, sensors[index].fuelConfig);
+            return { ...reading, value: tank.line.length ? tank.currentFuelL : undefined };
+          })
+        });
+      }
       const model = buildLiveFuelPopupFromRoute(route, fuelConfig);
       if (!model.line.length || !Number.isFinite(model.currentFuelL)) return;
       setPopupFilteredFuel({ assetId: asset.id, liters: model.currentFuelL });
@@ -5452,6 +5520,11 @@ export default function LiveTracking() {
     setFuelRouteDistanceKm(0);
     setFuelIgnitionUsedL(null);
     setFuelRange(resolveFuelTachoRange("12h"));
+    setFuelSensors([]);
+    setFuelSensorKey("");
+    fuelSensorKeyRef.current = "";
+    fuelRouteRef.current = null;
+    setTemperatureTrend([]);
   };
 
   const resolveFuelChangeLocationName = async (
@@ -5532,6 +5605,77 @@ export default function LiveTracking() {
     );
   };
 
+  /** Draws one sensor (tank or temperature) from positions already loaded. */
+  const showFuelSensorData = (sensor: AssetSensor | undefined, isStale: () => boolean) => {
+    const loaded = fuelRouteRef.current;
+    if (!loaded) return;
+    const { asset, route } = loaded;
+    if (sensor?.kind === "temperature") {
+      setTemperatureTrend(buildTemperatureTrend(route, sensor));
+      return;
+    }
+    const fuelConfig = sensor?.fuelConfig ?? loaded.fuelConfig;
+    const popup = buildLiveFuelPopupFromRoute(route, fuelConfig);
+    const events = [...popup.drains, ...popup.refills].sort((a, b) => a.atMs - b.atMs);
+    const routeDistanceKm = buildRouteDistanceKm(route);
+
+    setFuelRawTrendPoints(popup.raw);
+    // The popup line is already filtered: smooth consumption slope, sharp held refills/drains.
+    setFuelCleanTrendPoints(popup.line);
+    setFuelSmoothedChangePoints(events);
+    if (popup.filter) {
+      setFuelDataIssues(diagnoseFuelData({
+        registration: String(asset.registration || asset.assetDescription || "").trim(),
+        samples: popup.samples,
+        result: popup.filter,
+        capacityL: fuelConfig?.tankCapacity,
+        analogInput: fuelConfig?.analogInput || undefined,
+        hasCalibration: fuelConfig?.analogInput
+          ? hasUsableFuelCalibration(fuelConfig.calibrationPoints)
+          : undefined,
+        distanceKm: routeDistanceKm
+      }));
+    }
+    setFuelTankCapacityL(
+      typeof fuelConfig?.tankCapacity === "number" && fuelConfig.tankCapacity > 0
+        ? fuelConfig.tankCapacity
+        : null
+    );
+    setFuelRouteDistanceKm(routeDistanceKm);
+    // Used fuel comes from the filtered line, so sensor noise is not counted as consumption.
+    setFuelIgnitionUsedL(popup.fuelUsedL);
+
+    void enrichFuelChangePointsWithLocations(events, route).then((enriched) => {
+      if (isStale()) return;
+      setFuelSmoothedChangePoints(enriched);
+    });
+  };
+
+  const selectFuelSensor = (key: string) => {
+    if (key === fuelSensorKeyRef.current) return;
+    fuelSensorKeyRef.current = key;
+    setFuelSensorKey(key);
+    setFuelHoverIndex(null);
+    setFuelEventDetailKind(null);
+    setFuelLastRefill(null);
+    setFuelLastRefillStatus("idle");
+    setFuelLastRefillError("");
+    setFuelRawTrendPoints([]);
+    setFuelCleanTrendPoints([]);
+    setFuelSmoothedChangePoints([]);
+    setFuelIgnitionUsedL(null);
+    setFuelDataIssues([]);
+    setTemperatureTrend([]);
+    const loaded = fuelRouteRef.current;
+    showFuelSensorData(
+      fuelSensors.find((sensor) => sensor.key === key),
+      () => fuelSensorKeyRef.current !== key || fuelRouteRef.current !== loaded
+    );
+  };
+
+  const selectedFuelSensor = fuelSensors.find((sensor) => sensor.key === fuelSensorKey);
+  const showsTemperature = selectedFuelSensor?.kind === "temperature";
+
   const loadFuelTachographData = async (asset: AssetRow, timeRange: FuelTachoTimeRange) => {
     const { fromMs, toMs, label } = resolveFuelTachoRange(timeRange);
     if (fuelActiveLoadRef.current) fuelActiveLoadRef.current.cancelled = true;
@@ -5552,6 +5696,8 @@ export default function LiveTracking() {
     setFuelSmoothedChangePoints([]);
     setFuelIgnitionUsedL(null);
     setFuelDataIssues([]);
+    setTemperatureTrend([]);
+    fuelRouteRef.current = null;
     setFuelGeneratedAtMs(Date.now());
     setFuelModalStatus("loading");
     setShowFuelTimeRangeMenu(false);
@@ -5688,42 +5834,15 @@ export default function LiveTracking() {
       }
       if (isStale()) return;
 
-      const popup = buildLiveFuelPopupFromRoute(route, fuelConfig);
-      const events = [...popup.drains, ...popup.refills].sort((a, b) => a.atMs - b.atMs);
-      const routeDistanceKm = buildRouteDistanceKm(route);
-
-      setFuelRawTrendPoints(popup.raw);
-      // The popup line is already filtered: smooth consumption slope, sharp held refills/drains.
-      setFuelCleanTrendPoints(popup.line);
-      setFuelSmoothedChangePoints(events);
-      if (popup.filter) {
-        setFuelDataIssues(diagnoseFuelData({
-          registration: String(asset.registration || asset.assetDescription || "").trim(),
-          samples: popup.samples,
-          result: popup.filter,
-          capacityL: fuelConfig?.tankCapacity,
-          analogInput: fuelConfig?.analogInput || undefined,
-          hasCalibration: fuelConfig?.analogInput
-            ? hasUsableFuelCalibration(fuelConfig.calibrationPoints)
-            : undefined,
-          distanceKm: routeDistanceKm
-        }));
-      }
-      setFuelTankCapacityL(
-        typeof fuelConfig?.tankCapacity === "number" && fuelConfig.tankCapacity > 0
-          ? fuelConfig.tankCapacity
-          : null
-      );
+      fuelRouteRef.current = { asset, route, fuelConfig };
+      const sensors = sensorBreakdownFor(asset);
+      const sensor = sensors.find((row) => row.key === fuelSensorKeyRef.current) ?? sensors[0];
+      setFuelSensors(sensors);
+      fuelSensorKeyRef.current = sensor?.key ?? "";
+      setFuelSensorKey(sensor?.key ?? "");
       setFuelGeneratedAtMs(Date.now());
-      setFuelRouteDistanceKm(routeDistanceKm);
-      // Used fuel comes from the filtered line, so sensor noise is not counted as consumption.
-      setFuelIgnitionUsedL(popup.fuelUsedL);
+      showFuelSensorData(sensor, isStale);
       setFuelModalStatus("ready");
-
-      void enrichFuelChangePointsWithLocations(events, route).then((enriched) => {
-        if (isStale()) return;
-        setFuelSmoothedChangePoints(enriched);
-      });
     } catch (error: any) {
       if (isStale()) return;
       setFuelModalStatus("error");
@@ -5753,7 +5872,7 @@ export default function LiveTracking() {
       const { downloadFuelReportPdf } = await import("../utils/fuelReportPdf");
       const stats = fuelTachoStats;
       await downloadFuelReportPdf({
-        assetLabel: buildAssetPopupLabel(fuelModalAsset),
+        assetLabel: `${buildAssetPopupLabel(fuelModalAsset)}${selectedFuelSensor ? ` · ${selectedFuelSensor.label}` : ""}`,
         fromLabel: formatFuelReportDateTime(fuelRange.fromMs),
         toLabel: formatFuelReportDateTime(fuelRange.toMs),
         generatedLabel: formatFuelReportDateTime(fuelGeneratedAtMs),
@@ -5862,7 +5981,8 @@ export default function LiveTracking() {
         return;
       }
 
-      const fuelConfig = await resolveTraccarFuelConfig(asset, deviceId);
+      const fuelConfig = selectedFuelSensor?.fuelConfig ?? (await resolveTraccarFuelConfig(asset, deviceId));
+      if (fuelSensorKeyRef.current !== fuelSensorKey) return;
       const popup = buildLiveFuelPopupFromRoute(route, fuelConfig);
       const refills = popup.refills;
       if (!refills.length) {
@@ -5873,6 +5993,7 @@ export default function LiveTracking() {
 
       const latest = refills.reduce((current, event) => (event.atMs > current.atMs ? event : current));
       const [enriched] = await enrichFuelChangePointsWithLocations([latest], route);
+      if (fuelSensorKeyRef.current !== fuelSensorKey) return;
       setFuelLastRefill(enriched ?? latest);
       setFuelLastRefillStatus("ready");
     } catch (error: any) {
@@ -7322,6 +7443,9 @@ export default function LiveTracking() {
       }
       return "Location unavailable";
     })();
+    const sensorReadings = (popupSensors?.assetId === asset.id ? popupSensors.readings : asset.sensorReadings) ?? [];
+    const popupTanks = sensorReadings.filter((reading) => reading.kind === "fuel");
+    const popupTemperatures = sensorReadings.filter((reading) => reading.kind === "temperature");
 
     return (
       <div className="easytrack-popup">
@@ -7358,12 +7482,20 @@ export default function LiveTracking() {
           <div className="easytrack-popup-row">
             <span>Fuel (L)</span>
             <div className="easytrack-popup-fuel">
-              <span>
-                {formatAssetPopupValue(
-                  popupFilteredFuel?.assetId === asset.id ? formatFuelLiters(popupFilteredFuel.liters) : asset.fuelReading,
-                  "None"
-                )}
-              </span>
+              {popupTanks.length > 1 ? (
+                <span className="easytrack-popup-sensors">
+                  {popupTanks.map((reading) => (
+                    <span key={reading.key}><strong>{reading.label}</strong> {formatSensorValue(reading)}</span>
+                  ))}
+                </span>
+              ) : (
+                <span>
+                  {formatAssetPopupValue(
+                    popupFilteredFuel?.assetId === asset.id ? formatFuelLiters(popupFilteredFuel.liters) : asset.fuelReading,
+                    "None"
+                  )}
+                </span>
+              )}
               {canUseFuelAnalysis && <button
                 type="button"
                 className="easytrack-popup-link"
@@ -7376,6 +7508,16 @@ export default function LiveTracking() {
               </button>}
             </div>
           </div>
+          {popupTemperatures.length > 0 && (
+            <div className="easytrack-popup-row">
+              <span>Temp (°C)</span>
+              <div className="easytrack-popup-sensors">
+                {popupTemperatures.map((reading) => (
+                  <span key={reading.key}><strong>{reading.label}</strong> {formatSensorValue(reading)}</span>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="easytrack-popup-row">
             <span>Actions</span>
             <div className="easytrack-popup-fuel">
@@ -9698,7 +9840,7 @@ export default function LiveTracking() {
                         </div>
                       )}
                     </div>
-                    <button
+                    {!showsTemperature && <button
                       type="button"
                       className={`btn ghost${fuelEventDetailKind === "last-refill" ? " active" : ""}`}
                       aria-pressed={fuelEventDetailKind === "last-refill"}
@@ -9708,8 +9850,8 @@ export default function LiveTracking() {
                       }}
                     >
                       Last refill
-                    </button>
-                    <button
+                    </button>}
+                    {!showsTemperature && <button
                       type="button"
                       className="btn ghost"
                       disabled={fuelModalStatus !== "ready" || fuelPdfBusy}
@@ -9718,7 +9860,7 @@ export default function LiveTracking() {
                       }}
                     >
                       {fuelPdfBusy ? "Preparing PDF..." : "Download PDF"}
-                    </button>
+                    </button>}
                     <button
                       type="button"
                       className="btn ghost"
@@ -9750,7 +9892,37 @@ export default function LiveTracking() {
                       Generated on <em>{formatFuelReportDateTime(fuelGeneratedAtMs)}</em>
                     </span>
                   </div>
-                  {fuelTachoStats && (
+                  {fuelSensors.length > 0 && (
+                    <div className="fuel-sensor-tabs" role="tablist" aria-label="Sensors">
+                      {fuelSensors.map((sensor) => (
+                        <button
+                          key={sensor.key}
+                          type="button"
+                          role="tab"
+                          aria-selected={sensor.key === fuelSensorKey}
+                          className={`fuel-tachograph-series-btn${sensor.key === fuelSensorKey ? " is-active" : ""}`}
+                          title={`${sensor.lineName} · ${sensor.input}`}
+                          onClick={() => selectFuelSensor(sensor.key)}
+                        >
+                          {sensor.label}
+                        </button>
+                      ))}
+                      <span className="fuel-tachograph-series-note">
+                        {selectedFuelSensor ? `${selectedFuelSensor.lineName} · ${selectedFuelSensor.input}` : ""}
+                      </span>
+                    </div>
+                  )}
+                  {showsTemperature && (
+                    <SensorTemperatureChart
+                      label={selectedFuelSensor?.label ?? ""}
+                      points={temperatureTrend}
+                      fromMs={fuelRange.fromMs}
+                      toMs={fuelRange.toMs}
+                      status={fuelModalStatus}
+                      error={fuelModalError}
+                    />
+                  )}
+                  {!showsTemperature && fuelTachoStats && (
                     <div className="fuel-tachograph-kpis" aria-label="Fuel summary">
                       <div className="fuel-tachograph-kpi">
                         <div className="fuel-tachograph-kpi-value">{fuelTachoStats.totalDistanceKm.toFixed(2)} km</div>
@@ -9812,7 +9984,7 @@ export default function LiveTracking() {
                       )}
                     </div>
                   )}
-                  <div className="fuel-tachograph-canvas" aria-live="polite">
+                  {!showsTemperature && <div className="fuel-tachograph-canvas" aria-live="polite">
                     <svg
                       ref={fuelChartSvgRef}
                       viewBox={`0 0 ${fuelChartGeometry.width} ${fuelChartGeometry.height}`}
@@ -10040,8 +10212,8 @@ export default function LiveTracking() {
                     {fuelModalStatus === "ready" && fuelTrendPoints.length > 0 && fuelModalError && (
                       <div className="fuel-tachograph-hint">{fuelModalError}</div>
                     )}
-                  </div>
-                  <div className="fuel-event-sections">
+                  </div>}
+                  {!showsTemperature && <div className="fuel-event-sections">
                     <FuelEventLedger
                       kind="drain"
                       events={fuelDrainEvents}
@@ -10052,7 +10224,7 @@ export default function LiveTracking() {
                       events={fuelRefillEvents}
                       loading={fuelModalStatus === "loading"}
                     />
-                  </div>
+                  </div>}
                 </div>
               </div>
             </div>

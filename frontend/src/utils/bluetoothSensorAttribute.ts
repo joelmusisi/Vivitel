@@ -1,7 +1,7 @@
-import { createTraccarComputedAttribute, getTraccarComputedAttributes, updateTraccarComputedAttribute } from "./api";
+import { createTraccarComputedAttribute, deleteTraccarComputedAttribute, getTraccarComputedAttributes, updateTraccarComputedAttribute } from "./api";
 import { BLUETOOTH_SENSORS, bluetoothInputJexl, bluetoothSensorType } from "../data/bluetoothSensors";
 import { buildFuelCalibrationJexlExpression, hasUsableFuelCalibration } from "./fuelCalibration";
-import type { DeviceBindingLike, DeviceBindingLineLike } from "./fuelComputeFromDevice";
+import { isTemperatureSensorLine, type DeviceBindingLike, type DeviceBindingLineLike } from "./fuelComputeFromDevice";
 import { isGpsIotServer } from "./regionServers";
 import { isDatabaseTenant, readActiveTenantId } from "./tenantContext";
 
@@ -18,7 +18,7 @@ export const bluetoothLineOf = (binding: DeviceBindingLike | null | undefined): 
 
 /** Minimum and maximum of both the sensor and the value, or a chart of two points. */
 export function bluetoothLineIsCalibrated(line: DeviceBindingLineLike): boolean {
-  if (hasUsableFuelCalibration(line.fuelCalibration, { signed: bluetoothSensorType(line.bluetoothSensorType) === "temperature" })) return true;
+  if (hasUsableFuelCalibration(line.fuelCalibration, { signed: isTemperatureSensorLine(line) })) return true;
   const range = [line.analogMvMin, line.analogMvMax, line.tankCapacityMin, line.tankCapacityMax].map((value) => (text(value) ? Number(value) : NaN));
   return range.every(Number.isFinite) && range[1] !== range[0];
 }
@@ -58,12 +58,31 @@ export const staleBluetoothAttributeIds = (linked: AttributeLike[], ownId: numbe
     return id && id !== positiveId(ownId) ? [id] : [];
   });
 
+/** Deletes the sensor formula this binding created on the tracking server, if there is one. */
+export async function removeBluetoothFormula(binding: DeviceBindingLike): Promise<{ ok: boolean; error?: string }> {
+  const bindingId = text(binding.id);
+  if (!bindingId) return { ok: true };
+  try {
+    // Strict: a remembered list misses a formula that was created moments ago.
+    const find = async () =>
+      positiveId((await getTraccarComputedAttributes({ strict: true })).find((item) => belongsTo(item, bindingId))?.id);
+    const id = await find();
+    if (!id) return { ok: true };
+    const result = await deleteTraccarComputedAttribute(id);
+    if (result.ok || !(await find())) return { ok: true };
+    return { ok: false, error: result.error || "not removed" };
+  } catch (error) {
+    return { ok: false, error: String((error as { message?: string })?.message ?? error) };
+  }
+}
+
 /** Creates or updates the binding's formula. `id` is null when the binding has no such sensor. */
 export async function syncBluetoothSensorAttribute(binding: DeviceBindingLike): Promise<{ ok: boolean; id: number | null; error?: string }> {
   const formula = bluetoothSensorFormula(bluetoothLineOf(binding));
   const tenantId = readActiveTenantId();
   const bindingId = text(binding.id);
-  if (!formula || !bindingId || isGpsIotServer() || !tenantId || !isDatabaseTenant(tenantId)) return { ok: true, id: null };
+  if (!bindingId || isGpsIotServer() || !tenantId || !isDatabaseTenant(tenantId)) return { ok: true, id: null };
+  if (!formula) return { ...(await removeBluetoothFormula(binding)), id: null };
   const name = text(binding.name);
   const payload = {
     description: `${DESCRIPTION}${name ? `${name} | ` : ""}${bindingId})`,
@@ -82,7 +101,7 @@ export async function syncBluetoothSensorAttribute(binding: DeviceBindingLike): 
     }
   };
   try {
-    const existing = positiveId((await getTraccarComputedAttributes()).find((item) => belongsTo(item, bindingId))?.id);
+    const existing = positiveId((await getTraccarComputedAttributes({ strict: true })).find((item) => belongsTo(item, bindingId))?.id);
     const result = existing ? await updateTraccarComputedAttribute(existing, { ...payload, id: existing }) : await createTraccarComputedAttribute(payload);
     const id = positiveId(result.body?.id) ?? existing;
     return result.ok ? { ok: true, id } : { ok: false, id: existing, error: result.error };

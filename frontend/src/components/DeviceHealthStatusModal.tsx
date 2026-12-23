@@ -21,6 +21,7 @@ import {
 } from "../utils/deviceHealthStatus";
 import {
   canReadServerIp,
+  canSendDeviceCommand,
   requestServerConfigReadback,
   loadDeviceEvents,
   loadDeviceFeedStatus,
@@ -29,6 +30,7 @@ import {
   type DeviceFeedStatus
 } from "../utils/deviceHealthStatusApi";
 import { showToast } from "../utils/toast";
+import DeviceCommandsPanel from "./DeviceCommandsPanel";
 import { DIAG_FIELDS, DIAG_GROUPS, DIAG_GROUP_LABEL, type Diagnostics } from "../utils/deviceDiagnostics";
 import { describeNotificationFault, type NotificationFault } from "../utils/traccarNotificationFaults";
 import "./DeviceHealthModal.css";
@@ -48,7 +50,7 @@ type Props = {
   onClose: () => void;
 };
 
-type Tab = "overview" | "positions" | "events" | "gaps" | "device" | "feed";
+type Tab = "overview" | "positions" | "events" | "gaps" | "device" | "feed" | "commands";
 
 const TABS: Array<{ key: Tab; label: string }> = [
   { key: "overview", label: "Overview" },
@@ -56,7 +58,8 @@ const TABS: Array<{ key: Tab; label: string }> = [
   { key: "events", label: "Events" },
   { key: "gaps", label: "Silent gaps" },
   { key: "device", label: "Device record" },
-  { key: "feed", label: "Live feed" }
+  { key: "feed", label: "Live feed" },
+  { key: "commands", label: "Commands" }
 ];
 
 const LIVE_REFRESH_MS = 30_000;
@@ -256,6 +259,7 @@ export default function DeviceHealthStatusModal({ imei, from, to, silentAfterMs,
   const inFlight = useRef(false);
   const [readbackState, setReadbackState] = useState<"idle" | "sending" | "waiting">("idle");
   const mayReadServerIp = useMemo(() => canReadServerIp(), []);
+  const maySendCommand = useMemo(() => canSendDeviceCommand(), []);
 
   const loadAll = useCallback(async (range: { from: string; to: string }) => {
     if (inFlight.current) return;
@@ -573,7 +577,7 @@ export default function DeviceHealthStatusModal({ imei, from, to, silentAfterMs,
           </div>
 
           <div className="dhs-tabs" role="tablist">
-            {TABS.map((item) => {
+            {TABS.filter((item) => item.key !== "commands" || maySendCommand).map((item) => {
               const count =
                 item.key === "positions" ? positions.length : item.key === "events" ? events.length : item.key === "gaps" ? gaps.length : item.key === "feed" ? feedHistory.length : null;
               return (
@@ -595,6 +599,7 @@ export default function DeviceHealthStatusModal({ imei, from, to, silentAfterMs,
           {error && <div className="device-health-error">⚠ {error}</div>}
 
           <div className="dhs-tab-body">
+            {tab === "commands" && device && <DeviceCommandsPanel imei={imei} deviceId={device.id} timeZone={timeZone} />}
             {tab === "overview" && (
               <div className="dhs-overview">
                 {notificationFaults?.length ? (

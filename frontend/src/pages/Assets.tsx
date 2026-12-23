@@ -492,7 +492,8 @@ const assetTypes = [
   "Generator",
   "Construction Equipment",
   "Agricultural Equipment",
-  "Marine Vessel"
+  "Marine Vessel",
+  "Shackman"
 ];
 
 const fuelTypes = [
